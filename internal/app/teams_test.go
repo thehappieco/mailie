@@ -116,10 +116,10 @@ func TestAnEditionThatWithholdsTeamsNeverStartsATeamMailboxsSync(t *testing.T) {
 		}
 		return false
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(daemonStart)
 	for !started(own) {
 		if time.Now().After(deadline) {
-			t.Fatalf("the engine did not start Ana's own mailbox within 10s:\n%s", logs)
+			t.Fatalf("the engine did not start Ana's own mailbox within %s:\n%s", daemonStart, logs)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

@@ -154,7 +154,7 @@ func TestTheSaltAnAddressIsAnsweredOutlivesARestart(t *testing.T) {
 			}
 		}()
 		base := "http://" + cfg.HTTPAddr
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := time.Now().Add(daemonStart)
 		for {
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/v1/healthz", nil)
 			if err != nil {
@@ -167,7 +167,7 @@ func TestTheSaltAnAddressIsAnsweredOutlivesARestart(t *testing.T) {
 				}
 			}
 			if time.Now().After(deadline) {
-				t.Fatal("the daemon did not answer within 10s")
+				t.Fatalf("the daemon did not answer within %s", daemonStart)
 			}
 			time.Sleep(20 * time.Millisecond)
 		}

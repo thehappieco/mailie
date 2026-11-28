@@ -112,6 +112,13 @@ func (d *daemon) wait() error {
 	return d.err
 }
 
+// daemonStart bounds how long a test waits for a daemon to answer on a fresh data
+// directory. It is a liveness bound, not a guarantee any test names: under the
+// race detector the start runs every migration from the first, and since 0030's
+// usage triggers every new SQLite connection parses a schema twice the size, so a
+// slow CI runner has taken past 10 s.
+const daemonStart = 30 * time.Second
+
 // startDaemon runs the daemon with opts until the test stops it, or ends,
 // and returns once it answers.
 func startDaemon(t *testing.T, cfg config.Config, opts Options) *daemon {
@@ -126,7 +133,7 @@ func startDaemon(t *testing.T, cfg config.Config, opts Options) *daemon {
 		d.stop()
 		<-d.returned
 	})
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(daemonStart)
 	for {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, d.base+"/v1/healthz", nil)
 		if err != nil {
@@ -144,7 +151,7 @@ func startDaemon(t *testing.T, cfg config.Config, opts Options) *daemon {
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the daemon did not answer within 10s:\n%s", d.logs)
+			t.Fatalf("the daemon did not answer within %s:\n%s", daemonStart, d.logs)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
