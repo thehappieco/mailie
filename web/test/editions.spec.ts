@@ -18,7 +18,8 @@ import { accounts } from '../src/state/accounts'
 import { session } from '../src/state/session'
 import { workspaces } from '../src/state/workspaces'
 import { locale } from '../src/ui/i18n'
-import { hostPreferences, setPreferenceStore } from '../src/ui/preferences'
+import { corePassing, passingEntries, pass, setPassingNotices, type PassingNotices } from '../src/ui/passing'
+import { hostPreferences, readPreference, setPreferenceStore, type PreferenceStore } from '../src/ui/preferences'
 import { hostedName } from './hosted'
 import { literalKeys, sourceFiles } from './i18nGuard'
 import { ana } from './support'
@@ -122,6 +123,44 @@ describe('an edition and the core’s frame', () => {
     expect(app).toMatch(/<aside class="console-sidebar" aria-label="Mail app navigation"/)
     expect(app).toMatch(/<span class="lockup"[^>]*role="img" aria-label="Mailie · Mail app"/)
     expect(breadcrumb(app)).toBe('Mail app / Mailboxes')
+  })
+})
+
+describe('an edition and the core’s passing notices', () => {
+  /** Every file under src/ whose code names this identifier. */
+  const naming = (name: string) => sourceFiles(src).filter(file => new RegExp(`\\b${name}\\b`).test(readFileSync(file, 'utf8'))).map(file => relative(src, file)).sort()
+
+  it('are the core’s own stack for an edition that sets none: only the edition seam installs another, and only a change of person clears them', () => {
+    expect(testEdition.passingNotices).toBeUndefined()
+    configureEdition(testEdition)
+    expect(setPassingNotices(null)).toBe(corePassing)
+    expect(naming('setPassingNotices')).toEqual(['edition.ts', 'ui/passing.ts'])
+    expect(naming('clearPassing')).toEqual(['state/session.ts', 'ui/passing.ts'])
+  })
+
+  it('come from a module that imports nothing under state/, so the session may clear them without a cycle', () => {
+    const source = readFileSync(join(src, 'ui', 'passing.ts'), 'utf8')
+    const imports = [...source.matchAll(/(?:from|import)\s*\(?\s*'([^']+)'/g)].map(match => match[1]!)
+    expect(imports).toEqual(['vue', './announce'])
+  })
+
+  it('are put back with the preference store when an edition is refused for its languages', () => {
+    const store: PreferenceStore = { read: () => 'dark', write() {} }
+    const own: PassingNotices = { show: () => ({ update() {}, close() {} }), clear() {} }
+    configureEdition({ ...testEdition, preferences: store, passingNotices: own })
+    const refused: PassingNotices = { show: () => ({ update() {}, close() {} }), clear() {} }
+    expect(() => configureEdition({ ...testEdition, locales: ['pt'], passingNotices: refused })).toThrow(/must include 'en'/)
+    expect(readPreference('theme')).toBe('dark')
+    expect(setPassingNotices(own)).toBe(own)
+    configureEdition(testEdition)
+    pass({ text: 'The core’s own again.' })
+    expect(passingEntries.value.map(entry => entry.text)).toEqual(['The core’s own again.'])
+    corePassing.clear()
+  })
+
+  it('are drawn under names of the core’s own: no file under src/ names the shell an edition may bring', () => {
+    const offenders = everyFile(src).filter(file => /thc-|\bThc[A-Z]/.test(readFileSync(file, 'utf8'))).map(file => relative(src, file))
+    expect(offenders).toEqual([])
   })
 })
 

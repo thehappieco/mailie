@@ -120,6 +120,21 @@ describe('the palette', () => {
     for (const [name, value] of Object.entries(GEOMETRY)) expect(values[name], name).toBe(value)
   })
 
+  it('colours the core’s passing notices from the palette alone, never a yellow: success, info, warning and danger in the core’s own tones', () => {
+    const file = join('components', 'PassingNotices.vue')
+    const sheet = stylesheets.filter(one => one.file === file).map(one => one.css).join('\n')
+    expect(sheet).not.toBe('')
+    // --warn and --warn-text are a yellow in the dark page: no notice reads either.
+    const read = [...reads()].filter(([, places]) => places.some(place => place.file === file)).map(([name]) => name)
+    expect(read.filter(name => name.startsWith('--warn'))).toEqual([])
+    const tones = Object.fromEntries(rules(sheet).filter(rule => /^\.is-(success|info|warning|danger)$/.test(rule.selector))
+      .map(rule => [rule.selector.slice(4), Object.fromEntries(rule.declarations)['--passing-tone']]))
+    expect(tones).toEqual({ success: 'var(--ok-text)', info: 'var(--text-dim)', warning: 'var(--accent)', danger: 'var(--danger)' })
+    // Its own times and its tone are its own declarations, none of them a token.
+    expect(declared(sheet).filter(name => TOKENS.includes(name))).toEqual([])
+    expect([...new Set(declared(sheet))].sort()).toEqual(['--passing-long', '--passing-normal', '--passing-short', '--passing-tone'])
+  })
+
   it('is palette.css’s alone: no other stylesheet under src/ declares a token, and styles.css no custom property at all', () => {
     const tokens = new Set(TOKENS)
     const elsewhere = stylesheets.filter(sheet => sheet.file !== join('ui', 'palette.css'))

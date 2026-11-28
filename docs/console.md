@@ -91,11 +91,13 @@ breadcrumb's root and the sidebar's name), its sections as data (each one the wo
 with `scope: 'person'` the person's own, where the breadcrumb names no workspace; the API keys
 section is the workspace's), a few sentences it words its own way, whether people make and run
 teams on this server (`teams`, for the local workspace source), and optional extras (a byline,
-legal components, more translations, its own look, the languages it offers and where the theme and
-the language are kept, below). The core's own sentences never name the frame: they say "this
-page". Other extension points are `onLiveEvent()`/`onLiveLagged()`/`onLiveAccess()`
-(`state/live.ts`), `addDescriber()` for an edition's own operations (`ui/errors.ts`,
-`state/failure.ts`), `onActionsConsent()`, and the pieces of a frame of a host's own (below).
+legal components, more translations, its own look, the languages it offers, where the theme and
+the language are kept, and where passing notices are shown, below). The core's own sentences never
+name the frame: they say "this page". Other extension points are
+`onLiveEvent()`/`onLiveLagged()`/`onLiveAccess()` (`state/live.ts`), `addDescriber()` for an
+edition's own operations (`ui/errors.ts`, `state/failure.ts`), `onActionsConsent()`, `pass()` for a
+passing notice of the edition's own, shown wherever `passingNotices` says (`ui/passing.ts`), and
+the pieces of a frame of a host's own (below).
 
 A few of an edition's fields are read by no screen of the core since the panels that read them went
 with the open console: the edition's own pages read them, or its specs set them. They are
@@ -152,6 +154,41 @@ before back when it refuses an edition. The core checks what a store answers as 
 `supportedLocale` reads (`pt-BR` is `pt`) and writes the core's codes (`pt`, `en`, `es`, `fr`,
 `de`); a store that throws only forgets. An edition that sets none keeps the core's own
 (`web/test/editions.spec.ts`).
+
+An edition may also say **where passing notices are shown** (`passingNotices`, a `PassingNotices`
+of `ui/passing.ts`). A passing notice is a line or two over the page that says what the person just
+did or asked for, or plain news, and goes by itself: never the only place a lasting state is said
+(that stays inline), never a decision, a refusal with its way out or anything to copy (a dialog),
+and never an address, a code, a secret or the server's words. The core raises its own through
+`pass(notice)`, and an edition may raise its own the same way. `show(notice)` answers a handle that `update`s it (merged
+into what it says; its time starts again; nothing once it is closed) or `close`s it, and `clear()`
+takes every notice it showed off the page. A notice has a `text`, and optionally a bold `title`
+before it and a `detail` sentence after it (empty is none), a `tone` (`success`, `info`, the
+default, `warning` or `danger`), a `life` (`short` 4 s, `normal` 6 s, `long` 10 s or
+`until-closed`; by default its tone's: success short, info normal, warning and danger long), `busy`
+(a spinner, and it stays until it is updated) and one `action` (`{label, run}`), which closes the
+notice once it has run (one whose `run` throws stays). Its words are shown as text, never parsed as
+HTML. A modal dialog makes everything outside it inert, so a notice raised while one is open is
+also said through the core's live regions (`sayUnderModal`): at once where every open dialog holds
+a `LiveRegion` (every `ConsoleDialog` and the core's `AppearanceMenu` do), otherwise once the
+dialogs that hold none have closed, only each notice's latest words; an edition's own modal dialog
+that holds a `LiveRegion` hears background news at once, one that holds none only after it closes,
+and an edition's own notice component that bypasses `pass()` calls `sayUnderModal()` for the same.
+The core raises no notice from inside a dialog, and an act that closes one raises its notice once
+it has closed. Every change of person runs `clear()` (`state/session.ts`, `clearPassing`), so no
+notice, a busy one included, outlives its person, and the words waiting for a dialog go with them.
+Without the field, the core shows them itself (`corePassing`, drawn by `AppOverlays` as
+`PassingNotices`): one stack per page, in the window's bottom-right corner, the oldest at the
+bottom, four at most (a fifth closes the oldest that is not busy), with two live regions present
+from the start (a status, and an alert for `danger`), each notice said when it comes up and
+whenever its words or its tone change; its time is a CSS animation (its life bar's end closes it)
+that stops under a mouse, with the focus inside and while the page is hidden (from the stack's
+mount), and a pressed control that goes with its notice gives the focus to `#console-content`. Its
+colours are the palette's (success `--ok-text`, info `--text-dim`, warning `--accent`, danger
+`--danger`, never `--warn`), its names its own (`passing-*`). The seam gives no notice's end: an
+undo a key can also run, which must stop when its notice goes, is the edition's own component.
+`configureEdition` installs the edition's notices with its preference store and puts both back
+when it refuses an edition (`web/test/editions.spec.ts`).
 
 The console's colours, light and dark, its monospace font, its motion curves and the shapes of a
 few surfaces are custom properties declared in `web/src/ui/palette.css` alone: `styles.css` and
@@ -240,7 +277,8 @@ that draws `ConsoleShell` is built on the same pieces:
   frame draws; the notes, the edition's sign-in or the password card and the legal footer stay)
   and `OAuthReturnView`; and `AppOverlays` beside them, with `finishing`: the invitation to join a
   team, the recovery code, the step-up prompt, the line saying the browser would not keep the
-  session, and the live region.
+  session, the live region, and the core's stack of passing notices, where the edition brings none
+  (`passingNotices`, above).
 - **Coming back from a provider.** The web flow keeps, with its start in this tab's
   `sessionStorage`, the path of the page it left from (`back`: `location.pathname` alone, never a
   query or a fragment, which may carry a workspace or a code; at most 1024 bytes, of this origin,

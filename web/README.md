@@ -8,7 +8,8 @@ in `../docs/console.md`.
 This project is the **core** the console's editions build on: signing in, the session and its
 vault, the OAuth return, workspaces and the switcher between them, mailboxes and connecting them,
 their keys and grants, their sync, API keys, the person's permissions, the event stream and the
-frame (`ConsoleShell`, `AppOverlays`, `useConsoleFrame`, `useAppLifecycle`). An edition configures
+frame (`ConsoleShell`, `AppOverlays`, `useConsoleFrame`, `useAppLifecycle`, and the passing
+notices of `ui/passing.ts`). An edition configures
 the core before mounting (`src/edition.ts`) and compiles it from source through an alias of its
 own, in a project of its own, which builds and serves the page; nothing here imports one.
 `../docs/console.md`, "Editions", lists what an edition gives the core and the other extension

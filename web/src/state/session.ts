@@ -11,11 +11,12 @@
 // beginSession. Where a session ends without the person asking, the account
 // key this browser kept goes with it (docs/key-scheme.md section 7).
 
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import * as auth from '../api/auth'
 import { ApiError, checked } from '../api/http'
 import { enrolled, isSessionReply, type SessionReply, type User } from '../api/types'
 import { edition } from '../edition'
+import { clearPassing } from '../ui/passing'
 import { uuid } from '../ui/uuid'
 import { serverNow } from './connection'
 import { forgetHeldAccountKey, holdsAccountKey, outlivedExpiry, sessionBegan, settleRecord, wipeAccountKey } from './accountVault'
@@ -59,6 +60,11 @@ let expiryTimer: ReturnType<typeof setTimeout> | undefined
 export function identity(): string {
   return session.phase === 'ready' ? session.user?.id ?? '' : ''
 }
+
+// A notice is about what this person did: none outlives them, a busy one whose
+// flow returned early included, and a sign-out takes every one with it.
+// Registered here, not in ui/passing.ts, which imports nothing from state/.
+watch(identity, clearPassing, { flush: 'sync' })
 
 // Another tab signed out, or replaced this login with a newer one. That tab
 // wiped the account key the two shared, or kept the newer login's in its

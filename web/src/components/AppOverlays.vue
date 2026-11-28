@@ -4,14 +4,18 @@
 // accepted signed in where teams are made here; the recovery code a sign-up
 // or a recovery shows once; the step-up a write of a mailbox key or a grant
 // waits for (state/stepUp.ts); the line that says this browser would not
-// remember the session; and the live region everything is said through.
+// remember the session; the live region everything is said through; and,
+// where the edition shows passing notices none of its own way, the core's
+// stack of them (ui/passing.ts), with its own two live regions.
 import { ref, watch } from 'vue'
 import { edition } from '../edition'
 import { invitation } from '../state/invitation'
 import { session } from '../state/session'
 import { t } from '../ui/i18n'
+import { corePassingShown } from '../ui/passing'
 import InvitationDialog from './InvitationDialog.vue'
 import LiveRegion from './LiveRegion.vue'
+import PassingNotices from './PassingNotices.vue'
 import RecoveryCodeDialog from './RecoveryCodeDialog.vue'
 import StepUpPrompt from './StepUpPrompt.vue'
 
@@ -38,6 +42,8 @@ watch(() => session.phase, () => { rememberNoticeClosed.value = false })
 
   <!-- Outside every v-if, so it exists before anything is said through it. -->
   <LiveRegion />
+  <!-- The edition is configured before mounting, so this never comes or goes on a live page: its regions exist from the start. -->
+  <PassingNotices v-if="corePassingShown" />
 </template>
 
 <style scoped>

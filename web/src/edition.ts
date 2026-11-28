@@ -20,6 +20,7 @@
 
 import type { Component } from 'vue'
 import { addCatalogs, setOfferedLocales, type Catalog, type Locale } from './ui/i18n'
+import { setPassingNotices, type PassingNotices } from './ui/passing'
 import { setPreferenceStore, type PreferenceStore } from './ui/preferences'
 
 /** A text a person agrees to, and the revision the server knows it by (MAIL_CONSENT_VERSION_*). */
@@ -222,6 +223,12 @@ export interface Edition {
    * configureEdition, so before the page chooses either.
    */
   preferences?: PreferenceStore
+  /**
+   * Where passing notices are shown (ui/passing.ts, PassingNotices): every notice the core raises
+   * through pass(), and any the edition raises the same way. Unset: the core's own stack, drawn by
+   * AppOverlays. Installed by configureEdition before anything renders, as preferences is.
+   */
+  passingNotices?: PassingNotices
   /** Where the edition's legal texts go. Nothing is drawn in a place it leaves empty. */
   legal?: {
     /** Below the sign-up form: what creating the account agrees to. */
@@ -263,7 +270,8 @@ let configured: Edition | null = null
 export function configureEdition(value: Edition): void {
   // The edition's store first: a language it no longer offers gives way to the one its store keeps.
   const before = setPreferenceStore(value.preferences ?? null)
-  try { setOfferedLocales(value.locales ?? null) } catch (error) { setPreferenceStore(before); throw error }
+  const passingBefore = setPassingNotices(value.passingNotices ?? null)
+  try { setOfferedLocales(value.locales ?? null) } catch (error) { setPreferenceStore(before); setPassingNotices(passingBefore); throw error }
   configured = value
   if (value.catalogs) addCatalogs(...value.catalogs)
 }

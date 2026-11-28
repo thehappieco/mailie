@@ -1,6 +1,7 @@
 // The pieces a host draws its own frame with, on a page (test/dom.ts): what
 // keeps the console going while a frame is on screen (useConsoleFrame), the
-// page's life around its phases (useAppLifecycle, AppOverlays), the core's own
+// page's life around its phases (useAppLifecycle, AppOverlays, with the core's
+// stack of passing notices), the core's own
 // frame, which alone owns the page's scrolling (useFixedFrame), and the core's
 // frame for an edition whose person's settings are elsewhere (ConsoleShell
 // without an account section, with links). Each edition's own specs hold what
@@ -184,8 +185,10 @@ describe('the page’s life around its phases', () => {
     expect(find('.host-frame .unlock.framed')).not.toBeNull()
     expect(find('.auth-top')).toBeNull()
     expect(words(find('.host-frame h1')!)).toBe('Sign in')
-    // The live region is there before anything is said through it.
+    // The live region is there before anything is said through it, and so are the two of the core's
+    // stack of passing notices, drawn with it where the edition shows none of its own.
     expect(find('.host-frame [aria-live]')).not.toBeNull()
+    expect(page.querySelectorAll('.host-frame .passing-notices .passing-said').map(region => region.getAttribute('role'))).toEqual(['status', 'alert'])
 
     // Signed in, and this browser would not keep the session: the line over the page says so.
     await adoptSession(reply())

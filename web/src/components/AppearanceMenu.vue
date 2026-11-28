@@ -2,6 +2,7 @@
 import { computed, ref, useId } from 'vue'
 import { locale, offeredLanguages, setLocale, t } from '../ui/i18n'
 import { theme, setTheme, type ThemePreference } from '../ui/preferences'
+import LiveRegion from './LiveRegion.vue'
 
 const dialog = ref<HTMLDialogElement | null>(null)
 const titleID = useId()
@@ -25,6 +26,8 @@ function changeLanguage(event: Event) {
   </button>
   <Teleport to="body">
     <dialog ref="dialog" class="appearance-dialog" :aria-labelledby="titleID" @click="event => { if (event.target === dialog) dialog?.close() }">
+      <!-- A modal makes everything outside it inert: what is said while it is open is said here (ui/announce.ts). -->
+      <LiveRegion />
       <div class="appearance-head">
         <h2 :id="titleID">{{ t('Appearance and language') }}</h2>
         <button type="button" class="appearance-close" :aria-label="t('Close')" @click="dialog?.close()"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>

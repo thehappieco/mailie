@@ -1,0 +1,364 @@
+// Passing notices on a page (test/dom.ts): the core's own stack, which
+// AppOverlays draws where the edition shows none of its own, and what the seam
+// says while a modal dialog makes that stack inert (ui/passing.ts).
+import './dom'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { nextTick, watch } from 'vue'
+import { click, fire, flush, page, words, type FakeElement } from './dom'
+import { mount, type Mounted } from './mount'
+import AppIcon from '../src/components/AppIcon.vue'
+import AppOverlays from '../src/components/AppOverlays.vue'
+import AppearanceMenu from '../src/components/AppearanceMenu.vue'
+import { configureEdition } from '../src/edition'
+import { testEdition } from './edition'
+import { session } from '../src/state/session'
+import { announcement } from '../src/ui/announce'
+import { locale } from '../src/ui/i18n'
+import { clearPassing, corePassing, pass, type PassingNotices } from '../src/ui/passing'
+import { ana } from './support'
+
+let mounted: Mounted[] = []
+afterEach(() => {
+  for (const one of mounted) one.unmount()
+  mounted = []
+  clearPassing()
+  corePassing.clear()
+  configureEdition(testEdition)
+  locale.value = 'en'
+  announcement.value = ''
+  Object.assign(session, { phase: 'restoring', user: null })
+  delete (page as { visibilityState?: string }).visibilityState
+  for (const leftover of page.querySelectorAll('dialog, #console-content')) leftover.remove()
+  page.body.focus()
+})
+
+function overlays(): Mounted {
+  const one = mount(AppOverlays, { finishing: false })
+  mounted.push(one)
+  return one
+}
+
+const notices = () => page.querySelectorAll('.passing-stack .passing-notice')
+const notice = (text: string) => notices().find(one => words(one).includes(text)) ?? null
+
+/** The d of one of the core's icons, as AppIcon draws it. */
+function iconPath(name: string): string {
+  const one = mount(AppIcon, { name })
+  const d = one.root.querySelector('path')!.getAttribute('d')!
+  one.unmount()
+  return d
+}
+
+/** The page's visibility, as a browser reports it. */
+function setVisibility(value: 'hidden' | 'visible'): void {
+  Object.defineProperty(page, 'visibilityState', { configurable: true, value })
+}
+
+/** A modal dialog open on the page, holding a live region or not. */
+function openDialog(withRegion: boolean): FakeElement {
+  const dialog = page.createElement('dialog')
+  if (withRegion) {
+    const region = page.createElement('div')
+    region.setAttribute('aria-live', 'polite')
+    dialog.appendChild(region)
+  }
+  page.body.appendChild(dialog)
+  dialog.showModal()
+  return dialog
+}
+
+/** Closes a dialog as a browser does: open goes, then its close event. */
+async function closeDialog(dialog: FakeElement): Promise<void> {
+  dialog.close()
+  await fire(dialog, 'close')
+}
+
+/** Every non-empty text the core's live regions say, in order. */
+function heard(): string[] {
+  const said: string[] = []
+  onTestFinished(watch(announcement, text => { if (text) said.push(text) }, { flush: 'sync' }))
+  return said
+}
+
+describe('the core’s own stack', () => {
+  it('has both live regions from its mount, before any notice', () => {
+    overlays()
+    const regions = page.querySelectorAll('.passing-notices .passing-said')
+    expect(regions.map(region => [region.getAttribute('role'), region.getAttribute('aria-live'), region.getAttribute('aria-atomic')])).toEqual([
+      ['status', 'polite', 'true'],
+      ['alert', 'assertive', 'true'],
+    ])
+    expect(regions.every(region => region.classList.contains('visually-hidden'))).toBe(true)
+    expect(notices()).toEqual([])
+  })
+
+  it('draws each tone with its class and icon, and no role on the notice; the words reach the right region', async () => {
+    overlays()
+    const icons = { success: iconPath('check'), info: iconPath('info'), warning: iconPath('alert'), danger: iconPath('close') }
+    for (const tone of ['success', 'info', 'warning', 'danger'] as const) {
+      pass({ tone, text: `A ${tone} notice.` })
+      await flush()
+      const drawn = notice(`A ${tone} notice.`)!
+      expect(drawn.classList.contains(`is-${tone}`), tone).toBe(true)
+      expect(drawn.getAttribute('data-tone')).toBe(tone)
+      expect(drawn.hasAttribute('role'), tone).toBe(false)
+      expect(drawn.querySelector('.app-icon path')!.getAttribute('d'), tone).toBe(icons[tone])
+      const region = page.querySelector(tone === 'danger' ? '.passing-said[role=alert]' : '.passing-said[role=status]')!
+      expect(words(region)).toBe(`A ${tone} notice.`)
+    }
+    // Oldest first: the stack lays them out bottom up.
+    expect(notices().map(one => one.getAttribute('data-tone'))).toEqual(['success', 'info', 'warning', 'danger'])
+  })
+
+  it('draws a busy notice with a spinner and no bar, and keeps it until it is changed', async () => {
+    overlays()
+    const handle = pass({ text: 'Undoing…', busy: true })
+    await flush()
+    const drawn = notice('Undoing…')!
+    expect(drawn.querySelector('.loading-spinner')).not.toBeNull()
+    // The close button's icon alone: the spinner stands in the tone's.
+    expect(drawn.querySelectorAll('.app-icon')).toEqual([drawn.querySelector('.passing-close .app-icon')])
+    expect(drawn.querySelector('.passing-life')).toBeNull()
+    await fire(drawn, 'animationend')
+    expect(notice('Undoing…')).not.toBeNull()
+    handle.update({ tone: 'success', text: 'Moved back.', busy: false })
+    await flush()
+    // The same notice, its time started.
+    expect(notices()).toEqual([drawn])
+    expect(drawn.querySelector('.loading-spinner')).toBeNull()
+    expect(drawn.querySelector('.passing-life')!.getAttribute('data-life')).toBe('short')
+  })
+
+  it('closes a notice when its own bar’s animation ends, and on no other animation’s end', async () => {
+    overlays()
+    pass({ text: 'Plain news.' })
+    await flush()
+    const drawn = notice('Plain news.')!
+    const bar = drawn.querySelector('.passing-life')!
+    expect(bar.getAttribute('data-life')).toBe('normal')
+    expect(bar.getAttribute('aria-hidden')).toBe('true')
+    // One bubbled up from something inside the bar, and the notice's own (its entrance).
+    await fire(bar, 'animationend', { target: page.createElement('span') })
+    await fire(drawn, 'animationend')
+    expect(notice('Plain news.')).not.toBeNull()
+    await fire(bar, 'animationend')
+    expect(notice('Plain news.')).toBeNull()
+  })
+
+  it('starts a new bar at each change, so the time starts again', async () => {
+    overlays()
+    const handle = pass({ text: 'One.' })
+    await flush()
+    const first = notice('One.')!.querySelector('.passing-life')!
+    handle.update({ text: 'Two.' })
+    await flush()
+    const second = notice('Two.')!.querySelector('.passing-life')!
+    expect(second).not.toBe(first)
+    expect(first.isConnected).toBe(false)
+  })
+
+  it('runs its action and closes it, and keeps a notice whose action throws', async () => {
+    const one = overlays()
+    const run = vi.fn()
+    pass({ tone: 'success', text: 'Archived.', action: { label: 'Undo', run } })
+    await flush()
+    await click(notice('Archived.')!.querySelector('.passing-action'))
+    expect(run).toHaveBeenCalledOnce()
+    expect(notice('Archived.')).toBeNull()
+
+    const caught: unknown[] = []
+    one.app.config.errorHandler = error => { caught.push(error) }
+    pass({ tone: 'success', text: 'Moved.', action: { label: 'Undo', run: () => { throw new Error('refused') } } })
+    await flush()
+    await click(notice('Moved.')!.querySelector('.passing-action'))
+    expect(caught).toEqual([new Error('refused')])
+    expect(notice('Moved.')).not.toBeNull()
+  })
+
+  it('names its close button in the page’s language, and closes the notice with it', async () => {
+    overlays()
+    locale.value = 'pt'
+    pass({ text: 'Notícia.' })
+    await flush()
+    const close = notice('Notícia.')!.querySelector('.passing-close')!
+    expect(close.getAttribute('aria-label')).toBe('Dispensar')
+    locale.value = 'en'
+    await flush()
+    expect(close.getAttribute('aria-label')).toBe('Dismiss')
+    await click(close)
+    expect(notices()).toEqual([])
+  })
+
+  it('shows its words as text, never as HTML', async () => {
+    overlays()
+    pass({ title: '<b>x</b>', text: '<i>y</i>', detail: '<img src=z>' })
+    await flush()
+    const drawn = notices()[0]!
+    expect(drawn.querySelector('.passing-title')!.textContent).toBe('<b>x</b>')
+    expect(drawn.querySelector('.passing-detail')!.textContent).toBe('<img src=z>')
+    expect(words(drawn.querySelector('.passing-body')!)).toBe('<b>x</b> <i>y</i> <img src=z>')
+    expect(drawn.querySelectorAll('b, i, img')).toEqual([])
+  })
+
+  it('stops every notice’s time while the page is hidden', async () => {
+    overlays()
+    const html = page.documentElement
+    expect(html.classList.contains('passing-paused')).toBe(false)
+    setVisibility('hidden')
+    await fire(page as unknown as FakeElement, 'visibilitychange')
+    expect(html.classList.contains('passing-paused')).toBe(true)
+    setVisibility('visible')
+    await fire(page as unknown as FakeElement, 'visibilitychange')
+    expect(html.classList.contains('passing-paused')).toBe(false)
+  })
+
+  it('is paused from its first frame when mounted in a hidden page, and leaves nothing behind once unmounted', async () => {
+    setVisibility('hidden')
+    const one = overlays()
+    const html = page.documentElement
+    expect(html.classList.contains('passing-paused')).toBe(true)
+    one.unmount()
+    mounted = []
+    expect(html.classList.contains('passing-paused')).toBe(false)
+    await fire(page as unknown as FakeElement, 'visibilitychange')
+    expect(html.classList.contains('passing-paused')).toBe(false)
+  })
+
+  it('gives the focus to the page’s content when a pressed control that holds it goes with its notice', async () => {
+    overlays()
+    const content = page.createElement('main')
+    content.id = 'console-content'
+    page.body.appendChild(content)
+    pass({ text: 'Archived.', action: { label: 'Undo', run: () => {} } })
+    pass({ text: 'Sent.' })
+    await flush()
+    const undo = notice('Archived.')!.querySelector('.passing-action')!
+    undo.focus()
+    await click(undo)
+    expect(page.activeElement).toBe(content)
+    const close = notice('Sent.')!.querySelector('.passing-close')!
+    close.focus()
+    await click(close)
+    expect(page.activeElement).toBe(content)
+
+    // A press from elsewhere (a pointer that took no focus) leaves the focus where it is.
+    const field = page.createElement('input')
+    page.body.appendChild(field)
+    field.focus()
+    pass({ text: 'Again.' })
+    await flush()
+    await click(notice('Again.')!.querySelector('.passing-close'))
+    expect(page.activeElement).toBe(field)
+    field.remove()
+  })
+
+  it('is not drawn where the edition shows its notices its own way', async () => {
+    const shown: string[] = []
+    const own: PassingNotices = { show: notice => { shown.push(notice.text); return { update() {}, close() {} } }, clear() {} }
+    configureEdition({ ...testEdition, passingNotices: own })
+    overlays()
+    pass({ text: 'Theirs.' })
+    await flush()
+    expect(page.querySelector('.passing-notices')).toBeNull()
+    expect(shown).toEqual(['Theirs.'])
+    // The page's own live region is still there.
+    expect(page.querySelector('[role=status][aria-live=polite]')).not.toBeNull()
+  })
+})
+
+describe('a notice raised while a modal dialog is open', () => {
+  it('is said at once where every open dialog holds a live region, and again when its words change', async () => {
+    const said = heard()
+    openDialog(true)
+    const handle = pass({ text: 'A mailbox finished its first sync.' })
+    await nextTick()
+    expect(announcement.value).toBe('A mailbox finished its first sync.')
+    handle.update({ busy: false })
+    await nextTick()
+    handle.update({ tone: 'success', text: 'Synced.' })
+    await nextTick()
+    expect(said).toEqual(['A mailbox finished its first sync.', 'Synced.'])
+  })
+
+  it('waits for the dialogs that hold none to close, and is said once, with its latest words', async () => {
+    const said = heard()
+    const first = openDialog(false)
+    const second = openDialog(false)
+    const handle = pass({ text: 'Undoing…', busy: true })
+    await nextTick()
+    handle.update({ tone: 'success', text: 'Moved back.', busy: false })
+    await nextTick()
+    expect(said).toEqual([])
+    await closeDialog(first)
+    expect(said).toEqual([])
+    await closeDialog(second)
+    expect(said).toEqual(['Moved back.'])
+    await fire(second, 'close')
+    expect(said).toEqual(['Moved back.'])
+  })
+
+  it('waits behind a dialog without a region even beside one with a region, and once it closes is said in the one left open', async () => {
+    const said = heard()
+    openDialog(true)
+    const drawer = openDialog(false)
+    pass({ text: 'Sync requested.' })
+    pass({ text: 'Message sent.' })
+    await nextTick()
+    expect(said).toEqual([])
+    await closeDialog(drawer)
+    expect(said).toEqual(['Sync requested. Message sent.'])
+  })
+
+  it('says nothing of a notice closed while it waited', async () => {
+    const said = heard()
+    const drawer = openDialog(false)
+    pass({ text: 'Message sent.' }).close()
+    await closeDialog(drawer)
+    expect(said).toEqual([])
+  })
+
+  it('is left to the stack when no dialog is open', async () => {
+    overlays()
+    const said = heard()
+    pass({ text: 'Sync requested.' })
+    await flush()
+    expect(said).toEqual([])
+    expect(words(page.querySelector('.passing-said[role=status]')!)).toBe('Sync requested.')
+  })
+
+  it('is said inside the core’s appearance dialog, which holds a live region of its own', async () => {
+    mounted.push(mount(AppearanceMenu))
+    await click(page.querySelector('.appearance-trigger'))
+    const dialog = page.querySelector('dialog.appearance-dialog')!
+    expect(dialog.open).toBe(true)
+    pass({ tone: 'info', text: 'A mailbox finished its first sync.' })
+    await flush()
+    expect(words(dialog.querySelector('[aria-live]')!)).toBe('A mailbox finished its first sync.')
+  })
+})
+
+describe('a change of person', () => {
+  it('takes every notice off the page, whoever shows them, and drops the words waiting for a dialog', async () => {
+    const said = heard()
+    const own: PassingNotices = { show: () => ({ update() {}, close() {} }), clear: vi.fn() }
+    configureEdition({ ...testEdition, passingNotices: own })
+    const drawer = openDialog(false)
+    pass({ text: 'Sync requested.' })
+    Object.assign(session, { phase: 'ready', user: ana })
+    expect(own.clear).toHaveBeenCalledOnce()
+    Object.assign(session, { phase: 'signed-out', user: null })
+    expect(own.clear).toHaveBeenCalledTimes(2)
+    await closeDialog(drawer)
+    expect(said).toEqual([])
+  })
+
+  it('takes the core’s own off its stack', async () => {
+    overlays()
+    pass({ text: 'Sync requested.', busy: true })
+    await flush()
+    expect(notices()).toHaveLength(1)
+    Object.assign(session, { phase: 'ready', user: ana })
+    await flush()
+    expect(notices()).toEqual([])
+  })
+})

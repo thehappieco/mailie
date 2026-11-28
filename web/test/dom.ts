@@ -1,6 +1,7 @@
 // Just enough of a DOM for Vue to mount a component and for a spec to press
 // its buttons: nodes, attributes (with dataset and classList over them),
-// listeners, focus, <dialog>'s showModal, and animation frames. No layout, no
+// listeners, focus, <dialog>'s showModal, a node's copy (a <TransitionGroup>'s
+// move check starts from one), and animation frames. No layout, no
 // CSS, no HTML parsing. The specs otherwise run in
 // Node and render on the server; this is for what only an event can show
 // (a dialog that stays open on a failure, a switch that asks first).
@@ -107,11 +108,13 @@ class FakeText extends FakeNode {
   override get textContent(): string { return this.nodeValue }
   override set textContent(value: string) { this.nodeValue = value }
   get data(): string { return this.nodeValue }
+  cloneNode(_deep = false): FakeText { return new FakeText(this.nodeValue) }
 }
 
 class FakeComment extends FakeNode {
   constructor(public nodeValue: string) { super(8, '#comment') }
   override get textContent(): string { return '' }
+  cloneNode(_deep = false): FakeComment { return new FakeComment(this.nodeValue) }
 }
 
 class FakeElement extends FakeNode {
@@ -123,6 +126,14 @@ class FakeElement extends FakeNode {
   constructor(tag: string, readonly namespaceURI = 'http://www.w3.org/1999/xhtml') {
     super(1, tag.toUpperCase())
     this.tagName = tag.toUpperCase()
+  }
+
+  /** A copy on no page: the tag, the namespace and the attributes, and the children (copied too) only when deep. */
+  cloneNode(deep = false): FakeElement {
+    const copy = this instanceof FakeSVGElement ? new FakeSVGElement(this.tagName.toLowerCase(), this.namespaceURI) : new FakeElement(this.tagName.toLowerCase(), this.namespaceURI)
+    for (const [name, value] of this.attributes) copy.setAttribute(name, value)
+    if (deep) for (const child of this.childNodes) copy.appendChild((child as FakeElement | FakeText | FakeComment).cloneNode(true))
+    return copy
   }
 
   setAttribute(name: string, value: unknown): void { this.attributes.set(name, String(value)) }
