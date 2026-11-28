@@ -870,10 +870,18 @@ export const focused = page => page.evaluate(() => {
 /** The text of the page's polite live regions, which a screen reader would have been told. */
 export const spoken = page => page.evaluate(() => [...document.querySelectorAll('[role=status][aria-live=polite]')].map(element => element.textContent).join(' | '))
 
+/**
+ * Nothing shown reaches past the viewport's right edge. What a visually hidden live region holds is
+ * left out: a box of one pixel that clips its text, which getBoundingClientRect still measures at
+ * its full width (a notice's words said in a span, on a phone). A live region drawn on the page is
+ * checked as anything else.
+ */
 export async function noHorizontalOverflow(page, where) {
   const offenders = await page.evaluate(() => [...document.querySelectorAll('body *')].filter(element => {
     const box = element.getBoundingClientRect()
-    return box.width > 0 && box.height > 0 && box.right > window.innerWidth + 1 && getComputedStyle(element).visibility !== 'hidden'
+    const region = element.closest('[aria-live]')
+    const hidden = region !== null && region.getBoundingClientRect().width <= 1
+    return box.width > 0 && box.height > 0 && box.right > window.innerWidth + 1 && getComputedStyle(element).visibility !== 'hidden' && !hidden
   }).slice(0, 5).map(element => `${element.tagName.toLowerCase()}.${[...element.classList].join('.')}`))
   assert.deepEqual(offenders, [], `${where}: elements overflow the viewport horizontally`)
 }
