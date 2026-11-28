@@ -66,6 +66,21 @@ describe('the core’s own notices', () => {
     expect(passingEntries.value).toEqual([])
   })
 
+  it('answer each change with whether the notice was still up: false once closed, by its handle, its close button or its time', () => {
+    const handle = corePassing.show({ text: 'Undoing…', busy: true })
+    expect(handle.update({ text: 'Moved back.', busy: false })).toBe(true)
+    handle.close()
+    expect(handle.update({ text: 'Again?' })).toBe(false)
+    const dropped = corePassing.show({ text: 'Sent.' })
+    dropPassing(only().id)
+    expect(dropped.update({ text: 'Sent again?' })).toBe(false)
+    // Through the seam, the same answer.
+    const raised = pass({ text: 'Plain news.' })
+    expect(raised.update({ detail: 'More.' })).toBe(true)
+    dropPassing(only().id)
+    expect(raised.update({ detail: 'Gone?' })).toBe(false)
+  })
+
   it('keep four up: a fifth closes the oldest that is not busy, and four busy ones let the list grow', () => {
     expect(PASSING_PLACES).toBe(4)
     corePassing.show({ text: 'one', busy: true })

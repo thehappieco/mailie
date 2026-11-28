@@ -9,12 +9,13 @@ import { mount, type Mounted } from './mount'
 import AppIcon from '../src/components/AppIcon.vue'
 import AppOverlays from '../src/components/AppOverlays.vue'
 import AppearanceMenu from '../src/components/AppearanceMenu.vue'
+import LiveRegion from '../src/components/LiveRegion.vue'
 import { configureEdition } from '../src/edition'
 import { testEdition } from './edition'
 import { session } from '../src/state/session'
-import { announcement } from '../src/ui/announce'
+import { alertAnnouncement, announcement } from '../src/ui/announce'
 import { locale } from '../src/ui/i18n'
-import { clearPassing, corePassing, pass, type PassingNotices } from '../src/ui/passing'
+import { clearPassing, corePassing, pass, sayUnderModal, type PassingNotices } from '../src/ui/passing'
 import { ana } from './support'
 
 let mounted: Mounted[] = []
@@ -26,6 +27,7 @@ afterEach(() => {
   configureEdition(testEdition)
   locale.value = 'en'
   announcement.value = ''
+  alertAnnouncement.value = ''
   Object.assign(session, { phase: 'restoring', user: null })
   delete (page as { visibilityState?: string }).visibilityState
   for (const leftover of page.querySelectorAll('dialog, #console-content')) leftover.remove()
@@ -54,17 +56,35 @@ function setVisibility(value: 'hidden' | 'visible'): void {
   Object.defineProperty(page, 'visibilityState', { configurable: true, value })
 }
 
-/** A modal dialog open on the page, holding a live region or not. */
-function openDialog(withRegion: boolean): FakeElement {
+/**
+ * A modal dialog open on the page: holding the core's LiveRegion (true), none
+ * (false), or only a live region of its own ('own'), which the core writes
+ * nothing to.
+ */
+function openDialog(region: boolean | 'own'): FakeElement {
   const dialog = page.createElement('dialog')
-  if (withRegion) {
-    const region = page.createElement('div')
-    region.setAttribute('aria-live', 'polite')
-    dialog.appendChild(region)
+  if (region === 'own') {
+    const own = page.createElement('p')
+    own.setAttribute('role', 'status')
+    own.setAttribute('aria-live', 'polite')
+    own.textContent = 'Saving…'
+    dialog.appendChild(own)
+  } else if (region) {
+    const one = mount(LiveRegion)
+    mounted.push(one)
+    dialog.appendChild(one.root)
   }
   page.body.appendChild(dialog)
   dialog.showModal()
   return dialog
+}
+
+/** What the LiveRegion inside a dialog says: its polite region's words and its assertive one's. */
+function heardIn(dialog: FakeElement): { polite: string; assertive: string } {
+  return {
+    polite: words(dialog.querySelector('[data-live-region="polite"]')!),
+    assertive: words(dialog.querySelector('[data-live-region="assertive"]')!),
+  }
 }
 
 /** Closes a dialog as a browser does: open goes, then its close event. */
@@ -73,10 +93,10 @@ async function closeDialog(dialog: FakeElement): Promise<void> {
   await fire(dialog, 'close')
 }
 
-/** Every non-empty text the core's live regions say, in order. */
-function heard(): string[] {
+/** Every non-empty text the core's live regions say, in order: the polite ones', or the assertive ones'. */
+function heard(region = announcement): string[] {
   const said: string[] = []
-  onTestFinished(watch(announcement, text => { if (text) said.push(text) }, { flush: 'sync' }))
+  onTestFinished(watch(region, text => { if (text) said.push(text) }, { flush: 'sync' }))
   return said
 }
 
@@ -269,15 +289,79 @@ describe('the core’s own stack', () => {
 describe('a notice raised while a modal dialog is open', () => {
   it('is said at once where every open dialog holds a live region, and again when its words change', async () => {
     const said = heard()
-    openDialog(true)
+    const dialog = openDialog(true)
     const handle = pass({ text: 'A mailbox finished its first sync.' })
     await nextTick()
     expect(announcement.value).toBe('A mailbox finished its first sync.')
+    await flush()
+    expect(heardIn(dialog)).toEqual({ polite: 'A mailbox finished its first sync.', assertive: '' })
     handle.update({ busy: false })
     await nextTick()
     handle.update({ tone: 'success', text: 'Synced.' })
     await nextTick()
     expect(said).toEqual(['A mailbox finished its first sync.', 'Synced.'])
+  })
+
+  it('waits behind a dialog whose only live region is its own, which the core writes nothing to, and is said once it closes', async () => {
+    overlays()
+    const said = heard()
+    const dialog = openDialog('own')
+    pass({ text: 'A mailbox finished its first sync.' })
+    await flush()
+    expect(said).toEqual([])
+    expect(words(dialog)).toBe('Saving…')
+    await closeDialog(dialog)
+    expect(said).toEqual(['A mailbox finished its first sync.'])
+  })
+
+  it('says an error assertively, as the stack would in its alert: at once inside a dialog that holds a live region, or once the dialogs that hold none have closed', async () => {
+    const polite = heard()
+    const assertive = heard(alertAnnouncement)
+    const dialog = openDialog(true)
+    const handle = pass({ text: 'Undoing…', busy: true })
+    handle.update({ tone: 'danger', text: 'Could not undo.', busy: false, life: 'until-closed' })
+    await flush()
+    expect(polite).toEqual(['Undoing…'])
+    expect(assertive).toEqual(['Could not undo.'])
+    expect(heardIn(dialog)).toEqual({ polite: 'Undoing…', assertive: 'Could not undo.' })
+    await closeDialog(dialog)
+    // Behind one that holds none: each region gets its own words once it closes.
+    const drawer = openDialog(false)
+    pass({ tone: 'danger', text: 'Sending failed.' })
+    pass({ tone: 'success', text: 'Sync requested.' })
+    sayUnderModal('Moved back.', {}, 'success')
+    await flush()
+    expect(polite).toEqual(['Undoing…'])
+    expect(assertive).toEqual(['Could not undo.'])
+    await closeDialog(drawer)
+    expect(polite).toEqual(['Undoing…', 'Sync requested. Moved back.'])
+    expect(assertive).toEqual(['Could not undo.', 'Sending failed.'])
+  })
+
+  it('says nothing of a change to a notice that already went, by its close button or its time', async () => {
+    overlays()
+    const said = heard()
+    const assertive = heard(alertAnnouncement)
+    // Closed with the stack's own button, then changed under a dialog that hears.
+    const closed = pass({ text: 'Undoing…', busy: true })
+    await flush()
+    await click(page.querySelector('.passing-stack .passing-close'))
+    expect(notices()).toEqual([])
+    const dialog = openDialog(true)
+    expect(closed.update({ tone: 'danger', text: 'Could not undo.', busy: false })).toBe(false)
+    await flush()
+    expect(said).toEqual([])
+    expect(assertive).toEqual([])
+    await closeDialog(dialog)
+    // Gone by its time, then changed under one that does not hear: nothing waits for it.
+    const timed = pass({ text: 'Saved.' })
+    await flush()
+    await fire(page.querySelector('.passing-stack .passing-life'), 'animationend')
+    expect(notices()).toEqual([])
+    const drawer = openDialog(false)
+    expect(timed.update({ text: 'Saved again.' })).toBe(false)
+    await closeDialog(drawer)
+    expect(said).toEqual([])
   })
 
   it('waits for the dialogs that hold none to close, and is said once, with its latest words', async () => {
@@ -333,7 +417,7 @@ describe('a notice raised while a modal dialog is open', () => {
     expect(dialog.open).toBe(true)
     pass({ tone: 'info', text: 'A mailbox finished its first sync.' })
     await flush()
-    expect(words(dialog.querySelector('[aria-live]')!)).toBe('A mailbox finished its first sync.')
+    expect(heardIn(dialog)).toEqual({ polite: 'A mailbox finished its first sync.', assertive: '' })
   })
 })
 

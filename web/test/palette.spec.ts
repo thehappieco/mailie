@@ -135,6 +135,34 @@ describe('the palette', () => {
     expect([...new Set(declared(sheet))].sort()).toEqual(['--passing-long', '--passing-normal', '--passing-short', '--passing-tone'])
   })
 
+  it('times each notice of the core’s stack by its life bar’s animation, which stops under a mouse, with the focus inside and while the page is hidden', () => {
+    // The fake page has no CSS: what makes a notice go by itself, and wait, is this stylesheet alone.
+    const sheet = stylesheets.filter(one => one.file === join('components', 'PassingNotices.vue')).map(one => one.css).join('\n')
+    const all = rules(sheet)
+    /** The declarations of the rules whose selector list holds this selector, in order, merged. */
+    const at = (selector: string) => Object.fromEntries(all.filter(rule => rule.selector.split(/\s*,\s*/).includes(selector)).flatMap(rule => rule.declarations))
+    // Its times, its own: 4 s, 6 s and 10 s.
+    expect(at('.passing-stack')).toMatchObject({ '--passing-short': '4s', '--passing-normal': '6s', '--passing-long': '10s' })
+    // The bar runs out once, from full to nothing, and stays there: its own animationend ends the notice.
+    const bar = at('.passing-life')
+    expect(bar['animation']!.split(' ')).toEqual(['passing-life', 'var(--passing-normal)', 'linear', 'forwards'])
+    expect(at('@keyframes passing-life from')).toEqual({ transform: 'scaleX(1)' })
+    expect(at('@keyframes passing-life to')).toEqual({ transform: 'scaleX(0)' })
+    expect(at(".passing-life[data-life='short']")).toEqual({ 'animation-duration': 'var(--passing-short)' })
+    expect(at(".passing-life[data-life='long']")).toEqual({ 'animation-duration': 'var(--passing-long)' })
+    // It waits with the focus inside, while the page is hidden (the class the stack puts on <html>), and under a mouse where there is one.
+    expect(at('.passing-notice:focus-within .passing-life')).toEqual({ 'animation-play-state': 'paused' })
+    expect(at(':root.passing-paused .passing-life')).toEqual({ 'animation-play-state': 'paused' })
+    expect(at('@media (hover: hover) .passing-notice:hover .passing-life')).toEqual({ 'animation-play-state': 'paused' })
+    expect(at('.passing-notice:hover .passing-life')).toEqual({})
+    expect(read(join(src, 'components', 'PassingNotices.vue'))).toContain("const PAUSED = 'passing-paused'")
+    // With less motion, the bar is not drawn but its time still runs: nothing there stops or removes its animation.
+    const still = at('@media (prefers-reduced-motion: reduce) .passing-life')
+    expect(still).toEqual({ visibility: 'hidden' })
+    expect(all.filter(rule => rule.selector.includes('.passing-life')).flatMap(rule => rule.declarations)
+      .filter(([name, value]) => (name === 'animation' && value !== bar['animation']) || name === 'animation-name' || (name === 'animation-play-state' && value !== 'paused'))).toEqual([])
+  })
+
   it('is palette.css’s alone: no other stylesheet under src/ declares a token, and styles.css no custom property at all', () => {
     const tokens = new Set(TOKENS)
     const elsewhere = stylesheets.filter(sheet => sheet.file !== join('ui', 'palette.css'))

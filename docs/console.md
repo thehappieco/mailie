@@ -164,19 +164,25 @@ and never an address, a code, a secret or the server's words. The core raises it
 (`notifySync`, success, `normal`; `accounts.notice` no longer carries either), and a mailbox's first
 sync finished (info, naming no mailbox: `state/live.ts`); an edition may raise its own the same
 way. `show(notice)` answers a handle that `update`s it (merged
-into what it says; its time starts again; nothing once it is closed) or `close`s it, and `clear()`
-takes every notice it showed off the page. A notice has a `text`, and optionally a bold `title`
+into what it says; its time starts again; nothing once it is closed; answering whether it was still
+up, where the notices can tell, as the core's own always can) or `close`s it, and `clear()` takes
+every notice it showed off the page. A notice has a `text`, and optionally a bold `title`
 before it and a `detail` sentence after it (empty is none), a `tone` (`success`, `info`, the
 default, `warning` or `danger`), a `life` (`short` 4 s, `normal` 6 s, `long` 10 s or
 `until-closed`; by default its tone's: success short, info normal, warning and danger long), `busy`
 (a spinner, and it stays until it is updated) and one `action` (`{label, run}`), which closes the
 notice once it has run (one whose `run` throws stays). Its words are shown as text, never parsed as
 HTML. A modal dialog makes everything outside it inert, so a notice raised while one is open is
-also said through the core's live regions (`sayUnderModal`): at once where every open dialog holds
-a `LiveRegion` (every `ConsoleDialog` and the core's `AppearanceMenu` do), otherwise once the
-dialogs that hold none have closed, only each notice's latest words; an edition's own modal dialog
-that holds a `LiveRegion` hears background news at once, one that holds none only after it closes,
-and an edition's own notice component that bypasses `pass()` calls `sayUnderModal()` for the same.
+also said through the core's live regions (`sayUnderModal`), an error (`danger`) through their
+assertive one and anything else through their polite one, as the stack would: at once where every
+open dialog holds a `LiveRegion` (every `ConsoleDialog` and the core's `AppearanceMenu` do; a
+`LiveRegion` holds both regions, each marked `data-live-region`, and a live region of a dialog's
+own, which the core writes nothing to, does not count), otherwise once the dialogs that hold none
+have closed, only each notice's latest words; an edition's own modal dialog that holds a
+`LiveRegion` hears background news at once, one that holds none only after it closes, and an
+edition's own notice component that bypasses `pass()` calls `sayUnderModal()` for the same, with
+its notice's tone. A change to a notice its notices answer is gone (its time ran out, or the person
+closed it) is said nowhere; where they cannot tell, such a change may still be said under a modal.
 The core raises no notice from inside a dialog, and an act that closes one raises its notice once
 it has closed. Every change of person runs `clear()` (`state/session.ts`, `clearPassing`), so no
 notice, a busy one included, outlives its person, and the words waiting for a dialog go with them.

@@ -128,6 +128,17 @@ describe('application languages', () => {
     expect(entries['{email} finished its first sync.']).toBeUndefined()
   })
 
+  it('says the person’s sync turned off of their personal mailboxes alone, in every language: a team’s sync is its workspace’s', () => {
+    const entries = Object.assign({}, ...Object.values(catalogs)) as Record<string, string[]>
+    expect(entries['Sync of your personal mailboxes is off, and what Mailie indexed of them is deleted.']).toEqual([
+      'A sincronização das suas caixas de email pessoais está desligada, e o que o Mailie indexou delas foi apagado.',
+      'La sincronización de tus buzones personales está desactivada, y lo que Mailie indexó de ellos se eliminó.',
+      'La synchronisation de vos boîtes mail personnelles est désactivée, et ce que Mailie en avait indexé est supprimé.',
+      'Die Synchronisierung Ihrer persönlichen Postfächer ist aus, und was Mailie davon indexiert hatte, ist gelöscht.',
+    ])
+    expect(entries['Sync is off. Mailie deleted the index of your mail.']).toBeUndefined()
+  })
+
   it('never says that managing a mailbox is enough to give access to it', () => {
     expect(managersGivingAccess({ old: { 'Whoever manages it can give you access.': [], 'Joining gives no access until someone who manages one gives it.': [] } })).toHaveLength(2)
     expect(managersGivingAccess(catalogs)).toEqual([])

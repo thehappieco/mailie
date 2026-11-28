@@ -158,7 +158,7 @@ describe('an edition and the core’s passing notices', () => {
     corePassing.clear()
   })
 
-  it('are drawn under names of the core’s own: no file under src/ names the shell an edition may bring', () => {
+  it('are drawn under names of the core’s own (passing-*): no file under src/ names a thc- class or a Thc component', () => {
     const offenders = everyFile(src).filter(file => /thc-|\bThc[A-Z]/.test(readFileSync(file, 'utf8'))).map(file => relative(src, file))
     expect(offenders).toEqual([])
   })

@@ -666,8 +666,7 @@ the long form of this file.
   `requestWorkspace`); a root of its own that wants the page held still calls `useFixedFrame`
   (`html.fixed-frame`), which no file of the core does. Passing notices go through
   `Edition.passingNotices` (`ui/passing.ts`, `pass()`), by default the core's own stack, which
-  `AppOverlays` draws under names of its own (`passing-*`, never the shell's). See
-  `docs/console.md`, "Editions".
+  `AppOverlays` draws (`passing-*`). See `docs/console.md`, "Editions".
 - `deploy/` — the self-hosting packaging (`docs/self-hosting.md`), API only: `Dockerfile` (Go
   builds a static binary onto distroless `static-debian13:nonroot`, with no console and no
   `MAIL_WEB_DIR`; the build context is the root, where `.dockerignore` is an allowlist of `go.mod`,

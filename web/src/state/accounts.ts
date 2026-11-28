@@ -516,12 +516,15 @@ export function forgetFolders(id: string): void {
 /**
  * What the sync store says when the person's consent is given or withdrawn:
  * news of what they just did, in a passing notice. The lasting state is the
- * consent's own, which the screens draw.
+ * consent's own, which the screens draw. Withdrawn, it says exactly what went:
+ * the sync and the index of the person's personal mailboxes, never a team's,
+ * whose sync is its workspace's (a team mailbox on the same page may still
+ * sync).
  */
 export function notifySync(kind: 'sync-on' | 'sync-off'): void {
   const text = kind === 'sync-on'
     ? t('Sync is on. Mailie is indexing your mailboxes, starting with the last 90 days.')
-    : t('Sync is off. Mailie deleted the index of your mail.')
+    : t('Sync of your personal mailboxes is off, and what Mailie indexed of them is deleted.')
   pass({ tone: 'success', life: 'normal', text })
 }
 

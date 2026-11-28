@@ -21,7 +21,7 @@
 // and its live regions included. The core raises no notice from inside one,
 // and an act that closes one raises its notice once it has closed; news that
 // comes while one is open is also said through the core's own live regions
-// (sayUnderModal, below).
+// (sayUnderModal, below), an error through their assertive one.
 import { computed, shallowRef, type ComputedRef } from 'vue'
 import { announce } from './announce'
 
@@ -62,8 +62,12 @@ export interface PassingNotice {
 }
 
 export interface PassingHandle {
-  /** Merges next into what the notice says; its time starts again; nothing once it is closed. */
-  update(next: Partial<PassingNotice>): void
+  /**
+   * Merges next into what the notice says; its time starts again; nothing once it is closed. It
+   * answers whether the notice was still up, where the notices installed can tell (the core's own
+   * always do; false once its time ran out or the person closed it); nothing where they cannot.
+   */
+  update(next: Partial<PassingNotice>): boolean | void
   close(): void
 }
 
@@ -155,9 +159,10 @@ export const corePassing: PassingNotices = {
     put(entryOf(id, restart, current))
     return {
       update(next) {
-        if (!entries.value.some(entry => entry.id === id)) return
+        if (!entries.value.some(entry => entry.id === id)) return false
         current = { ...current, ...next }
         put(entryOf(id, ++restart, current))
+        return true
       },
       close: () => dropPassing(id),
     }
@@ -185,16 +190,22 @@ export function pass(notice: PassingNotice): PassingHandle {
   // Which notice the words waiting for a dialog to close are: only its latest wait.
   const own = {}
   let current = notice
+  // Closed here, or gone by itself (its time, its close button) as the notices installed answer it.
   let closed = false
-  sayUnderModal(passingWords(notice), own)
+  sayUnderModal(passingWords(notice), own, toneOf(notice))
   return {
     update(next) {
-      handle.update(next)
-      if (closed) return
+      const up = handle.update(next)
+      if (up === false && !closed) {
+        closed = true
+        waiting.delete(own)
+      }
+      if (closed) return false
       const before = current
       current = { ...current, ...next }
       const words = passingWords(current)
-      if (words !== passingWords(before) || toneOf(current) !== toneOf(before)) sayUnderModal(words, own)
+      if (words !== passingWords(before) || toneOf(current) !== toneOf(before)) sayUnderModal(words, own, toneOf(current))
+      return up
     },
     close() {
       closed = true
@@ -212,18 +223,24 @@ export function clearPassing(): void {
 
 // --- Under a modal dialog. ---
 
-/** The words waiting for the dialogs that hold no live region to close, by the notice they are (only its latest). */
-const waiting = new Map<object, string>()
+/** What waits for the dialogs that hold no LiveRegion to close, by the notice it is (only its latest words, with its tone). */
+const waiting = new Map<object, { readonly words: string; readonly tone: PassingTone }>()
 /** The dialogs a close is waited for. */
 const watched = new Set<Element>()
+
+/**
+ * A region announce() writes, the core's LiveRegion's mark: only one of those hears what is said
+ * here (another live region of a dialog's own is written by nothing of the core's).
+ */
+const CORE_REGION = '[data-live-region]'
 
 function openDialogs(): Element[] {
   return [...document.querySelectorAll('dialog[open]')]
 }
 
-/** The open dialogs that hold no live region: the words said in the page's region are not heard while one is open. */
+/** The open dialogs that hold no LiveRegion: the words said in the page's region are not heard while one is open. */
 function silentDialogs(): Element[] {
-  return openDialogs().filter(dialog => !dialog.querySelector('[aria-live]'))
+  return openDialogs().filter(dialog => !dialog.querySelector(CORE_REGION))
 }
 
 function waitForClose(dialog: Element): void {
@@ -237,33 +254,42 @@ function waitForClose(dialog: Element): void {
   dialog.addEventListener('close', closed)
 }
 
-/** Says what waits once no open dialog holds it back: every notice's latest words, in order, as one line. */
+/** Says words in the core's regions: an error in the assertive one, anything else in the polite one. */
+function sayInPage(words: string, tone: PassingTone): void {
+  announce(words, { assertive: tone === 'danger' })
+}
+
+/** Says what waits once no open dialog holds it back: every notice's latest words, in order, as one line per region. */
 function release(): void {
   if (!waiting.size) return
   const silent = silentDialogs()
   if (silent.length) { silent.forEach(waitForClose); return }
-  const words = [...waiting.values()].join(' ')
+  const said = [...waiting.values()]
   waiting.clear()
-  announce(words)
+  const polite = said.filter(one => one.tone !== 'danger').map(one => one.words).join(' ')
+  const assertive = said.filter(one => one.tone === 'danger').map(one => one.words).join(' ')
+  if (polite) sayInPage(polite, 'info')
+  if (assertive) sayInPage(assertive, 'danger')
 }
 
 /**
  * Says words through the core's live regions while a modal dialog makes the stack inert: at once
- * where every open dialog holds a live region, else once those that hold none have closed.
- * Nothing when no dialog is open (the stack says it), and nothing without a document. pass() calls
- * it; so does an edition's own notice component. notice names the notice the words are, so that
- * only its latest words wait: the same object at every call for one notice (any object; pass()
- * keeps one per notice). Left out, the words are a notice of their own.
+ * where every open dialog holds a LiveRegion, else once those that hold none have closed; an error
+ * (tone danger) in their assertive region, as the stack would in its alert, anything else in
+ * their polite one. Nothing when no dialog is open (the stack says it), and nothing without a
+ * document. pass() calls it; so does an edition's own notice component. notice names the notice
+ * the words are, so that only its latest words wait: the same object at every call for one notice
+ * (any object; pass() keeps one per notice). Left out, the words are a notice of their own.
  */
-export function sayUnderModal(words: string, notice: object = {}): void {
+export function sayUnderModal(words: string, notice: object = {}, tone: PassingTone = 'info'): void {
   if (typeof document === 'undefined' || words === '') return
   if (!openDialogs().length) return
   const silent = silentDialogs()
   if (!silent.length) {
     waiting.delete(notice)
-    announce(words)
+    sayInPage(words, toneOf({ tone }))
     return
   }
-  waiting.set(notice, words)
+  waiting.set(notice, { words, tone: toneOf({ tone }) })
   silent.forEach(waitForClose)
 }
