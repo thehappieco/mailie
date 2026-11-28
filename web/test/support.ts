@@ -3,6 +3,7 @@
 import { IDBFactory } from 'fake-indexeddb'
 import { vi } from 'vitest'
 import type { Account, AccountSync, SessionReply, User } from '../src/api/types'
+import type { PassingNotice } from '../src/ui/passing'
 
 export const ORIGIN = 'http://localhost:5174'
 export const now = () => Math.floor(Date.now() / 1000)
@@ -86,6 +87,33 @@ export async function freshModules(): Promise<void> {
   vi.resetModules()
   const [{ configureEdition }, { testEdition }] = await Promise.all([import('../src/edition'), import('./edition')])
   configureEdition(testEdition)
+}
+
+/**
+ * Records the passing notices the core raises (ui/passing.ts), as an edition
+ * that shows them its own way would get them: the modules loaded now (after
+ * freshModules, the fresh ones) are configured with the test edition and a
+ * recorder. Each notice is kept as shown, then as each update leaves it.
+ */
+export async function recordPassing(): Promise<PassingNotice[]> {
+  const [{ configureEdition }, { testEdition }] = await Promise.all([import('../src/edition'), import('./edition')])
+  const shown: PassingNotice[] = []
+  configureEdition({
+    ...testEdition,
+    passingNotices: {
+      show(notice) {
+        const at = shown.push({ ...notice }) - 1
+        return { update(next) { shown[at] = { ...shown[at]!, ...next } }, close() {} }
+      },
+      clear() {},
+    },
+  })
+  return shown
+}
+
+/** Whatever a notice says, as one text: what no notice may carry an address or a server's words in. */
+export function passingSaid(notices: PassingNotice[]): string {
+  return notices.flatMap(notice => [notice.title, notice.text, notice.detail]).filter(Boolean).join('\n')
 }
 
 /** Lets pending promise chains (and fake-indexeddb, which runs on setImmediate) settle. */

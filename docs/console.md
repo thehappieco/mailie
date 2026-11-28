@@ -160,7 +160,10 @@ of `ui/passing.ts`). A passing notice is a line or two over the page that says w
 did or asked for, or plain news, and goes by itself: never the only place a lasting state is said
 (that stays inline), never a decision, a refusal with its way out or anything to copy (a dialog),
 and never an address, a code, a secret or the server's words. The core raises its own through
-`pass(notice)`, and an edition may raise its own the same way. `show(notice)` answers a handle that `update`s it (merged
+`pass(notice)`: a sync asked for (`syncNow`, success), the person's own sync turned on or off
+(`notifySync`, success, `normal`; `accounts.notice` no longer carries either), and a mailbox's first
+sync finished (info, naming no mailbox: `state/live.ts`); an edition may raise its own the same
+way. `show(notice)` answers a handle that `update`s it (merged
 into what it says; its time starts again; nothing once it is closed) or `close`s it, and `clear()`
 takes every notice it showed off the page. A notice has a `text`, and optionally a bold `title`
 before it and a `detail` sentence after it (empty is none), a `tone` (`success`, `info`, the

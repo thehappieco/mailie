@@ -3,7 +3,7 @@
 // events into reads of what changed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Account } from '../src/api/types'
-import { account, failure, freshModules, json, reply, stubPage, syncing, syncOff } from './support'
+import { account, failure, freshModules, json, passingSaid, recordPassing, reply, stubPage, syncing, syncOff } from './support'
 
 interface Stream { lastEventID: string; token: string; workspace: string; send: (text: string) => void; end: () => void }
 type Api = (request: { path: string; method: string; token: string }) => Response | Promise<Response>
@@ -177,21 +177,32 @@ describe('the live stream', () => {
     live.stopLive()
   })
 
-  it('announces a first sync that finished', async () => {
+  it('says a first sync that finished in a passing notice that names no address, and nothing at a later pass', async () => {
     let state = 'initial'
     const { accounts, live, streams } = await console_(({ path }) => {
       if (path === '/v1/workspaces') return failure('not_found', 404)
-      const row = account({ state: 'active', sync: syncing({ state, initial_progress: state === 'live' ? 100 : 42 }) })
+      const row = account({ email: 'ana.lima@example.com', state: 'active', sync: syncing({ state, initial_progress: state === 'live' ? 100 : 42 }) })
       return json(path === '/v1/accounts' ? [row] : row)
     })
     const { announcement } = await import('../src/ui/announce')
+    const notices = await recordPassing()
     await accounts.loadAccounts()
     live.startLive()
     await vi.advanceTimersByTimeAsync(0)
+    // Still in its first sync: nothing to say.
+    streams[0]!.send(event(8, 'sync.progress'))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(notices).toEqual([])
     state = 'live'
     streams[0]!.send(event(9, 'folder.changed', 'acc_0000000000000001', { change: 'initial_done' }))
     await vi.advanceTimersByTimeAsync(1_000)
-    expect(announcement.value).toBe('suporte@example.test finished its first sync.')
+    expect(notices).toEqual([{ tone: 'info', text: 'A mailbox finished its first sync.' }])
+    // Live already: a later pass says nothing again.
+    streams[0]!.send(event(10, 'sync.progress'))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(notices).toHaveLength(1)
+    expect(passingSaid(notices)).not.toMatch(/@|ana\.lima/)
+    expect(announcement.value).toBe('')
     live.stopLive()
   })
 

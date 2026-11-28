@@ -23,7 +23,5 @@ export function noticeText(notice: Notice): string {
     }
     case 'purged': return t('{email} was deleted for good.', { email: notice.email })
     case 'failed': return notice.email ? t('{email} was not connected. {reason}', { email: notice.email, reason: describe(notice.failure) }) : describe(notice.failure)
-    case 'sync-on': return t('Sync is on. Mailie is indexing your mailboxes, starting with the last 90 days.')
-    case 'sync-off': return t('Sync is off. Mailie deleted the index of your mail.')
   }
 }

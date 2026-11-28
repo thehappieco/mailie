@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Account } from '../src/api/types'
 import { SYNC_TEXT_VERSION as CONSENT_TEXT_VERSION } from './edition'
-import { account, failure, freshModules, json, reply, type Route, serve, stubPage, syncing, syncOff } from './support'
+import { account, failure, freshModules, json, passingSaid, recordPassing, reply, type Route, serve, stubPage, syncing, syncOff } from './support'
 
 const VERSION = CONSENT_TEXT_VERSION
 /** A policy revision newer than the text this console carries. */
@@ -58,13 +58,18 @@ describe('consent to sync', () => {
     })
     await accounts.loadAccounts()
     await sync.loadConsent()
+    const notices = await recordPassing()
+    const { announcement } = await import('../src/ui/announce')
     expect(await sync.grantConsent()).toBe(true)
     const [post] = calls(fetch, 'POST', '/v1/me/sync-consent')
     expect(JSON.parse(String(post![1]!.body))).toEqual({ version: CONSENT_TEXT_VERSION })
     expect(sync.consent.consented).toBe(true)
     expect(sync.needsConsent()).toBe(false)
-    expect(accounts.accounts.notice).toEqual({ kind: 'sync-on' })
+    // What the person just did, said in a passing notice: the inline notice is for what lasts.
+    expect(accounts.accounts.notice).toBeNull()
+    expect(notices).toEqual([{ tone: 'success', life: 'normal', text: 'Sync is on. Mailie is indexing your mailboxes, starting with the last 90 days.' }])
     await vi.waitFor(() => expect(accounts.accounts.list[0]!.sync.enabled).toBe(true))
+    expect(announcement.value).toBe('')
   })
 
   it('lets folder lists read live give way to the index’s when sync turns on', async () => {
@@ -142,12 +147,16 @@ describe('consent to sync', () => {
     await sync.loadConsent()
     await accounts.loadFolders('acc_0000000000000001')
     await accounts.loadFolders('acc_0000000000000002')
+    const notices = await recordPassing()
+    const { announcement } = await import('../src/ui/announce')
     expect(await sync.withdrawConsent()).toBe(true)
     expect(calls(fetch, 'DELETE', '/v1/me/sync-consent')).toHaveLength(1)
     expect(sync.consent.consented).toBe(false)
     expect(accounts.accounts.folders['acc_0000000000000001']).toBeUndefined()
     expect(accounts.accounts.folders['acc_0000000000000002']?.list).toEqual(live)
-    expect(accounts.accounts.notice).toEqual({ kind: 'sync-off' })
+    expect(accounts.accounts.notice).toBeNull()
+    expect(notices).toEqual([{ tone: 'success', life: 'normal', text: 'Sync is off. Mailie deleted the index of your mail.' }])
+    await vi.waitFor(() => expect(announcement.value).toBe(''))
     expect(sync.consent.dismissed).toBe(true)
   })
 
@@ -196,20 +205,57 @@ describe('asking for a sync', () => {
       return failure('not_found', 404)
     })
     await accounts.loadAccounts()
+    const notices = await recordPassing()
+    const { announcement } = await import('../src/ui/announce')
     await sync.syncNow('acc_0000000000000001')
     const [post] = calls(fetch, 'POST', '/v1/accounts/acc_0000000000000001/sync')
     expect(JSON.parse(String(post![1]!.body))).toEqual({})
     expect(accounts.accounts.list[0]!.sync.messages).toBe(12)
     expect(sync.syncRequests['acc_0000000000000001']).toEqual({ busy: false, failure: null, requested: true })
+    expect(notices).toEqual([{ tone: 'success', text: 'Sync requested.' }])
+    await new Promise(resolve => setImmediate(resolve))
+    expect(announcement.value).toBe('')
   })
 
-  it('explains a refusal in the console’s words', async () => {
+  it('explains a refusal in the console’s words, beside what retries it, and raises no notice', async () => {
     const { sync } = await signedIn(() => failure('conflict', 409))
+    const notices = await recordPassing()
     await sync.syncNow('acc_0000000000000001')
     const { describe: describeFailure } = await import('../src/ui/errors')
     const problem = sync.syncRequests['acc_0000000000000001']!.failure!
     expect(problem).toEqual({ op: 'sync-now', code: 'conflict' })
     expect(describeFailure(problem)).toBe('Mailie cannot sync this mailbox right now. Try again in a moment.')
+    expect(notices).toEqual([])
+  })
+})
+
+describe('what a passing notice says', () => {
+  it('never carries a mailbox’s address nor the server’s words, whatever the flow: a sync asked for or refused, sync turned on and off', async () => {
+    const mailbox = account({ email: 'ana.lima@example.com', display_name: 'ana.lima', state: 'active', sync: syncing({ state: 'live', initial_progress: 100 }) })
+    let refuse = false
+    const refusal = (code: string, status: number) => json({ code, message: 'SERVER SAYS 42 for ana.lima@example.com' }, status)
+    const { accounts, sync } = await signedIn(({ path, method }) => {
+      if (path === '/v1/me/sync-consent') return method === 'GET' ? json(notYet) : json(method === 'POST' ? given : notYet)
+      if (path === '/v1/accounts') return json([mailbox])
+      if (path === '/v1/accounts/acc_0000000000000001/sync' && method === 'POST') return refuse ? refusal('conflict', 409) : json(mailbox.sync, 202)
+      if (path === '/v1/accounts/acc_0000000000000001') return refuse ? refusal('not_found', 404) : json(mailbox)
+      return json([])
+    })
+    await accounts.loadAccounts()
+    await sync.loadConsent()
+    const notices = await recordPassing()
+    await sync.syncNow('acc_0000000000000001')
+    expect(await sync.grantConsent()).toBe(true)
+    expect(await sync.withdrawConsent()).toBe(true)
+    refuse = true
+    await sync.syncNow('acc_0000000000000001')
+    expect(sync.syncRequests['acc_0000000000000001']!.failure).toEqual({ op: 'sync-now', code: 'conflict' })
+    expect(notices.map(notice => notice.text)).toEqual([
+      'Sync requested.',
+      'Sync is on. Mailie is indexing your mailboxes, starting with the last 90 days.',
+      'Sync is off. Mailie deleted the index of your mail.',
+    ])
+    expect(passingSaid(notices)).not.toMatch(/@|ana\.lima|SERVER SAYS/)
   })
 })
 

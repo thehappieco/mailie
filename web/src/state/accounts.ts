@@ -55,7 +55,9 @@ import { enrolled, neverConnected, type Account, type AccountState, type Account
 import { CeremonyError } from '../crypto/errors'
 import { linkKey } from '../crypto/mailbox'
 import { announce } from '../ui/announce'
+import { t } from '../ui/i18n'
 import { noticeText } from '../ui/notices'
+import { pass } from '../ui/passing'
 import { REASON_EXPIRED, type LinkFacts, type ReasonFacts } from '../ui/reasons'
 import { server } from './connection'
 import { failure, type Failure, type Operation } from './failure'
@@ -94,8 +96,6 @@ export type Notice =
   /** A removed mailbox deleted for good by its owner. */
   | { kind: 'purged'; email: string }
   | { kind: 'failed'; email: string; failure: Failure }
-  | { kind: 'sync-on' }
-  | { kind: 'sync-off' }
 
 interface AccountsState {
   list: Account[]
@@ -513,9 +513,16 @@ export function forgetFolders(id: string): void {
   if (!accounts.folders[id]?.loading) delete accounts.folders[id]
 }
 
-/** A notice the sync store raises: consent given or withdrawn. */
+/**
+ * What the sync store says when the person's consent is given or withdrawn:
+ * news of what they just did, in a passing notice. The lasting state is the
+ * consent's own, which the screens draw.
+ */
 export function notifySync(kind: 'sync-on' | 'sync-off'): void {
-  notify({ kind })
+  const text = kind === 'sync-on'
+    ? t('Sync is on. Mailie is indexing your mailboxes, starting with the last 90 days.')
+    : t('Sync is off. Mailie deleted the index of your mail.')
+  pass({ tone: 'success', life: 'normal', text })
 }
 
 export function openDetail(id: string): void {

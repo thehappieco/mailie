@@ -32,8 +32,8 @@ import { watch } from 'vue'
 import { ApiError } from '../api/http'
 import { readEventStream, type StreamMessage } from '../api/events'
 import { isServerEvent, type ServerEvent, type eventTypes } from '../api/types'
-import { announce } from '../ui/announce'
 import { t } from '../ui/i18n'
+import { pass } from '../ui/passing'
 import { accounts, loadAccounts, nudge, refreshAccount, refreshRemoved, reloadIndexedFolders } from './accounts'
 import { setStream } from './connection'
 import { noticesChanged } from './notices'
@@ -313,9 +313,13 @@ function scheduleFolders(id: string): void {
   }, FOLDERS_REFRESH_MS))
 }
 
-/** Reads the account again, and says so when its first sync has just finished. */
+/**
+ * Reads the account again, and says so when its first sync has just finished:
+ * plain news in a passing notice, which names no address (the mailbox's card
+ * says which one is live).
+ */
 async function refresh(id: string): Promise<void> {
   const before = accounts.list.find(item => item.id === id)?.sync.state
   const after = await refreshAccount(id)
-  if (before === 'initial' && after?.sync.state === 'live') announce(t('{email} finished its first sync.', { email: after.email }))
+  if (before === 'initial' && after?.sync.state === 'live') pass({ tone: 'info', text: t('A mailbox finished its first sync.') })
 }

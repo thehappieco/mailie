@@ -11,9 +11,9 @@
 import { reactive, watch } from 'vue'
 import * as api from '../api/sync'
 import type { Account, SyncConsent } from '../api/types'
-import { announce } from '../ui/announce'
 import { edition } from '../edition'
 import { t } from '../ui/i18n'
+import { pass } from '../ui/passing'
 import { forgetFolders, forgetIndexedFolders, forgetLiveFolders, loadAccounts, mergeSync, notifySync, refreshAccount } from './accounts'
 import { failure, type Failure } from './failure'
 import { noticesChanged } from './notices'
@@ -295,7 +295,7 @@ export async function syncNow(id: string): Promise<void> {
     if (!ok()) return
     mergeSync(id, status)
     syncRequests[id] = { busy: false, failure: null, requested: true }
-    announce(t('Sync requested.'))
+    pass({ tone: 'success', text: t('Sync requested.') })
   } catch (error) {
     if (!ok()) return
     syncRequests[id] = { busy: false, failure: failure('sync-now', error), requested: false }

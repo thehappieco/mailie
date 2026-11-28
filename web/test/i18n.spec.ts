@@ -117,6 +117,17 @@ describe('application languages', () => {
     expect(Object.keys(entries).filter(key => /^(Continue to|Opening) \{provider\}/.test(key))).toEqual([])
   })
 
+  it('says a mailbox’s first sync finished without its address, in every language: a passing notice carries none', () => {
+    const entries = Object.assign({}, ...Object.values(catalogs)) as Record<string, string[]>
+    expect(entries['A mailbox finished its first sync.']).toEqual([
+      'Uma caixa de email terminou a primeira sincronização.',
+      'Un buzón terminó su primera sincronización.',
+      'Une boîte mail a terminé sa première synchronisation.',
+      'Ein Postfach hat die erste Synchronisierung abgeschlossen.',
+    ])
+    expect(entries['{email} finished its first sync.']).toBeUndefined()
+  })
+
   it('never says that managing a mailbox is enough to give access to it', () => {
     expect(managersGivingAccess({ old: { 'Whoever manages it can give you access.': [], 'Joining gives no access until someone who manages one gives it.': [] } })).toHaveLength(2)
     expect(managersGivingAccess(catalogs)).toEqual([])
