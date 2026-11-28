@@ -13,13 +13,14 @@ import LiveRegion from '../src/components/LiveRegion.vue'
 import { configureEdition } from '../src/edition'
 import { testEdition } from './edition'
 import { session } from '../src/state/session'
-import { alertAnnouncement, announcement } from '../src/ui/announce'
+import { ALERT_HOLD_MS, alertAnnouncement, announce, announcement } from '../src/ui/announce'
 import { locale } from '../src/ui/i18n'
 import { clearPassing, corePassing, pass, sayUnderModal, type PassingNotices } from '../src/ui/passing'
 import { ana } from './support'
 
 let mounted: Mounted[] = []
 afterEach(() => {
+  vi.useRealTimers()
   for (const one of mounted) one.unmount()
   mounted = []
   clearPassing()
@@ -338,6 +339,31 @@ describe('a notice raised while a modal dialog is open', () => {
     expect(assertive).toEqual(['Could not undo.', 'Sending failed.'])
   })
 
+  it('lets an error go from the assertive region ALERT_HOLD_MS after it was said, so no dialog opened later holds it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const dialog = openDialog(true)
+    const handle = pass({ text: 'Undoing…', busy: true })
+    handle.update({ tone: 'danger', text: 'Could not undo.', busy: false, life: 'until-closed' })
+    await nextTick()
+    expect(alertAnnouncement.value).toBe('Could not undo.')
+    await closeDialog(dialog)
+    vi.advanceTimersByTime(ALERT_HOLD_MS - 1)
+    expect(alertAnnouncement.value).toBe('Could not undo.')
+    vi.advanceTimersByTime(1)
+    expect(alertAnnouncement.value).toBe('')
+    expect(heardIn(openDialog(true)).assertive).toBe('')
+    // A later error keeps its own time, whatever was said before it.
+    announce('Sending failed.', { assertive: true })
+    await nextTick()
+    vi.advanceTimersByTime(ALERT_HOLD_MS - 1000)
+    announce('Could not undo.', { assertive: true })
+    await nextTick()
+    vi.advanceTimersByTime(ALERT_HOLD_MS - 1)
+    expect(alertAnnouncement.value).toBe('Could not undo.')
+    vi.advanceTimersByTime(1)
+    expect(alertAnnouncement.value).toBe('')
+  })
+
   it('says nothing of a change to a notice that already went, by its close button or its time', async () => {
     overlays()
     const said = heard()
@@ -434,6 +460,25 @@ describe('a change of person', () => {
     expect(own.clear).toHaveBeenCalledTimes(2)
     await closeDialog(drawer)
     expect(said).toEqual([])
+  })
+
+  it('empties the core’s live regions, which hold the last person’s words, and drops what still waits for its tick', async () => {
+    const dialog = openDialog(true)
+    const handle = pass({ text: 'Undoing…', busy: true })
+    handle.update({ tone: 'danger', text: 'Could not undo.', detail: 'Actions on your messages are off.', busy: false, life: 'until-closed' })
+    await flush()
+    expect(heardIn(dialog)).toEqual({ polite: 'Undoing…', assertive: 'Could not undo. Actions on your messages are off.' })
+    await closeDialog(dialog)
+    Object.assign(session, { phase: 'ready', user: ana })
+    // Said just before the next person: written on the tick after, it would still be theirs to hear.
+    announce('Sync requested.')
+    announce('Sending failed.', { assertive: true })
+    Object.assign(session, { phase: 'ready', user: { ...ana, id: 'usr_000000000000bbbb' } })
+    await flush()
+    expect(announcement.value).toBe('')
+    expect(alertAnnouncement.value).toBe('')
+    // A dialog opened afterwards holds nothing of it.
+    expect(heardIn(openDialog(true))).toEqual({ polite: '', assertive: '' })
   })
 
   it('takes the core’s own off its stack', async () => {

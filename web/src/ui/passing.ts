@@ -23,7 +23,7 @@
 // comes while one is open is also said through the core's own live regions
 // (sayUnderModal, below), an error through their assertive one.
 import { computed, shallowRef, type ComputedRef } from 'vue'
-import { announce } from './announce'
+import { announce, clearAnnouncements } from './announce'
 
 export const PASSING_TONES = ['success', 'info', 'warning', 'danger'] as const
 export type PassingTone = (typeof PASSING_TONES)[number]
@@ -215,9 +215,14 @@ export function pass(notice: PassingNotice): PassingHandle {
   }
 }
 
-/** Takes every notice off the page and drops the words waiting to be said. Only state/session.ts calls it, at a change of person. */
+/**
+ * Takes every notice off the page, drops the words waiting to be said and empties the core's live
+ * regions, which would otherwise still hold the last person's words. Only state/session.ts calls
+ * it, at a change of person.
+ */
 export function clearPassing(): void {
   waiting.clear()
+  clearAnnouncements()
   installed.value.clear()
 }
 

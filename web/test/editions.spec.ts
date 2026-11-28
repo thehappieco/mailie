@@ -136,6 +136,7 @@ describe('an edition and the core’s passing notices', () => {
     expect(setPassingNotices(null)).toBe(corePassing)
     expect(naming('setPassingNotices')).toEqual(['edition.ts', 'ui/passing.ts'])
     expect(naming('clearPassing')).toEqual(['state/session.ts', 'ui/passing.ts'])
+    expect(naming('clearAnnouncements')).toEqual(['ui/announce.ts', 'ui/passing.ts'])
   })
 
   it('come from a module that imports nothing under state/, so the session may clear them without a cycle', () => {

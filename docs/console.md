@@ -184,8 +184,11 @@ edition's own notice component that bypasses `pass()` calls `sayUnderModal()` fo
 its notice's tone. A change to a notice its notices answer is gone (its time ran out, or the person
 closed it) is said nowhere; where they cannot tell, such a change may still be said under a modal.
 The core raises no notice from inside a dialog, and an act that closes one raises its notice once
-it has closed. Every change of person runs `clear()` (`state/session.ts`, `clearPassing`), so no
-notice, a busy one included, outlives its person, and the words waiting for a dialog go with them.
+it has closed. An error leaves the assertive region `ALERT_HOLD_MS` (7 s) after it was written
+(`ui/announce.ts`), so no `LiveRegion` mounted later, a dialog opened afterwards, still holds it.
+Every change of person runs `clear()` (`state/session.ts`, `clearPassing`), so no notice, a busy one
+included, outlives its person, and the words waiting for a dialog go with them, as does what the
+core's live regions hold (`clearAnnouncements`).
 Without the field, the core shows them itself (`corePassing`, drawn by `AppOverlays` as
 `PassingNotices`): one stack per page, in the window's bottom-right corner, the oldest at the
 bottom, four at most (a fifth closes the oldest that is not busy), with two live regions present

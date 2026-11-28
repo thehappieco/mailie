@@ -7,6 +7,13 @@
 // since a modal makes everything outside it inert) and changes only their
 // text: a polite one for news, and an assertive one, for an error said
 // through them (a passing notice's, under a modal dialog: ui/passing.ts).
+//
+// What a region holds stays in the page, where browsing reaches it, and every
+// LiveRegion mounted later holds it too (a dialog opened afterwards). So an
+// error leaves the assertive region ALERT_HOLD_MS after it was written, once
+// a screen reader has taken it, and both regions are emptied at a change of
+// person (clearAnnouncements, which ui/passing.ts runs as it clears the
+// notices). Emptying a live region says nothing.
 
 import { nextTick, ref, type Ref } from 'vue'
 
@@ -16,13 +23,39 @@ export const announcement = ref('')
 /** The text of every assertive live region: an error, said at once. Read by LiveRegion.vue; written only by announce(). */
 export const alertAnnouncement = ref('')
 
+/** How long the assertive region keeps an error once written: a screen reader took it long before. */
+export const ALERT_HOLD_MS = 7_000
+
+/** Moves on at each clearAnnouncements: a write still waiting for its tick from before then is dropped. */
+let epoch = 0
+/** Moves on at each error written: only the latest one's hold empties the region. */
+let alertWrites = 0
+let alertTimer: ReturnType<typeof setTimeout> | undefined
+
 /**
  * announce says text, politely unless assertive (an error). It clears the
  * region first and writes on the next tick, so the same sentence twice in a
- * row is still read twice.
+ * row is still read twice. An error leaves its region ALERT_HOLD_MS later.
  */
 export function announce(text: string, options: { readonly assertive?: boolean } = {}): void {
-  const region: Ref<string> = options.assertive ? alertAnnouncement : announcement
+  const assertive = options.assertive === true
+  const region: Ref<string> = assertive ? alertAnnouncement : announcement
+  const at = epoch
   region.value = ''
-  void nextTick(() => { region.value = text })
+  void nextTick(() => {
+    if (at !== epoch) return
+    region.value = text
+    if (!assertive) return
+    const written = ++alertWrites
+    clearTimeout(alertTimer)
+    alertTimer = setTimeout(() => { if (written === alertWrites && at === epoch) alertAnnouncement.value = '' }, ALERT_HOLD_MS)
+  })
+}
+
+/** Empties both regions and drops what waits to be written in them: a change of person, as ui/passing.ts clears the notices. */
+export function clearAnnouncements(): void {
+  epoch++
+  clearTimeout(alertTimer)
+  announcement.value = ''
+  alertAnnouncement.value = ''
 }
