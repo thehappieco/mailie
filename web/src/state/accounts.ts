@@ -523,8 +523,8 @@ export function forgetFolders(id: string): void {
  */
 export function notifySync(kind: 'sync-on' | 'sync-off'): void {
   const text = kind === 'sync-on'
-    ? t('Sync is on. Mailie is indexing your mailboxes, starting with the last 90 days.')
-    : t('Sync of your personal mailboxes is off, and what Mailie indexed of them is deleted.')
+    ? t('Sync is on; Mailie is indexing the last 90 days first.')
+    : t('Sync of your personal mailboxes is off; their index is deleted.')
   pass({ tone: 'success', life: 'normal', text })
 }
 

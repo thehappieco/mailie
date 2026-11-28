@@ -70,6 +70,13 @@ specs' edition's revisions to the daemon's defaults the fixtures are written und
 fixture is a failure, never something to create from here. The fixtures of routes the core never
 calls (messages, actions on them, sending) are checked by the edition that reads them.
 
+`test/noticeLines.ts` counts the lines a passing notice's words take, as a browser lays them out,
+from each character's advance at the notices' font and the width the core's stack leaves them,
+which `test/browser/noticeAdvances.mjs` measures in a browser into
+`test/fixtures/notice-advances.json` (never edited by hand: run it again when that font, the stack
+or the characters the catalogs use change). `test/noticeLines.spec.ts` holds the core's notices, in
+every language, to two lines (a notice is a line or two); an edition holds its own the same way.
+
 ## Browser QA helpers (outside `npm test`)
 
 `test/browser/fakeDaemon.mjs` is the daemon as far as the core can tell, in memory, for an

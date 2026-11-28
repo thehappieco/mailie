@@ -67,7 +67,7 @@ describe('consent to sync', () => {
     expect(sync.needsConsent()).toBe(false)
     // What the person just did, said in a passing notice: the inline notice is for what lasts.
     expect(accounts.accounts.notice).toBeNull()
-    expect(notices).toEqual([{ tone: 'success', life: 'normal', text: 'Sync is on. Mailie is indexing your mailboxes, starting with the last 90 days.' }])
+    expect(notices).toEqual([{ tone: 'success', life: 'normal', text: 'Sync is on; Mailie is indexing the last 90 days first.' }])
     await vi.waitFor(() => expect(accounts.accounts.list[0]!.sync.enabled).toBe(true))
     expect(announcement.value).toBe('')
   })
@@ -155,7 +155,7 @@ describe('consent to sync', () => {
     expect(accounts.accounts.folders['acc_0000000000000001']).toBeUndefined()
     expect(accounts.accounts.folders['acc_0000000000000002']?.list).toEqual(live)
     expect(accounts.accounts.notice).toBeNull()
-    expect(notices).toEqual([{ tone: 'success', life: 'normal', text: 'Sync of your personal mailboxes is off, and what Mailie indexed of them is deleted.' }])
+    expect(notices).toEqual([{ tone: 'success', life: 'normal', text: 'Sync of your personal mailboxes is off; their index is deleted.' }])
     await vi.waitFor(() => expect(announcement.value).toBe(''))
     expect(sync.consent.dismissed).toBe(true)
   })
@@ -252,8 +252,8 @@ describe('what a passing notice says', () => {
     expect(sync.syncRequests['acc_0000000000000001']!.failure).toEqual({ op: 'sync-now', code: 'conflict' })
     expect(notices.map(notice => notice.text)).toEqual([
       'Sync requested.',
-      'Sync is on. Mailie is indexing your mailboxes, starting with the last 90 days.',
-      'Sync of your personal mailboxes is off, and what Mailie indexed of them is deleted.',
+      'Sync is on; Mailie is indexing the last 90 days first.',
+      'Sync of your personal mailboxes is off; their index is deleted.',
     ])
     expect(passingSaid(notices)).not.toMatch(/@|ana\.lima|SERVER SAYS/)
   })
