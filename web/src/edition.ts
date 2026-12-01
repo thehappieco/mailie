@@ -226,7 +226,9 @@ export interface Edition {
   /**
    * Where passing notices are shown (ui/passing.ts, PassingNotices): every notice the core raises
    * through pass(), and any the edition raises the same way. Unset: the core's own stack, drawn by
-   * AppOverlays. Installed by configureEdition before anything renders, as preferences is.
+   * AppOverlays. Installed by configureEdition before anything renders, as preferences is. Its
+   * saidInDialogs names the live regions of the edition's own that a modal dialog may hold to say
+   * them: the core says nothing under such a dialog, and never waits for it to close.
    */
   passingNotices?: PassingNotices
   /** Where the edition's legal texts go. Nothing is drawn in a place it leaves empty. */

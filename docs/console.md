@@ -181,10 +181,13 @@ own, which the core writes nothing to, does not count), otherwise once the dialo
 have closed, only each notice's latest words; an edition's own modal dialog that holds a
 `LiveRegion` hears background news at once, one that holds none only after it closes, and an
 edition's own notice component that bypasses `pass()` calls `sayUnderModal()` for the same, with
-its notice's tone. A change to a notice its notices answer is gone (its time ran out, or the person
-closed it) is said nowhere; where they cannot tell, such a change may still be said under a modal.
-The core raises no notice from inside a dialog, and an act that closes one raises its notice once
-it has closed. An error leaves the assertive region `ALERT_HOLD_MS` (7 s) after it was written
+its notice's tone. Notices whose own live regions a modal dialog may hold, to say them there while
+it is open, name them (`saidInDialogs`, a selector): a dialog holding one is never waited for, and
+while every open dialog holds one the core says nothing under them, at once or once they close
+(the dialogs left out, the rule above applies to the others). A change to a notice its notices
+answer is gone (its time ran out, or the person closed it) is said nowhere; where they cannot
+tell, such a change may still be said under a modal. The core raises no notice from inside a
+dialog, and an act that closes one raises its notice once it has closed. An error leaves the assertive region `ALERT_HOLD_MS` (7 s) after it was written
 (`ui/announce.ts`), so no `LiveRegion` mounted later, a dialog opened afterwards, still holds it.
 Every change of person runs `clear()` (`state/session.ts`, `clearPassing`), so no notice, a busy one
 included, outlives its person, and the words waiting for a dialog go with them, as does what the
@@ -198,7 +201,8 @@ that stops under a mouse, with the focus inside and while the page is hidden (fr
 mount), and a pressed control that goes with its notice gives the focus to `#console-content`. Its
 colours are the palette's (success `--ok-text`, info `--text-dim`, warning `--accent`, danger
 `--danger`, never `--warn`), its names its own (`passing-*`). The seam gives no notice's end: an
-undo a key can also run, which must stop when its notice goes, is the edition's own component.
+undo a key can also run, which must stop when its notice goes, is raised by the edition through
+notices that tell their end.
 `configureEdition` installs the edition's notices with its preference store and puts both back
 when it refuses an edition (`web/test/editions.spec.ts`).
 

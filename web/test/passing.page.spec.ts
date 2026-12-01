@@ -57,14 +57,31 @@ function setVisibility(value: 'hidden' | 'visible'): void {
   Object.defineProperty(page, 'visibilityState', { configurable: true, value })
 }
 
+/** The mark of the live regions an edition's dialogs hold to say its notices themselves (PassingNotices.saidInDialogs). */
+const EDITION_SAID = '.edition-said'
+
+/** Installs notices shown as the core's own, which an edition's dialogs say themselves where they hold EDITION_SAID. */
+function editionSaysInDialogs(): void {
+  configureEdition({ ...testEdition, passingNotices: { show: corePassing.show, clear: corePassing.clear, saidInDialogs: EDITION_SAID } })
+}
+
 /**
  * A modal dialog open on the page: holding the core's LiveRegion (true), none
- * (false), or only a live region of its own ('own'), which the core writes
- * nothing to.
+ * (false), only a live region of its own ('own'), which the core writes
+ * nothing to, or the edition's own regions that say its notices ('edition',
+ * EDITION_SAID), as the shell's drawer holds.
  */
-function openDialog(region: boolean | 'own'): FakeElement {
+function openDialog(region: boolean | 'own' | 'edition'): FakeElement {
   const dialog = page.createElement('dialog')
-  if (region === 'own') {
+  if (region === 'edition') {
+    for (const [role, live] of [['status', 'polite'], ['alert', 'assertive']]) {
+      const said = page.createElement('div')
+      said.className = 'edition-said'
+      said.setAttribute('role', role!)
+      said.setAttribute('aria-live', live!)
+      dialog.appendChild(said)
+    }
+  } else if (region === 'own') {
     const own = page.createElement('p')
     own.setAttribute('role', 'status')
     own.setAttribute('aria-live', 'polite')
@@ -434,6 +451,64 @@ describe('a notice raised while a modal dialog is open', () => {
     await flush()
     expect(said).toEqual([])
     expect(words(page.querySelector('.passing-said[role=status]')!)).toBe('Sync requested.')
+  })
+
+  it('is left to a dialog that holds the edition’s own regions: said neither at once nor once it closes', async () => {
+    // Without the field, the same dialog is one the core waits for, and says the notice once it has closed.
+    const polite = heard()
+    const assertive = heard(alertAnnouncement)
+    const before = openDialog('edition')
+    pass({ text: 'Sync requested.' })
+    await flush()
+    expect(polite).toEqual([])
+    await closeDialog(before)
+    expect(polite).toEqual(['Sync requested.'])
+    // With it: the dialog says them, so the core says nothing, at once or once it closes, an error neither.
+    editionSaysInDialogs()
+    const drawer = openDialog('edition')
+    const handle = pass({ text: 'Undoing…', busy: true })
+    handle.update({ tone: 'danger', text: 'Could not undo.', busy: false, life: 'until-closed' })
+    sayUnderModal('Moved back.', {}, 'success')
+    await flush()
+    expect(polite).toEqual(['Sync requested.'])
+    expect(assertive).toEqual([])
+    await closeDialog(drawer)
+    await flush()
+    expect(polite).toEqual(['Sync requested.'])
+    expect(assertive).toEqual([])
+  })
+
+  it('still waits behind a dialog that holds none beside one that holds the edition’s, and is said at once in a LiveRegion beside it', async () => {
+    editionSaysInDialogs()
+    const said = heard()
+    const drawer = openDialog('edition')
+    const plain = openDialog(false)
+    pass({ text: 'Sync requested.' })
+    await nextTick()
+    expect(said).toEqual([])
+    // The edition's dialog closes first: the one that holds none is still open, so the words still wait.
+    await closeDialog(drawer)
+    expect(said).toEqual([])
+    await closeDialog(plain)
+    expect(said).toEqual(['Sync requested.'])
+    // Beside a dialog that holds a LiveRegion, the core's rule for that one: said at once.
+    const again = openDialog('edition')
+    const dialog = openDialog(true)
+    pass({ text: 'Message sent.' })
+    await flush()
+    expect(said).toEqual(['Sync requested.', 'Message sent.'])
+    expect(heardIn(dialog).polite).toBe('Message sent.')
+    await closeDialog(dialog)
+    await closeDialog(again)
+    expect(said).toEqual(['Sync requested.', 'Message sent.'])
+    // One that holds none closing while the edition's stays open: the core's regions would not be heard under it, so nothing.
+    const left = openDialog('edition')
+    const shut = openDialog(false)
+    pass({ text: 'Synced.' })
+    await closeDialog(shut)
+    await closeDialog(left)
+    await flush()
+    expect(said).toEqual(['Sync requested.', 'Message sent.'])
   })
 
   it('is said inside the core’s appearance dialog, which holds a live region of its own', async () => {

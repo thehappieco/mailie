@@ -21,7 +21,8 @@
 // and its live regions included. The core raises no notice from inside one,
 // and an act that closes one raises its notice once it has closed; news that
 // comes while one is open is also said through the core's own live regions
-// (sayUnderModal, below), an error through their assertive one.
+// (sayUnderModal, below), an error through their assertive one, unless the
+// dialog says the installed notices itself (PassingNotices.saidInDialogs).
 import { computed, shallowRef, type ComputedRef } from 'vue'
 import { announce, clearAnnouncements } from './announce'
 
@@ -75,6 +76,13 @@ export interface PassingNotices {
   show(notice: PassingNotice): PassingHandle
   /** Takes every notice it showed off the page: a change of person. */
   clear(): void
+  /**
+   * A selector for the live regions an open modal dialog may hold that say these notices themselves
+   * (an edition's own, drawn inside dialogs that are not the core's). A dialog holding one is never
+   * waited for, and while every open dialog holds one the core says nothing under them: they said
+   * it. Unset: no dialog does.
+   */
+  readonly saidInDialogs?: string
 }
 
 /** A notice's words as one line: its title, text and detail. */
@@ -243,9 +251,15 @@ function openDialogs(): Element[] {
   return [...document.querySelectorAll('dialog[open]')]
 }
 
-/** The open dialogs that hold no LiveRegion: the words said in the page's region are not heard while one is open. */
-function silentDialogs(): Element[] {
-  return openDialogs().filter(dialog => !dialog.querySelector(CORE_REGION))
+/** The open dialogs that do not say the installed notices themselves (saidInDialogs): the core says what they would not. */
+function dialogsToSay(): Element[] {
+  const own = installed.value.saidInDialogs
+  return own ? openDialogs().filter(dialog => !dialog.querySelector(own)) : openDialogs()
+}
+
+/** Of those, the ones that hold no LiveRegion: the words said in the page's region are not heard while one is open. */
+function silentDialogs(dialogs: readonly Element[]): Element[] {
+  return dialogs.filter(dialog => !dialog.querySelector(CORE_REGION))
 }
 
 function waitForClose(dialog: Element): void {
@@ -264,13 +278,19 @@ function sayInPage(words: string, tone: PassingTone): void {
   announce(words, { assertive: tone === 'danger' })
 }
 
-/** Says what waits once no open dialog holds it back: every notice's latest words, in order, as one line per region. */
+/**
+ * Says what waits once no open dialog holds it back: every notice's latest words, in order, as one
+ * line per region. Where the dialogs left open all say the notices themselves, nothing: the core's
+ * regions would not be heard under them.
+ */
 function release(): void {
   if (!waiting.size) return
-  const silent = silentDialogs()
+  const toSay = dialogsToSay()
+  const silent = silentDialogs(toSay)
   if (silent.length) { silent.forEach(waitForClose); return }
   const said = [...waiting.values()]
   waiting.clear()
+  if (!toSay.length && openDialogs().length) return
   const polite = said.filter(one => one.tone !== 'danger').map(one => one.words).join(' ')
   const assertive = said.filter(one => one.tone === 'danger').map(one => one.words).join(' ')
   if (polite) sayInPage(polite, 'info')
@@ -281,15 +301,22 @@ function release(): void {
  * Says words through the core's live regions while a modal dialog makes the stack inert: at once
  * where every open dialog holds a LiveRegion, else once those that hold none have closed; an error
  * (tone danger) in their assertive region, as the stack would in its alert, anything else in
- * their polite one. Nothing when no dialog is open (the stack says it), and nothing without a
- * document. pass() calls it; so does an edition's own notice component. notice names the notice
- * the words are, so that only its latest words wait: the same object at every call for one notice
- * (any object; pass() keeps one per notice). Left out, the words are a notice of their own.
+ * their polite one. A dialog that says the installed notices itself (saidInDialogs) is left out:
+ * never waited for, and where every open dialog is one, nothing is said here. Nothing when no
+ * dialog is open (the stack says it), and nothing without a document. pass() calls it; so does an
+ * edition's own notice component. notice names the notice the words are, so that only its latest
+ * words wait: the same object at every call for one notice (any object; pass() keeps one per
+ * notice). Left out, the words are a notice of their own.
  */
 export function sayUnderModal(words: string, notice: object = {}, tone: PassingTone = 'info'): void {
   if (typeof document === 'undefined' || words === '') return
   if (!openDialogs().length) return
-  const silent = silentDialogs()
+  const toSay = dialogsToSay()
+  if (!toSay.length) {
+    waiting.delete(notice)
+    return
+  }
+  const silent = silentDialogs(toSay)
   if (!silent.length) {
     waiting.delete(notice)
     sayInPage(words, toneOf({ tone }))
