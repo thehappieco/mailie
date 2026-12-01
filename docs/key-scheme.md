@@ -389,10 +389,12 @@ shown once and replaced at every recovery.
 
 On the hosted service people sign in only through id. (the platform's protocol `id-v1`, kit §11).
 When a sign-in asks for it, id. delivers to the page the person's product key for Mailie, `sk_p`,
-sealed to the page alone (kit §11.12), and the server pins its public half at the first sign-in
-(kit §11.15; the core's `identity_key_pins`). The account key is kept under a key derived from
-`sk_p`: the platform wrap of kit §6.8 under the kit's Mailie profile (kit Appendix D), which
-`keyscheme.PlatformWrap()` and `mailiePlatformWrap` are.
+sealed to the page (kit §11.12): to the `akd_pub` the id. page receives from id.'s server, which
+nothing authenticates to that page, so the seal holds against a writer of id.'s database and not
+against a live id. server process (threat model §4.2). The server pins its public half at the
+first sign-in (kit §11.15; the core's `identity_key_pins`). The account key is kept under a key
+derived from `sk_p`: the platform wrap of kit §6.8 under the kit's Mailie profile (kit Appendix D),
+which `keyscheme.PlatformWrap()` and `mailiePlatformWrap` are.
 
 ### 6.1 Construction
 

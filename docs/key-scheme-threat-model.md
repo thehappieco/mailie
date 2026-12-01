@@ -96,14 +96,19 @@ whoever controls the hosted service's machine.
 **Can:** sign anyone in to the hosted service, since it is the identity provider, and so obtain a
 session and everything a session reaches (section 4.5), which in phase 3 includes the mail through
 the server; as the page that unlocks the root, capture a person's id. password and root, and so
-derive `sk_p`; with `sk_p` **and** a copy of Mailie's database, open the person's platform wrap,
-their account key, their grants and their mailbox keys.
+derive `sk_p`; even while it serves the reviewed page code, as a live server process that answers
+as it likes, receive `sk_p`: the id. page seals `sk_p` to the `akd_pub` it reads from id.'s own
+descriptor, which nothing authenticates to that page and which it checks only for shape, so a
+server that swaps it gets `sk_p` back, for any product and any epoch, in one flow (the platform's
+review, residual R2); with `sk_p` **and** a copy of Mailie's database, open the person's platform
+wrap, their account key, their grants and their mailbox keys.
 
-**Cannot:** open anything of Mailie's with `sk_p` alone (the wraps are in Mailie's database); see
-an account key or a mailbox key from its own server, which relays `sk_p` sealed to Mailie's page
-(kit §11.12); replace a person's pinned product key for an epoch Mailie has pinned (kit §11.15:
-the pin is insert only, and a different key is refused); make a platform wrap open to an account
-key other than `users.public_key`.
+**Cannot:** open anything of Mailie's with `sk_p` alone (the wraps are in Mailie's database); read
+`sk_p` from what id. keeps at rest: the delivery blob is sealed to the `akd_pub` the page was given
+(kit §11.12), which stops a writer of id.'s database, not a live id. server process (R2, above);
+replace a person's pinned product key for an epoch Mailie has pinned (kit §11.15: the pin is
+insert only, and a different key is refused); make a platform wrap open to an account key other
+than `users.public_key`.
 
 A first sign-in, and a new product-key epoch, trust id.'s key registry (kit §11.15).
 
