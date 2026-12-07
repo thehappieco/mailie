@@ -36,11 +36,34 @@ const (
 	// daemon with such an extension seals or opens one: `mailserver serve`
 	// never does, so a key policy for it alone need not allow this purpose.
 	PurposeExtensionSecret = "extension/secret"
+	// PurposeExtensionKey is a key an extension of the daemon keeps sealed in
+	// its own state in the database it describes (ExtensionKey): restored with
+	// the database and opened only by the daemon. `rewrap-credentials` never
+	// re-seals one, since it reaches no extension's state, so its envelope
+	// opens only under the key that sealed it: the keyring key of its id (a
+	// rotation or a move to a key service that drops that key loses it), or a
+	// key service's key under the MAIL_ENV that sealed it. Only a binary that
+	// embeds the daemon with such an extension seals or opens one: `mailserver
+	// serve` never does, so a key policy for it alone need not allow this
+	// purpose.
+	PurposeExtensionKey = "extension/key"
+	// PurposeOAuthClient is an OAuth client's own credential at its provider
+	// (OAuthClient): its secret today, or a private_key_jwt key later, sealed
+	// so that the environment holds no provider's secret in plain text. Its
+	// ref names the client, never a mailbox: a client's credential is no field
+	// of an account's credentials, so Credential never makes this binding.
+	// Only a binary that seals its clients' credentials seals or opens one,
+	// and only under a key service; until one does, a key policy need not
+	// allow this purpose, and a self-hosted server's never does.
+	PurposeOAuthClient = "credential/oauth-client"
 )
 
 // Purposes lists every purpose this server seals for.
 func Purposes() []string {
-	return []string{PurposeOAuthToken, PurposePassword, PurposeSendHashRoot, PurposeKDFSaltKey, PurposeExtensionSecret}
+	return []string{
+		PurposeOAuthToken, PurposePassword, PurposeSendHashRoot, PurposeKDFSaltKey, PurposeExtensionSecret,
+		PurposeExtensionKey, PurposeOAuthClient,
+	}
 }
 
 // MaxBindingLen is the longest purpose or ref a binding may have, as a key
@@ -50,8 +73,9 @@ const MaxBindingLen = 128
 // Binding is what an envelope is sealed for, and the only thing it opens
 // for. Purpose is what the secret is, one of Purposes; Ref is which one: a
 // credential's account id, the meta row that keeps the send-hash root or the
-// salt key, an extension's name for its secret. Both are part of what an
-// envelope authenticates, so one moved to another row does not open there.
+// salt key, an extension's name for its secret or its key, the name of an
+// OAuth client. Both are part of what an envelope authenticates, so one moved
+// to another row does not open there.
 //
 // A binding is what a key service's encryption context carries beside the
 // service and the deployment, so Validate holds both to that context's rule
@@ -87,12 +111,32 @@ func ExtensionSecret(ref string) Binding {
 	return Binding{Purpose: PurposeExtensionSecret, Ref: ref}
 }
 
+// ExtensionKey is the binding of a key an extension of the daemon keeps
+// sealed in its own state in the database it describes; ref is the
+// extension's name for it, held to the same rule as every ref. Nothing
+// re-seals it: `rewrap-credentials` reaches the rows it knows, never an
+// extension's state, so its envelope opens only while the key that sealed it
+// is configured: the keyring key of its id, which a rotation or a move to a
+// key service must keep, or the key service's key under the MAIL_ENV that
+// sealed it, put back if either moved.
+func ExtensionKey(ref string) Binding {
+	return Binding{Purpose: PurposeExtensionKey, Ref: ref}
+}
+
+// OAuthClient is the binding of an OAuth client's own credential at its
+// provider; ref names the client, held to the same rule as every ref. The
+// code that seals one fixes its refs.
+func OAuthClient(ref string) Binding {
+	return Binding{Purpose: PurposeOAuthClient, Ref: ref}
+}
+
 // Validate reports whether a sealer may seal or open for b: a purpose of
 // Purposes, and a ref within the encryption context's rule. The error says
 // which part fails, never its value.
 func (b Binding) Validate() error {
 	switch b.Purpose {
-	case PurposeOAuthToken, PurposePassword, PurposeSendHashRoot, PurposeKDFSaltKey, PurposeExtensionSecret:
+	case PurposeOAuthToken, PurposePassword, PurposeSendHashRoot, PurposeKDFSaltKey, PurposeExtensionSecret,
+		PurposeExtensionKey, PurposeOAuthClient:
 	case "":
 		return fmt.Errorf("%w: it has no purpose", ErrBinding)
 	default:

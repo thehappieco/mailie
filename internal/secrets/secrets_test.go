@@ -148,6 +148,7 @@ func TestEveryPurposeIsOneAKeyServiceTakes(t *testing.T) {
 	// name changed here stops every envelope sealed under the old one.
 	want := []string{
 		"credential/oauth-token", "credential/password", "send/hash-root", "auth/kdf-salt-key", "extension/secret",
+		"extension/key", "credential/oauth-client",
 	}
 	got := secrets.Purposes()
 	if strings.Join(got, " ") != strings.Join(want, " ") {
@@ -175,6 +176,46 @@ func TestEveryPurposeIsOneAKeyServiceTakes(t *testing.T) {
 	if b := secrets.ExtensionSecret("ext_fixture"); b.Purpose != secrets.PurposeExtensionSecret ||
 		b.Ref != "ext_fixture" || b.Validate() != nil {
 		t.Errorf("ExtensionSecret = %+v, want the purpose %q", b, secrets.PurposeExtensionSecret)
+	}
+	// So has an extension's key, and an OAuth client's credential, which no
+	// field of the credentials table names.
+	if b := secrets.ExtensionKey("ext_fixture"); b.Purpose != secrets.PurposeExtensionKey ||
+		b.Ref != "ext_fixture" || b.Validate() != nil {
+		t.Errorf("ExtensionKey = %+v, want the purpose %q", b, secrets.PurposeExtensionKey)
+	}
+	if b := secrets.OAuthClient("client_fixture"); b.Purpose != secrets.PurposeOAuthClient ||
+		b.Ref != "client_fixture" || b.Validate() != nil {
+		t.Errorf("OAuthClient = %+v, want the purpose %q", b, secrets.PurposeOAuthClient)
+	}
+	for _, field := range []string{"oauth_client", "oauth-client", "client_secret"} {
+		if b := secrets.Credential("acc_0123456789abcdef", field); b.Validate() == nil {
+			t.Errorf("Credential(%q) = %+v, a binding that seals", field, b)
+		}
+	}
+}
+
+func TestAnExtensionsKeyAndAClientsCredentialOpenOnlyForTheirOwnBinding(t *testing.T) {
+	kr := newKeyring(t, 1, map[uint8][]byte{1: key(0xA1)})
+	for _, own := range []secrets.Binding{secrets.ExtensionKey("ext_fixture"), secrets.OAuthClient("ext_fixture")} {
+		for _, s := range []secrets.Sealer{kr, secretstest.New("kms"), secrets.NewComposite(secretstest.New("kms"), kr)} {
+			sealed := seal(t, s, own, "a sealed value")
+			if got, err := s.Open(t.Context(), own, sealed); err != nil || string(got) != "a sealed value" {
+				t.Fatalf("%s %s: Open for its own binding: %q, %v", s.Describe(), own.Purpose, got, err)
+			}
+			// Every other purpose under the same ref, and its own purpose
+			// under another ref: none of them opens it.
+			others := []secrets.Binding{{Purpose: own.Purpose, Ref: "ext_other"}}
+			for _, purpose := range secrets.Purposes() {
+				if purpose != own.Purpose {
+					others = append(others, secrets.Binding{Purpose: purpose, Ref: own.Ref})
+				}
+			}
+			for _, other := range others {
+				if _, err := s.Open(t.Context(), other, sealed); !errors.Is(err, secrets.ErrDecrypt) || !secrets.DoesNotOpen(err) {
+					t.Errorf("%s %s: opened for %+v: %v; want ErrDecrypt", s.Describe(), own.Purpose, other, err)
+				}
+			}
+		}
 	}
 }
 
@@ -511,6 +552,19 @@ func TestTheEnvelopeLabelsNeverChange(t *testing.T) {
 			secrets.ExtensionSecret("ext_fixture"),
 			"010180d055e85ffe0f288cebb3ff927b2d1852ed9331b0852ac746319cfcee89a300280d5cd1c9be8a4c58c2f43811a19903f7dca4ba940686b71fa1",
 			"an extension's secret, sealed.",
+		},
+		// An extension's key's and an OAuth client's purposes are their own
+		// labels too, sealed the same way under "…/ext_fixture/extension/key"
+		// and "…/client_fixture/credential/oauth-client".
+		"an extension's key": {
+			secrets.ExtensionKey("ext_fixture"),
+			"010104c854f5866846f7c147bc4ab7daf07526ec7b782702918a8f7f0c848e0278b743e8c8cec34aa32b37351c41b049b5bfcb09dea682294e",
+			"an extension's key, sealed.",
+		},
+		"an OAuth client's secret": {
+			secrets.OAuthClient("client_fixture"),
+			"0101da11617eea3d1e48e88f4f034116af5f8f72f6656a8ed39ee87815a905b6eb3717d4b0019baf6b11d44b878f307d1b115c7caeb881d2",
+			"a client's secret, sealed.",
 		},
 	} {
 		envelope, err := hex.DecodeString(tc.envelope)

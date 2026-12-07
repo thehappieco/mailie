@@ -320,6 +320,39 @@ func TestAnExtensionsSecretCarriesItsPurposeAndRefIntoTheEncryptionContext(t *te
 	}
 }
 
+func TestAnExtensionsKeyAndAClientsCredentialCarryTheirPurposeIntoTheEncryptionContext(t *testing.T) {
+	for _, tc := range []struct {
+		b       secrets.Binding
+		purpose string
+	}{
+		{secrets.ExtensionKey("ext_fixture"), "extension/key"},
+		{secrets.OAuthClient("client_fixture"), "credential/oauth-client"},
+	} {
+		want := map[string]string{"service": "mailie", "env": "prod", "purpose": tc.purpose, "ref": tc.b.Ref}
+		if got := kmssealer.EncryptionContext("prod", tc.b); !maps.Equal(got, want) {
+			t.Fatalf("EncryptionContext = %v; want %v", got, want)
+		}
+		if err := kmssealer.Context("prod", tc.b).Validate(); err != nil {
+			t.Fatalf("%s: a context KMS would refuse: %v", tc.purpose, err)
+		}
+		w := &recordingWrapper{Wrapper: secretstest.NewWrapper("kms")}
+		s := newSealer(t, w, "prod")
+		sealed := seal(t, s, tc.b, "a sealed value")
+		if got, err := s.Open(t.Context(), tc.b, sealed); err != nil || string(got) != "a sealed value" {
+			t.Fatalf("%s: Open for its own binding: %q, %v", tc.purpose, got, err)
+		}
+		for _, ec := range w.seen {
+			if !maps.Equal(ec.Map(), want) {
+				t.Errorf("%s: the key service was called under %v; want %v", tc.purpose, ec.Map(), want)
+			}
+		}
+		// An extension's secret under the same ref does not open it.
+		if _, err := s.Open(t.Context(), secrets.ExtensionSecret(tc.b.Ref), sealed); !errors.Is(err, secrets.ErrDecrypt) {
+			t.Errorf("%s: opened as an extension's secret: %v; want ErrDecrypt", tc.purpose, err)
+		}
+	}
+}
+
 func TestASealerIsRefusedAnEnvTheContextCannotCarry(t *testing.T) {
 	w := secretstest.NewWrapper("kms")
 	for _, env := range []string{"", "Prod", "prod env", strings.Repeat("p", kms.MaxFieldLen+1)} {

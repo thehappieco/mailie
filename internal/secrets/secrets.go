@@ -1,6 +1,7 @@
 // Package secrets seals the secrets this server must be able to open again:
-// the credentials of every mailbox, the send-hash root, the salt key, and a
-// secret an extension of the daemon keeps outside the database.
+// the credentials of every mailbox, the send-hash root, the salt key, a
+// secret an extension of the daemon keeps outside the database or a key it
+// keeps sealed in its own state, and an OAuth client's own credential.
 //
 // Unlike an archive that only ever accepts content, a mail client has to
 // authenticate to somebody else's IMAP and SMTP servers, so it needs the
@@ -244,8 +245,8 @@ func isTHCSEAL(envelope []byte) bool { return bytes.HasPrefix(envelope, []byte(M
 // credential's purpose: the credentials row's field, as it did before
 // purposes had names. Every stored credential was sealed with them, so they
 // never change (TestTheEnvelopeLabelsNeverChange); a purpose not listed, the
-// send-hash root's, the salt key's and an extension's secret's, is its own
-// label.
+// send-hash root's, the salt key's, an extension's secret's or key's and an
+// OAuth client's, is its own label.
 //
 //nolint:gosec // G101: field names, not credentials
 var keyringLabels = map[string]string{

@@ -278,11 +278,17 @@ the long form of this file.
   `CountWorkspaceMailboxes` (`workspacemailboxes.go`) counts the mailboxes outside the operator
   workspace, personal and team, live and removed, whatever their state, for the start-up warning.
 - `internal/secrets` — the `Sealer` interface (seal and open with a context and a `Binding`: one of
-  five purposes, `credential/oauth-token`, `credential/password`, `send/hash-root`,
-  `auth/kdf-salt-key` and `extension/secret` (`ExtensionSecret(ref)`: an extension's secret outside
-  the database, which `serve` never seals, never rewrapped: sealed again and re-installed), and a
-  ref, a credential's account id, a meta row or an extension's name for its secret, both held to a
-  key service's encryption-context rule by every sealer;
+  seven purposes, `credential/oauth-token`, `credential/password`, `send/hash-root`,
+  `auth/kdf-salt-key`, `extension/secret` (`ExtensionSecret(ref)`: an extension's secret outside
+  the database, which `serve` never seals, never rewrapped: sealed again and re-installed),
+  `extension/key` (`ExtensionKey(ref)`: a key an extension keeps sealed in its own state in the
+  database, restored with it, which `serve` never seals and `rewrap-credentials` never reaches, so
+  it opens only under the key that sealed it, a keyring key by its id (a rotation or a move to KMS
+  that drops it loses it) or a key service's key with the `MAIL_ENV` that sealed it) and
+  `credential/oauth-client` (`OAuthClient(ref)`: an OAuth client's own credential at its provider,
+  its ref the client, never a mailbox, which `Credential` never makes and nothing here seals yet),
+  and a ref, a credential's account id, a meta row, an extension's name for its secret or key, or a
+  client's name, both held to a key service's encryption-context rule by every sealer;
   `Knows`/`Current` read only the header) and a `Composite` that seals with its active sealer and
   opens what any of its sealers knows. An envelope that does not open is only `ErrDecrypt`,
   `ErrUnknownKey` or `ErrMalformed` (`DoesNotOpen`); any other error is a sealer that could not

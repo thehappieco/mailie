@@ -427,8 +427,12 @@ with no people never makes, and `rewrap-credentials` re-seals where a database f
 release holds one), and the ref is the mailbox's id (random, never derived from an address) or the
 meta row of the root or of the salt key. An envelope opens only for its own context, so one moved to another mailbox, field or env
 does not. A fifth purpose, `extension/secret`, is only for a binary that embeds the daemon with an
-extension that keeps a secret of its own outside the database: `mailserver serve` never asks KMS
-for it, and the policy below need not allow it.
+extension that keeps a secret of its own outside the database, and a sixth, `extension/key`, only
+for one whose extension keeps a key sealed in its own state in the database; a seventh,
+`credential/oauth-client`, is an OAuth client's own credential, which only a binary that seals its
+clients' credentials under a key service asks for (`mailserver serve` seals none: its clients'
+secrets, such as `MAIL_GOOGLE_CLIENT_SECRET`, stay in its environment). `mailserver serve` never
+asks KMS for any of the three, and the policy below need not allow them.
 
 - **The key.** A symmetric KMS key (`SYMMETRIC_DEFAULT`, `ENCRYPT_DECRYPT`). Give the daemon its
   full ARN, `arn:aws:kms:<region>:<account>:key/<id>`, never an alias, which whoever may update
