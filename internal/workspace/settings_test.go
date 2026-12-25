@@ -136,6 +136,52 @@ func TestASettingsReadNeverCarriesAnAddress(t *testing.T) {
 	}
 }
 
+func TestTheSettingsSayWhetherAPasswordIsRefusedAndNeverTheClass(t *testing.T) {
+	f := newFixture(t)
+	ana := f.person("ana@example.org")
+	support := f.team("Support", ana, nil)
+	refused := func(kind, class string, failures int, removed bool) bool {
+		t.Helper()
+		box := f.link(support.ID, ana.ID, "desk@example.org")
+		f.exec(`UPDATE accounts SET auth_kind = ?, state = 'active', last_error = ?, consecutive_failures = ? WHERE id = ?`,
+			kind, class, failures, box.ID)
+		if removed {
+			f.remove(box.ID, ana.ID)
+		}
+		s, _, err := f.settings(support.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mb := settingsOf(t, s, box.ID)
+		if mb.State != "active" {
+			t.Errorf("the row of a %s mailbox that failed with %q is read as %s", kind, class, mb.State)
+		}
+		// Never why: the class of a failure stays here.
+		if class != "" && slices.Contains(stringsIn(reflect.ValueOf(mb)), class) {
+			t.Errorf("the settings of a %s mailbox carry %q", kind, class)
+		}
+		f.exec(`DELETE FROM accounts WHERE id = ?`, box.ID)
+		return mb.PasswordRefused
+	}
+	for _, c := range []struct {
+		name, kind, class string
+		failures          int
+		removed, want     bool
+	}{
+		{"two refused logins", "password", "auth_failed", 2, false, true},
+		{"many refused logins", "password", "auth_failed", 40, false, true},
+		{"one refused login", "password", "auth_failed", 1, false, false},
+		{"a server that is down", "password", "connection_closed", 40, false, false},
+		{"none", "password", "", 0, false, false},
+		{"a mailbox of a provider", "oauth2", "auth_failed", 40, false, false},
+		{"a removed mailbox", "password", "auth_failed", 40, true, false},
+	} {
+		if got := refused(c.kind, c.class, c.failures, c.removed); got != c.want {
+			t.Errorf("%s: refused %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestASettingsReadSaysWhenAListIsOverItsBoundAndReadsTheOtherWhole(t *testing.T) {
 	f := newFixture(t)
 	ana := f.person("ana@example.org")

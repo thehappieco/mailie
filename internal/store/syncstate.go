@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/thehappieco/mailie/internal/provider"
 )
 
 // Per-account sync bookkeeping. These are columns on accounts, but they are
@@ -15,14 +17,77 @@ import (
 // state (active, needs_reauth, error...) is not here — it is changed through
 // internal/account, which journals every change.
 
+// refusedAfter is how many logins in a row a mail server refuses before a
+// mailbox's password is said to be refused: one passing refusal says nothing.
+const refusedAfter = 2
+
+// classAuthFailed is what a refused login is recorded as.
+var classAuthFailed = provider.Class(provider.ErrAuthFailed)
+
+// PasswordRefused reports whether a mailbox's record says its mail server
+// refuses its password: the one rule, for a mailbox that signs in with one
+// and whose last refusedAfter logins or more were refused. It is read, never
+// stored: the mailbox stays active and goes on trying, so a login that works
+// ends it.
+func PasswordRefused(authKind, lastError string, failures int) bool {
+	return authKind == "password" && lastError == classAuthFailed && failures >= refusedAfter
+}
+
+// passRecord is what the bookkeeping says of how a mailbox's passes went,
+// with the workspace a change of it is reported in.
+type passRecord struct {
+	workspaceID, authKind, lastError string
+	failures                         int
+}
+
+func (r passRecord) refused() bool { return PasswordRefused(r.authKind, r.lastError, r.failures) }
+
+// failed is the record after one more failed pass. The count is of the
+// failures in a row, whatever each was, except where a password is: its first
+// refusal after another failure starts the count again, so that refusedAfter
+// refusals are refusals; and once it is refused, no other failure ends that —
+// a server that cannot be reached accepted nothing.
+func (r passRecord) failed(class string) passRecord {
+	switch {
+	case r.refused():
+		r.failures++
+	case r.authKind == "password" && class == classAuthFailed && r.lastError != classAuthFailed:
+		r.lastError, r.failures = class, 1
+	default:
+		r.lastError, r.failures = class, r.failures+1
+	}
+	return r
+}
+
+// passRecordTx reads an account's record where rule, a condition over a, holds;
+// sql.ErrNoRows where it does not, or there is no such account.
+func passRecordTx(ctx context.Context, tx *sql.Tx, accountID, rule string) (passRecord, error) {
+	var r passRecord
+	//nolint:gosec // G202: rule is one of this package's constants; the id is bound
+	err := tx.QueryRowContext(ctx, `SELECT a.workspace_id, a.auth_kind, a.last_error, a.consecutive_failures
+		FROM accounts a WHERE a.id = ? AND `+rule, accountID).
+		Scan(&r.workspaceID, &r.authKind, &r.lastError, &r.failures)
+	return r, err
+}
+
 // RecordSyncOK notes a pass that finished without error: the failure count
-// and backoff go back to zero.
+// and backoff go back to zero. One that ends a password's refusal marks its
+// workspace changed.
 func (s *Store) RecordSyncOK(ctx context.Context, accountID string, at time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE accounts AS a SET last_ok_at = ?, last_error = '', consecutive_failures = 0,
-			next_retry_at = 0 WHERE a.id = ? AND `+syncPermitted, at.Unix(), accountID)
+		before, err := passRecordTx(ctx, tx, accountID, syncPermitted)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("store: record a sync pass: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET last_ok_at = ?, last_error = '', consecutive_failures = 0,
+			next_retry_at = 0 WHERE id = ?`, at.Unix(), accountID); err != nil {
+			return fmt.Errorf("store: record a sync pass: %w", err)
+		}
+		if before.refused() {
+			return markWorkspaceTx(ctx, tx, before.workspaceID)
 		}
 		return nil
 	})
@@ -30,22 +95,51 @@ func (s *Store) RecordSyncOK(ctx context.Context, accountID string, at time.Time
 
 // RecordSyncFailure notes a failed pass — class is provider.Class, a short
 // fixed name, never the server's words — and when the engine will try again,
-// and returns how many passes in a row have now failed.
+// and returns how many passes in a row have now failed. A password's first
+// refusal after another failure counts as the first, and one already refused
+// keeps that class whatever fails next (PasswordRefused); the pass that makes
+// a password refused marks its workspace changed, and no other failure does.
 func (s *Store) RecordSyncFailure(ctx context.Context, accountID, class string, nextRetry time.Time) (int, error) {
 	var failures int
 	err := s.Write(ctx, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, `UPDATE accounts AS a SET last_error = ?, consecutive_failures = consecutive_failures + 1,
-			next_retry_at = ? WHERE a.id = ? AND `+syncPermitted+` RETURNING consecutive_failures`,
-			class, unixOrZero(nextRetry), accountID).Scan(&failures)
+		before, err := passRecordTx(ctx, tx, accountID, syncPermitted)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("store: record a sync failure: %w", err)
 		}
+		after := before.failed(class)
+		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET last_error = ?, consecutive_failures = ?, next_retry_at = ?
+			WHERE id = ?`, after.lastError, after.failures, unixOrZero(nextRetry), accountID); err != nil {
+			return fmt.Errorf("store: record a sync failure: %w", err)
+		}
+		failures = after.failures
+		if after.refused() && !before.refused() {
+			return markWorkspaceTx(ctx, tx, before.workspaceID)
+		}
 		return nil
 	})
 	return failures, err
+}
+
+// EndRefusalTx clears how a mailbox's passes went, inside the caller's
+// transaction, for a new password a login proved: whatever its sync's consent
+// or pause says, and marking its workspace changed where the old one was
+// refused. When it last synced stays: a login is not a pass.
+func EndRefusalTx(ctx context.Context, tx *sql.Tx, accountID string) error {
+	before, err := passRecordTx(ctx, tx, accountID, "true")
+	if err != nil {
+		return fmt.Errorf("store: end a password's refusal: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET last_error = '', consecutive_failures = 0, next_retry_at = 0
+		WHERE id = ?`, accountID); err != nil {
+		return fmt.Errorf("store: end a password's refusal: %w", err)
+	}
+	if before.refused() {
+		return markWorkspaceTx(ctx, tx, before.workspaceID)
+	}
+	return nil
 }
 
 // RecordIdleEvent notes when the connection parked in IDLE last heard from the

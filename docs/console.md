@@ -998,6 +998,7 @@ checked by `web/test/contract.spec.ts`: when one side changes, a test breaks.
 | `PUT /v1/accounts/{id}/grants/{user}` | session reading it; fresh step-up | `{epoch, grant, public_key}` → `SealedGrant`: the key, to a member who holds `read` without it |
 | `GET /v1/accounts`, `GET /v1/accounts/{id}` | read | the mailboxes the caller holds a grant on, and every mailbox of a team they own or administer (its card); `?workspace=` narrows the list |
 | `PATCH /v1/accounts/{id}` | admin (a session counts), manage; never a key | `{display_name}` → `Account`, as `GET /v1/accounts/{id}` shows it: the mailbox's name, trimmed, at most 200 characters, no control character, `""` clearing it; a removed mailbox `404` ([`workspaces.md`](workspaces.md#mailboxes), "Naming a mailbox") |
+| `PUT /v1/accounts/{id}/password` | admin (a session counts), manage; never a workspace key | `{password}` → `Account`, as `GET /v1/accounts/{id}` shows it (45 s): a password mailbox's new password, stored once a login with it worked ([A new password](#a-new-password)) |
 | `POST /v1/accounts` | admin (a session counts) | add a mailbox (45 s); `workspace_id` names a team the caller owns or administers, and `sync_consent_version` (the current sync text) gives the team's consent with the link; a person sends the mailbox's first key, `public_key`, `namespace` and `grant`, with a fresh step-up |
 | `DELETE /v1/accounts/{id}?confirm=<id>` | admin: a team's owner (an admin, their own link that never connected), a personal mailbox's person, the operator for its own | remove it → `Removal` `{account_id, purged, purge_after?}`: kept 30 days with its index, recoverable until `purge_after`, then deleted for good; one that never connected is deleted at once (`purged`); without the id repeated, `400` and nothing removed |
 | `GET /v1/workspaces/{id}/removed-mailboxes` | admin: a personal workspace's person, a team's owners, signed in (an admin or a member: `403`); the operator, any workspace's | `[RemovedMailbox]`, the oldest removal first ([`workspaces.md`](workspaces.md#removed-mailboxes)) |
@@ -1084,9 +1085,8 @@ messages, and nothing is stored.
 chosen, and it signs in with the account's `@icloud.com` address as `login_user`, because Apple
 refuses the custom address as a user name. It connects with an app-specific password: a refused
 Apple Account password comes back as `400` at the login test, and the console explains what to use
-instead. Changing or resetting the Apple Account password revokes every app-specific password;
-there is no route yet to replace a stored password, so the mailbox is removed, deleted for good and
-connected again.
+instead. Changing or resetting the Apple Account password revokes every app-specific password: the
+mailbox then takes a new one ([A new password](#a-new-password)), with everything it holds kept.
 
 Gmail in the console connects only with Google sign-in. An app password works from the command line
 (an instance key), never for a person: it is a credential without scope or expiry.
@@ -1205,6 +1205,35 @@ uses `POST /v1/accounts` with the address.
   (`BACK_LIFETIME_MS`, a link's whole life on the server), so a trip longer than ten minutes still
   comes back to the page it left from, told it expired; nothing else of a start is used past its
   ten minutes.
+
+### A new password
+
+A mailbox that signs in with a password (`"auth_kind": "password"`: iCloud, any other IMAP server)
+is given a new one with `PUT /v1/accounts/{id}/password`, `{"password"}`, by whoever may authorize
+a provider's mailbox again: whoever manages it, with no step-up and no key; the operator for an
+operator mailbox, with `mailserver account password ID`. An edition's freshness hook is asked about
+a team's (`reauthorize`). It is **tested before it replaces the old one**: one IMAP login, in the
+place of the mailbox's interactive connection, so it never holds a fourth. A login that worked
+stores it, wakes a sync that was waiting to try again, and answers the mailbox; its consent, a
+pause, a hold, its index, its key and its grants stay as they were. Otherwise nothing changes:
+
+| Answer | When |
+|---|---|
+| `400` | the mail server refused the password; or none was given, or one longer than 4096 bytes; or the mailbox signs in with its provider |
+| `500` "upstream: …", `Retry-After: 30` | the mail server could not be reached to check it, which says nothing of the password |
+| `403` | a member who sees the mailbox and does not manage it, or a workspace key |
+| `404` | a mailbox the caller does not see, or a removed one |
+| `409` | its server resolves to a private address, or its team closed meanwhile |
+| `429`, `Retry-After` | its mail server refused five passwords in the last minute or so: this one was not checked |
+
+No answer, log line or error holds the password. Two fields of an `Account` go with it:
+
+- `password_refused`: the mail server refused the stored password twice in a row or more. Its
+  `state` stays `active` and the server goes on trying, every 15 minutes, so a login that works
+  ends it as a new password does; another failure (a server that is down) never does. One refusal
+  alone says nothing. Absent otherwise, and for a mailbox of a provider.
+- `login`: `{user, server}`, what a password mailbox signs in as and the server its password goes
+  to, to say which password is asked for. Only whoever manages the mailbox gets it.
 
 ### Naming a mailbox
 
@@ -1465,6 +1494,9 @@ fails, `state_reason` is one of these fixed texts, never the provider's:
 | `the address is already linked in this workspace` | (a link at the provider's) the workspace holds that mailbox, live or removed |
 | `the mail server rejected the account's access token` | (`needs_reauth`) IMAP refused the token of a mailbox in use |
 
+A mailbox that signs in with a password never leaves `active` for a refused login: it says so in
+`password_refused` ([A new password](#a-new-password)).
+
 Every failure a person sees because of the mail server (listing folders, finishing a consent,
 testing a password login) logs a `WARN` line with `account`, `provider`, `class` and the redacted
 `err` and `server` status line. Never a token, code or password.
@@ -1537,7 +1569,7 @@ Every account in the JSON has `sync`, the `AccountSync` that `GET /v1/accounts/{
 | `messages` | messages indexed, a copy in each folder counted |
 | `initial_progress` | 0–100 during the initial sync, 100 after |
 | `last_synced_at` | the last pass without error (unix) |
-| `error_class` | a short class of the last failure (`needs_reauth`, `auth_failed`, `connection_closed`, `rate_limited`, …), never the server's text |
+| `error_class` | a short class of the last failure (`needs_reauth`, `auth_failed`, `connection_closed`, `rate_limited`, …), never the server's text; it stays `auth_failed` while a password is refused (`password_refused`), whatever fails next |
 | `next_retry_at` | when an account in backoff tries again |
 | `held` / `held_since` | a personal mailbox whose sync was turned off and is held, and since when (the server's operator's turn-off; a hold migration 0025 could not attribute to a recovery): nothing syncs, `enabled` false, until its person turns it on (`PUT …/sync`); absent otherwise |
 | `paused` / `paused_since` | a mailbox whose sync is paused, by someone who may or by its recovery, and since when: nothing new is indexed, what was is read, searched and acted on, until it is resumed (`POST …/sync/resume`); its consent stands, so `enabled` keeps its meaning; what it kept may be nothing (`messages` 0), and a resume then indexes the last 90 days; never beside `held`; absent otherwise |
@@ -2124,6 +2156,5 @@ dependencies and runs its typecheck and unit tests (Node 24), under the specs' o
   `MAIL_PASSWORD_SIGN_IN` says so, no page of this repository is behind the people routes, the
   people commands left (`mailserver user|workspace|member|access`) only list and take away, and
   `/mcp` answers `404` ([`mcp.md`](mcp.md)).
-- Replacing the stored password of a password mailbox.
 - Periodic cleanup of expired sessions (they stay with the account; unused invitations are swept).
 - The device-code flow on a web page.

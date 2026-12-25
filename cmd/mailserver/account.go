@@ -23,8 +23,8 @@ import (
 
 func accountCommand(ctx context.Context, cfg config.Config, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("%w: account needs a subcommand: add, list, rename, authorize, folders, sync, remove, removed, "+
-			"recover or purge", errUsage)
+		return fmt.Errorf("%w: account needs a subcommand: add, list, rename, authorize, password, folders, sync, "+
+			"remove, removed, recover or purge", errUsage)
 	}
 	switch args[0] {
 	case "add":
@@ -35,6 +35,8 @@ func accountCommand(ctx context.Context, cfg config.Config, args []string) error
 		return accountRename(ctx, cfg, args[1:])
 	case "authorize", "authorise":
 		return accountAuthorize(ctx, cfg, args[1:])
+	case "password":
+		return accountPassword(ctx, cfg, args[1:])
 	case "folders":
 		return accountFolders(ctx, cfg, args[1:])
 	case "remove":
@@ -62,7 +64,15 @@ type accountJSON struct {
 	StateReason string `json:"state_reason"`
 	SyncTier    string `json:"sync_tier"`
 	LastError   string `json:"last_error"`
-	Sync        struct {
+	// PasswordRefused is a password mailbox whose mail server refuses its
+	// password; Login, what one signs in as and where, for whoever manages
+	// it.
+	PasswordRefused bool `json:"password_refused"`
+	Login           *struct {
+		User   string `json:"user"`
+		Server string `json:"server"`
+	} `json:"login"`
+	Sync struct {
 		Enabled     bool  `json:"enabled"`
 		Held        bool  `json:"held"`
 		Paused      bool  `json:"paused"`
@@ -192,11 +202,10 @@ var (
 	errPasswordArgument = errors.New("account add: --password takes no password on the command line, which sudo, " +
 		"systemd-run and shell history record; give --password - and pipe the password on standard input, " +
 		"or type it at the prompt; nothing was added")
-	// errNoPassword is --password - with nothing to read.
-	errNoPassword = errors.New("account add: --password - read no password from standard input; nothing was added")
+	// errNoPassword is standard input with no password to read.
+	errNoPassword = errors.New("no password was read from standard input")
 	// errPasswordTooLong is more than a password on standard input.
-	errPasswordTooLong = fmt.Errorf("account add: the password read from standard input is longer than %d bytes; "+
-		"nothing was added", maxPasswordBytes)
+	errPasswordTooLong = fmt.Errorf("the password read from standard input is longer than %d bytes", maxPasswordBytes)
 )
 
 // passwordArg resolves account add's --password: empty is none, for a
@@ -205,16 +214,6 @@ var (
 // never quoted back. An argument is seen by whatever records the command
 // line — sudo's log, systemd-run's journal, shell history, ps — and a
 // mailbox's password must reach nothing but the daemon, which seals it.
-//
-// At a terminal the password is typed without echo; otherwise it is the
-// first line of standard input, read a byte at a time so nothing past it is
-// consumed. Only the line ending is taken off it (a line feed, and a
-// carriage return before one), never a space: a mail server may take a
-// password that begins or ends with one, and inner spaces (as Google shows
-// an app password) are the password's. A space a pipe added by mistake is
-// harmless kept: the daemon logs in once with the password before it stores
-// it, so a wrong one is refused, said and stored nowhere, where trimming
-// would turn a right one into a wrong one with nothing to say why.
 func passwordArg(ctx context.Context, email, value string) (string, error) {
 	switch value {
 	case "":
@@ -223,19 +222,37 @@ func passwordArg(ctx context.Context, email, value string) (string, error) {
 	default:
 		return "", errPasswordArgument
 	}
+	password, err := readPassword(ctx, fmt.Sprintf("Password for %s (not shown): ", email))
+	if err != nil {
+		return "", fmt.Errorf("account add: %w; nothing was added", err)
+	}
+	return password, nil
+}
+
+// readPassword reads a mailbox's password: at a terminal, typed after prompt
+// without echo; otherwise the first line of standard input, read a byte at a
+// time so nothing past it is consumed. Only the line ending is taken off it
+// (a line feed, and a carriage return before one), never a space: a mail
+// server may take a password that begins or ends with one, and inner spaces
+// (as Google shows an app password) are the password's. A space a pipe added
+// by mistake is harmless kept: the daemon logs in once with the password
+// before it stores it, so a wrong one is refused, said and stored nowhere,
+// where trimming would turn a right one into a wrong one with nothing to say
+// why.
+func readPassword(ctx context.Context, prompt string) (string, error) {
 	var (
 		line []byte
 		err  error
 	)
 	if stdinIsTerminal() {
-		fmt.Fprintf(os.Stderr, "Password for %s (not shown): ", email)
+		fmt.Fprint(os.Stderr, prompt)
 		line, err = readHidden(ctx)
 		fmt.Fprintln(os.Stderr) // the Return the terminal did not echo
 	} else {
 		line, err = readPasswordLine(stdin)
 	}
 	if err != nil {
-		return "", fmt.Errorf("account add: reading the password: %w; nothing was added", err)
+		return "", fmt.Errorf("reading the password: %w", err)
 	}
 	// A line ending in CRLF loses its carriage return before the limit is
 	// asked, so that the limit is the password's whichever ending it came
@@ -454,6 +471,52 @@ func accountAuthorize(ctx context.Context, cfg config.Config, args []string) err
 	return finishAuthorization(ctx, cfg, accountID, &flow, kind)
 }
 
+// errAccountPasswordArgs is account password without its one account id. It
+// quotes no argument: one of them may be the password.
+var errAccountPasswordArgs = errors.New("account password takes one account id (acc_…, as `mailserver account list` " +
+	"shows it), and reads the password from standard input or a prompt, never the command line; nothing was changed")
+
+// accountPassword gives a mailbox that signs in with a password its new one:
+// typed at a prompt that does not show it, or the first line of standard
+// input, never an argument. The daemon logs in with it once before it
+// replaces the old one, so a wrong one changes nothing. What is no account id
+// is refused before anything is sent: a password typed in its place would be
+// the address of a request.
+func accountPassword(ctx context.Context, cfg config.Config, args []string) error {
+	if len(args) != 1 || !strings.HasPrefix(args[0], "acc_") {
+		return errAccountPasswordArgs
+	}
+	accountID := args[0]
+	path := "/v1/accounts/" + url.PathEscape(accountID)
+
+	// Read first: which mailbox this is is said before its password is asked
+	// for, and one that has none is refused before it.
+	var now accountJSON
+	if err := adminJSON(ctx, cfg, http.MethodGet, path, nil, &now); err != nil {
+		return err
+	}
+	if now.AuthKind != "password" {
+		return fmt.Errorf("account password: %s signs in with its provider: use `mailserver account authorize %s`; "+
+			"nothing was changed", accountID, accountID)
+	}
+	who := now.Email
+	if now.Login != nil {
+		who = now.Login.User + " at " + now.Login.Server
+	}
+	password, err := readPassword(ctx, fmt.Sprintf("Password for %s (not shown): ", who))
+	if err != nil {
+		return fmt.Errorf("account password: %w; nothing was changed", err)
+	}
+
+	var replaced accountJSON
+	if err := adminJSON(ctx, cfg, http.MethodPut, path+"/password",
+		map[string]string{"password": password}, &replaced); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "%s signs in with the new password; %s\n", accountID, mailboxSyncNote(accountID, replaced))
+	return printAccounts([]accountJSON{replaced})
+}
+
 func accountList(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("account list", flag.ContinueOnError)
 	if err := fs.Parse(args); err != nil {
@@ -506,6 +569,9 @@ func printAccounts(accounts []accountJSON) error {
 	fmt.Fprintln(w, "ID\tEMAIL\tPROVIDER\tAUTH\tSTATE\tNOTE")
 	for _, a := range accounts {
 		note := a.StateReason
+		if note == "" && a.PasswordRefused {
+			note = fmt.Sprintf("password refused: `mailserver account password %s` gives the new one", a.ID)
+		}
 		if note == "" {
 			note = a.LastError
 		}

@@ -93,6 +93,15 @@ export interface Account {
   save_sent_copy: boolean
   last_ok_at?: number
   last_error?: string
+  /**
+   * The mail server refused the stored password twice in a row, and no
+   * sign-in worked since: nothing syncs until PUT /v1/accounts/{id}/password
+   * gives a new one, though state stays active. Only a password mailbox's,
+   * and absent otherwise.
+   */
+  password_refused?: boolean
+  /** The login a password mailbox's password is for, and the server it is given to: said to whoever manages it alone. */
+  login?: AccountLogin
   created_at: number
   /**
    * Whether it connected once: something to sign in to it with was stored.
@@ -131,6 +140,8 @@ export interface Account {
    */
   mailbox_key?: MailboxKeyPair
 }
+/** Whose password a mailbox's is: the user Mailie signs in as, and the IMAP server. */
+export interface AccountLogin { user: string; server: string }
 /**
  * What a caller may do with a mailbox: read its index, act on its messages,
  * send from it, manage it. read is reading it now: the flag, and on a mailbox
@@ -325,6 +336,10 @@ export interface LinkRequest {
 export const MAILBOX_NAME_MAX = 200
 /** A mailbox renamed (PATCH /v1/accounts/{id}): "" clears its name. */
 export interface RenameAccountRequest { display_name: string }
+/** The longest password a mailbox is given, in bytes of UTF-8: the server refuses a longer one before it asks the mail server. */
+export const MAILBOX_PASSWORD_MAX_BYTES = 4096
+/** A password mailbox's new password (PUT /v1/accounts/{id}/password): signed in with once, and stored only if that worked. */
+export interface ReplacePasswordRequest { password: string }
 /**
  * A link at the provider as its starter reads it (GET
  * /v1/accounts/oauth/links/{id}): never the mailbox it created, which GET
@@ -970,11 +985,12 @@ export function isStepUpReply(v: unknown, strict = false): v is StepUpReply {
 }
 
 export function isAccount(v: unknown, strict = false): v is Account {
-  return record(v) && known(v, ['id', 'email', 'display_name', 'provider', 'auth_kind', 'state', 'state_reason', 'sync_tier', 'save_sent_copy', 'last_ok_at', 'last_error', 'created_at', 'connected', 'sync', 'actions', 'send', 'workspace_id', 'access', 'mailbox_key'], strict)
+  return record(v) && known(v, ['id', 'email', 'display_name', 'provider', 'auth_kind', 'state', 'state_reason', 'sync_tier', 'save_sent_copy', 'last_ok_at', 'last_error', 'password_refused', 'login', 'created_at', 'connected', 'sync', 'actions', 'send', 'workspace_id', 'access', 'mailbox_key'], strict)
     && filled(v.id, 64) && filled(v.email, 320) && optional(v.display_name, x => text(x, 1024))
     && oneOf(providerIDs)(v.provider) && oneOf(authKinds)(v.auth_kind) && oneOf(accountStates)(v.state)
     && optional(v.state_reason, text) && optional(v.sync_tier, x => text(x, 64)) && flag(v.save_sent_copy)
     && optional(v.last_ok_at, seconds) && optional(v.last_error, text) && seconds(v.created_at)
+    && optional(v.password_refused, flag) && optional(v.login, x => isAccountLogin(x, strict))
     && (strict ? flag(v.connected) : optional(v.connected, flag))
     && isAccountSync(v.sync, strict)
     // The daemon that writes the fixtures always says; an older one may not.
@@ -985,6 +1001,13 @@ export function isAccount(v: unknown, strict = false): v is Account {
     && optional(v.mailbox_key, x => isMailboxKeyPair(x, strict))
     // Only a mailbox that has a key keeps anyone waiting for it.
     && (!strict || !(v.access as AccountAccess | undefined)?.waiting_key || v.mailbox_key !== undefined)
+    // Only a password is refused, and only who manages the mailbox is told whose it is.
+    && (!strict || v.auth_kind === 'password' || (v.password_refused === undefined && v.login === undefined))
+    && (!strict || v.login === undefined || (v.access as AccountAccess).manage)
+}
+
+function isAccountLogin(v: unknown, strict = false): v is AccountLogin {
+  return record(v) && known(v, ['user', 'server'], strict) && filled(v.user) && filled(v.server)
 }
 
 export function isAccountAccess(v: unknown, strict = false): v is AccountAccess {

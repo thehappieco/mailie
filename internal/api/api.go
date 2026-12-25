@@ -141,6 +141,10 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 	// Adding a password account logs in to its server first, which is given
 	// thirty seconds of its own.
 	mux.Handle("POST /v1/accounts", h.authenticated(auth.ScopeAdmin, opts().withTimeout(45*time.Second), h.addAccount))
+	// Giving a password mailbox its new password logs in with it once, as
+	// adding one does.
+	mux.Handle("PUT /v1/accounts/{id}/password",
+		h.authenticated(auth.ScopeAdmin, opts().withTimeout(45*time.Second), h.replacePassword))
 	// Removing a mailbox repeats its id in ?confirm=, or nothing is removed.
 	// It answers what it did: the mailbox kept 30 days, until when, or, for
 	// one that never connected, deleted for good at once.
@@ -331,6 +335,20 @@ func (h *Handler) renameAccount(q *request) {
 		return
 	}
 	a, err := h.Service.RenameAccount(q.ctx(), q.principal, q.r.PathValue("id"), req)
+	if err != nil {
+		q.fail(err)
+		return
+	}
+	q.finish(http.StatusOK, a)
+}
+
+func (h *Handler) replacePassword(q *request) {
+	var req service.ReplacePasswordRequest
+	if err := q.decode(&req); err != nil {
+		q.fail(err)
+		return
+	}
+	a, err := h.Service.ReplacePassword(q.ctx(), q.principal, q.r.PathValue("id"), req)
 	if err != nil {
 		q.fail(err)
 		return

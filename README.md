@@ -35,7 +35,7 @@ Mailie is under active development and has no stable release yet; the REST API m
 | Read/unread, star, archive, move, trash, undo | Composing HTML |
 | Sending over REST, with attachments, replies and forwards | MCP, through the hosted service, for a server connected to it |
 | The command line: mailboxes, sync, keys, backups | Webhooks |
-| Encrypted database backups to S3 | Replacing a mailbox's stored password |
+| Encrypted database backups to S3 | |
 | A Docker image, Compose and a hardened systemd unit for self-hosting | |
 
 ## Quick start
@@ -174,8 +174,10 @@ Any other IMAP server takes its own host, port and password (`--imap-host`, `--s
 `--smtp-tls`, …). Every password account logs in once before it is saved. IMAP and SMTP always
 use TLS. A host that resolves to a loopback, private, link-local or CGNAT address is refused when
 the daemon dials it unless `MAIL_ACCOUNT_ALLOW_PRIVATE=true`, so a host someone names cannot reach
-your internal network. No route replaces a stored password yet: when an app-specific password
-changes, remove the mailbox, delete it for good and add it again.
+your internal network. When the password changes (Apple revokes every app-specific password with the
+Apple Account's), `mailserver account password ID` gives the mailbox its new one, read as
+`--password -` is: it logs in once with it before it replaces the old one, and keeps everything else
+of the mailbox.
 
 ## The operator's mailboxes
 
@@ -183,7 +185,8 @@ The mailboxes the command line adds belong to the **operator workspace**, which 
 reach. As the operator, with `MAIL_ADMIN_KEY`:
 
 - `mailserver account list` lists them with their state; `account rename ID NAME` names one,
-  `account folders ID` lists its folders, and `account authorize ID` renews a grant that ended.
+  `account folders ID` lists its folders, `account authorize ID` renews a grant that ended, and
+  `account password ID` gives a password mailbox its new one (the list says which are refused).
 - **Sync.** Nothing of a mailbox is stored until `mailserver account sync ID on`. Its first pass
   reaches 90 days back (`account add --initial-days N` reaches further, a negative number
   everything), and new mail follows. `account sync ID status` says how far it got and `now` asks

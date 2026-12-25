@@ -85,6 +85,7 @@ export function stateDetail(account: Account): string {
   }
   switch (account.state) {
     case 'active':
+      if (account.password_refused) return t('The mail server refuses this mailbox’s password. Mail is not syncing.')
       // How far the sync has come is the edition's to say, from the account's sync block; a pause and the operator's hold are said here.
       if (account.sync.held) return t('Connected. Sync is off.')
       if (account.sync.paused) return t('Connected. Sync is paused.')

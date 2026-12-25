@@ -311,6 +311,22 @@ var freshSites = map[string]freshSite{
 			},
 		}
 	}},
+	"ReplacePassword": {func(t *testing.T, w *freshWorld) freshCase {
+		box := w.onMailServer(t, w.box(t, "support@team.example.com"))
+		w.mailServer(t).SetPassword("a new one")
+		return freshCase{
+			do: func() error {
+				_, err := w.svc.ReplacePassword(t.Context(), w.ana, box, service.ReplacePasswordRequest{Password: "a new one"})
+				return err
+			},
+			want: service.FreshAct{Kind: service.FreshReauthorize, ActorID: w.ana.UserID, WorkspaceID: dirTeamID, AccountID: box},
+			unchanged: func(t *testing.T) {
+				if w.passwordOf(t, box) != "hunter2" {
+					t.Error("the mailbox was given the new password")
+				}
+			},
+		}
+	}},
 	"SetMailboxSync": {func(t *testing.T, w *freshWorld) freshCase {
 		box := w.box(t, "support@team.example.com")
 		return freshCase{
@@ -789,6 +805,10 @@ func TestAFreshnessThatEndsTheActorsMembershipFailsTheActAtAddAccount(t *testing
 
 func TestAFreshnessThatEndsTheActorsMembershipFailsTheActAtStartOAuth(t *testing.T) {
 	failsAt(t, "StartOAuth")
+}
+
+func TestAFreshnessThatEndsTheActorsMembershipFailsTheActAtReplacePassword(t *testing.T) {
+	failsAt(t, "ReplacePassword")
 }
 
 func TestAFreshnessThatEndsTheActorsMembershipFailsTheActAtSetMailboxSync(t *testing.T) {

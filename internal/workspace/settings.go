@@ -50,6 +50,10 @@ type MailboxSettings struct {
 	// State and StateReason are the row's: pending_auth, active,
 	// needs_reauth, disabled or error, and its fixed reason.
 	State, StateReason string
+	// PasswordRefused is a live password mailbox whose mail server refuses
+	// its password (store.PasswordRefused), whose row stays active. How its
+	// passes went is read for this alone, and never leaves here.
+	PasswordRefused bool
 	// ConnectedAt is when it first stored something to sign in with, unix
 	// seconds; 0 when it never did, or when that is not known (migration
 	// 0027).
@@ -160,7 +164,8 @@ func settingsMailboxes(ctx context.Context, tx *sql.Tx, workspaceID string) ([]M
 		          `+settingsFolders+`),
 		       EXISTS (SELECT 1 FROM messages m WHERE m.account_id = a.id AND m.vanished_at = 0),
 		       a.removed_at, a.purge_after,
-		       EXISTS (SELECT 1 FROM folders WHERE account_id = a.id) OR EXISTS (SELECT 1 FROM messages WHERE account_id = a.id)
+		       EXISTS (SELECT 1 FROM folders WHERE account_id = a.id) OR EXISTS (SELECT 1 FROM messages WHERE account_id = a.id),
+		       a.last_error, a.consecutive_failures
 		  FROM accounts a WHERE a.workspace_id = ? ORDER BY a.created_at, a.rowid LIMIT ?`,
 		workspaceID, SnapshotMaxMailboxes+1)
 	if err != nil {
@@ -170,14 +175,19 @@ func settingsMailboxes(ctx context.Context, tx *sql.Tx, workspaceID string) ([]M
 	defer func() { _ = rows.Close() }()
 	out := []MailboxSettings{}
 	for rows.Next() {
-		var mb MailboxSettings
+		var (
+			mb        MailboxSettings
+			lastError string
+			failures  int
+		)
 		if err := rows.Scan(&mb.ID, &mb.Provider, &mb.AuthKind, &mb.IMAPHost, &mb.SaveSentCopy, &mb.ServerKind, &mb.State,
 			&mb.StateReason, &mb.ConnectedAt, &mb.LinkedBy, &mb.Personal, &mb.KeyEpoch, &mb.NoReader, &mb.ConsentStands,
 			&mb.Held, &mb.SyncEnabledAt, &mb.SyncEnabledBy, &mb.SyncConsentVersion, &mb.Bound, &mb.SyncPausedAt,
 			&mb.SyncPausedBy, &mb.LastOKAt, &mb.FoldersTotal, &mb.FoldersSynced, &mb.Messages, &mb.RemovedAt,
-			&mb.PurgeAfter, &mb.IndexKept); err != nil {
+			&mb.PurgeAfter, &mb.IndexKept, &lastError, &failures); err != nil {
 			return nil, fmt.Errorf("workspace: read the settings' mailboxes: %w", err)
 		}
+		mb.PasswordRefused = mb.RemovedAt == 0 && store.PasswordRefused(mb.AuthKind, lastError, failures)
 		out = append(out, mb)
 	}
 	if err := rows.Err(); err != nil {

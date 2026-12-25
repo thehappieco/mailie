@@ -42,7 +42,15 @@ type Account struct {
 	SaveSentCopy bool   `json:"save_sent_copy"`
 	LastOKAt     int64  `json:"last_ok_at,omitempty"`
 	LastError    string `json:"last_error,omitempty"`
-	CreatedAt    int64  `json:"created_at"`
+	// PasswordRefused is a password mailbox whose mail server refused its
+	// password twice in a row or more (store.PasswordRefused): its state
+	// stays active, and nothing works on it until a login does or whoever
+	// manages it gives the new password (ReplacePassword).
+	PasswordRefused bool `json:"password_refused,omitempty"`
+	// Login is what a password mailbox signs in as, and where: only for a
+	// caller who manages it, who is asked for its password.
+	Login     *AccountLogin `json:"login,omitempty"`
+	CreatedAt int64         `json:"created_at"`
 	// Connected says the mailbox connected once: something to sign in to it
 	// with was stored. One that never did is deleted for good at once when
 	// it is removed, never kept, and an admin who linked it may abandon it.
@@ -69,6 +77,15 @@ type Account struct {
 	// a key, read by the flag alone, and for every API key, which seals and
 	// opens nothing.
 	MailboxKey *MailboxKeyPair `json:"mailbox_key,omitempty"`
+}
+
+// AccountLogin is a password mailbox's sign-in, without its password.
+type AccountLogin struct {
+	// User is the name it signs in with, which is not always its address: an
+	// iCloud+ custom domain signs in with the account's own iCloud address.
+	User string `json:"user"`
+	// Server is its IMAP host.
+	Server string `json:"server"`
 }
 
 // Folder is how a folder is presented.
@@ -249,6 +266,9 @@ func (s *Service) present(ctx context.Context, p Principal, accounts ...account.
 		shown.Actions = s.actionsOf(ctx, a)
 		shown.Access = presentAccess(held)
 		shown.Access.WaitingKey = waiting[a.ID]
+		if held.Manage && !a.UsesOAuth() {
+			shown.Login = &AccountLogin{User: a.LoginUser, Server: a.IMAPHost}
+		}
 		if k, ok := keyPairs[a.ID]; ok {
 			pair := presentKeyPair(k)
 			shown.MailboxKey = &pair
@@ -671,6 +691,122 @@ func labelHeldTx(ctx context.Context, tx *sql.Tx, id string, held func(label str
 	return nil
 }
 
+// maxMailboxPassword is the longest password a mailbox is given, in bytes:
+// the command line's bound too.
+const maxMailboxPassword = 4096
+
+// refusedPasswords is how many new passwords a mailbox's server may refuse at
+// once, and then in a minute: what a sign-in allows an account
+// (ratelimit.DefaultSignIn). Each is a guess at the mailbox's password, and a
+// refused login its server counts against the mailbox and this daemon's
+// address.
+const refusedPasswords = 5
+
+// ReplacePasswordRequest gives a mailbox its new password. It is never
+// logged, and no error quotes it.
+type ReplacePasswordRequest struct {
+	Password string `json:"password"`
+}
+
+// ReplacePassword gives a password mailbox — iCloud, or any other server that
+// takes one — a new password in the place of the one it has, for whoever may
+// authorize one of a provider again (StartOAuth): whoever manages it, with no
+// step-up, no key and no link gate, a team's asked about first
+// (FreshReauthorize) and the caller authorized again after. A mailbox that
+// signs in with its provider refuses it.
+//
+// The password logs in once before it replaces the old one
+// (account.Registry.ReplacePassword). One the mail server refuses is
+// bad_request, and one that could not be checked internal, "upstream: …",
+// with a Retry; neither changes anything. Past refusedPasswords refused ones
+// the mailbox takes no other for a while, rate_limited, and its server is
+// asked nothing. The write asks again who may, and ends what the old
+// password's refusals left; the mailbox's consent, pause, hold, index, key
+// and grants stay as they are. The answer is the mailbox as
+// GET /v1/accounts/{id} presents it to the caller.
+func (s *Service) ReplacePassword(ctx context.Context, p Principal, id string, req ReplacePasswordRequest) (Account, error) {
+	if err := refuseDelegated(p); err != nil {
+		return Account{}, err
+	}
+	a, err := s.authorizeAccount(ctx, p, auth.ScopeAdmin, id, needManage)
+	if err != nil {
+		return Account{}, err
+	}
+	switch {
+	case a.UsesOAuth():
+		return Account{}, errNotPasswordAccount
+	case req.Password == "":
+		return Account{}, errNoNewPassword
+	case len(req.Password) > maxMailboxPassword:
+		return Account{}, errNewPasswordTooLong
+	}
+	if teamMailbox(a) && s.asksFresh(p) {
+		if err := s.fresh(ctx, p, FreshAct{Kind: FreshReauthorize, WorkspaceID: a.WorkspaceID, AccountID: a.ID}); err != nil {
+			return Account{}, err
+		}
+		// As StartOAuth: what the answer applied may have taken the mailbox
+		// from them, and nobody dials for someone who no longer manages it.
+		if _, err := s.authorizeAccount(ctx, p, auth.ScopeAdmin, id, needManage); err != nil {
+			return Account{}, err
+		}
+	}
+	// Spent before the login, so that passwords given side by side cannot all
+	// be the last one allowed, and given back unless the server refused it.
+	if ok, wait := s.newPasswords.Allow(a.ID); !ok {
+		return Account{}, Retryable("the mail server refused too many passwords for this mailbox; nothing was changed, "+
+			"wait before giving another", wait, nil)
+	}
+	err = s.accounts.ReplacePassword(ctx, a.ID, req.Password, func(ctx context.Context, tx *sql.Tx) error {
+		return s.managesTx(ctx, tx, p, a)
+	})
+	if !errors.Is(err, account.ErrLoginRefused) {
+		s.newPasswords.Refund(a.ID)
+	}
+	if err != nil {
+		return Account{}, fromNewPassword(err)
+	}
+	s.log.Info("mailbox password replaced", "account", a.ID, "workspace", a.WorkspaceID, "by", p.Actor())
+	replaced, err := s.accounts.Repo().Get(ctx, a.ID)
+	if err != nil {
+		return Account{}, E(CodeInternal, "the new password was saved, but reading the mailbox failed", err)
+	}
+	return s.present(ctx, p, replaced)[0], nil
+}
+
+// What a new password is refused for before anything is dialled.
+var (
+	errNotPasswordAccount = E(CodeBadRequest, "this account signs in with its provider, not a password", account.ErrNotPassword)
+	errNoNewPassword      = E(CodeBadRequest, "give the mailbox's new password", nil)
+	errNewPasswordTooLong = Ef(CodeBadRequest, nil, "that password is longer than %d bytes", maxMailboxPassword)
+)
+
+// fromNewPassword renders a new password that was not stored. What the mail
+// server said is the log's, never the caller's, and nothing says the
+// password.
+func fromNewPassword(err error) error {
+	var se *Error
+	switch {
+	case errors.As(err, &se):
+		// The write's own check of who may.
+		return err
+	case errors.Is(err, account.ErrNotFound):
+		return errNoAccount
+	case errors.Is(err, account.ErrNotPassword):
+		return errNotPasswordAccount
+	case errors.Is(err, account.ErrLoginRefused):
+		return E(CodeBadRequest, "the mail server refused that password; nothing was changed", err)
+	case errors.Is(err, account.ErrPrivateHost):
+		return fromMailbox(err)
+	case errors.Is(err, account.ErrUnreachable):
+		// Nobody typed the server, as when a mailbox is added: this is a
+		// grant that could not be proved, and is tried again the same way.
+		return &Error{Code: CodeInternal, Message: "upstream: the mail server could not be reached to check that " +
+			"password, so nothing was changed; try again shortly", Retry: grantRetry, Err: err}
+	default:
+		return E(CodeInternal, "replacing the mailbox's password failed", err)
+	}
+}
+
 // managesTx re-reads, inside a write's transaction, that the caller manages
 // a mailbox: its workspace open (a withheld team not_authorized, a closed one
 // a conflict), then the caller's manage, from their role or a stored flag, or
@@ -850,7 +986,8 @@ func completionError(err error) error {
 }
 
 // grantRetry is how long a person waits before starting a consent again
-// whose grant the mail server could not be reached to prove.
+// whose grant the mail server could not be reached to prove, or giving again
+// a new password it could not be reached to check.
 const grantRetry = 30 * time.Second
 
 // RemoveAccountRequest names the mailbox again, as a guard against removing
@@ -1358,7 +1495,7 @@ func presentAccount(a account.Account) Account {
 		Provider: a.ProviderName(), AuthKind: a.AuthKind,
 		State: string(a.State), StateReason: a.StateReason,
 		SyncTier: a.SyncTierResolved, SaveSentCopy: a.SaveSentCopy,
-		LastError: a.LastError, Connected: a.Connected,
+		LastError: a.LastError, PasswordRefused: a.PasswordRefused(), Connected: a.Connected,
 	}
 	if !a.LastOKAt.IsZero() {
 		out.LastOKAt = a.LastOKAt.Unix()

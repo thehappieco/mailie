@@ -563,6 +563,17 @@ func TestTheContractFixturesMatchTheHandlers(t *testing.T) {
 	capture("", http.StatusNotFound, http.MethodPost, "/v1/accounts/oauth/callback", token, linkReturn(t, lateState, 7))
 	capture("link_failed_expired", http.StatusOK, http.MethodGet, "/v1/accounts/oauth/links/"+late, token, "")
 
+	// Ana's iCloud mailbox once Apple refused its password twice in a row, as
+	// a sync's passes record it: its row stays active, and says so beside the
+	// login and the server its new password is for, which it says to whoever
+	// manages it. After everything that lists her mailboxes.
+	for range 2 {
+		if _, err := h.store.RecordSyncFailure(t.Context(), icloud.ID, "auth_failed", epoch.Add(15*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capture("account_password_refused", http.StatusOK, http.MethodGet, "/v1/accounts/"+icloud.ID, token, "")
+
 	// A plain session, as signing up, a reset and a password change answer
 	// it: here a password change, which ends every session ana had, so it
 	// comes last.

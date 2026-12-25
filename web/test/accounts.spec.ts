@@ -809,6 +809,40 @@ describe('the short way to connect a mailbox', () => {
     expect(store.accounts.list).toEqual([])
   })
 
+  it('replaces a password as it was typed and keeps it nowhere, and forgets a mailbox the server no longer has', async () => {
+    const PASSWORD = ' synthetic-password-9 '
+    const mailbox = account({ id: 'acc_0000000000000001', provider: 'icloud', auth_kind: 'password', state: 'active', password_refused: true })
+    const { password_refused: _refused, ...connected } = mailbox
+    let answer: () => Response = () => json(connected)
+    const { store, fetch } = await signedIn(({ path, method }) => {
+      if (path === '/v1/accounts' && method === 'GET') return json([mailbox])
+      if (path === `/v1/accounts/${mailbox.id}/password` && method === 'PUT') return answer()
+      return failure('not_found', 404)
+    })
+    await store.loadAccounts()
+    expect(store.accounts.list[0]!.password_refused).toBe(true)
+    // Longer than the server takes, in bytes: never sent, so never said as the mail server's refusal.
+    expect(await store.replacePassword(mailbox.id, 'é'.repeat(2049))).toEqual({ op: 'replace-password', code: 'password_too_long' })
+    // Refused, or not checked: the mailbox stays as it was, and the failure says how long to wait.
+    answer = () => failure('bad_request', 400)
+    expect(await store.replacePassword(mailbox.id, PASSWORD)).toEqual({ op: 'replace-password', code: 'bad_request' })
+    answer = () => failure('internal', 500, { 'Retry-After': '30' })
+    expect(await store.replacePassword(mailbox.id, PASSWORD)).toEqual({ op: 'replace-password', code: 'internal', retryAfter: 30 })
+    expect(store.accounts.list[0]!.password_refused).toBe(true)
+    answer = () => json(connected)
+    expect(await store.replacePassword(mailbox.id, PASSWORD)).toBeNull()
+    expect(store.accounts.list[0]!.password_refused).toBeUndefined()
+    const sent = fetch.mock.calls.filter(([url]) => String(url).endsWith('/password'))
+    expect(sent.map(([, init]) => JSON.parse(String(init!.body)))).toEqual(Array(3).fill({ password: PASSWORD }))
+    // In the request's body alone: no address, no state, no storage of the tab's or the browser's.
+    for (const [url] of fetch.mock.calls) expect(String(url)).not.toContain('synthetic-password')
+    const kept = [localStorage, sessionStorage].flatMap(storage => Array.from({ length: storage.length }, (_, at) => storage.getItem(storage.key(at)!)))
+    expect(JSON.stringify([store.accounts, store.connect, kept])).not.toContain('synthetic-password')
+    answer = () => failure('not_found', 404)
+    expect(await store.replacePassword(mailbox.id, PASSWORD)).toEqual({ op: 'replace-password', code: 'not_found' })
+    expect(store.accounts.list).toEqual([])
+  })
+
   it('lets an edition keep what it needs with a provider trip, and leaves for no provider when it could not', async () => {
     const { store, navigate } = await signedIn(starting)
     const kept: unknown[] = []

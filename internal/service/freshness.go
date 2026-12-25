@@ -49,7 +49,8 @@ const (
 	FreshCreateKey FreshKind = "create_key"
 	// FreshLink: a mailbox linked into a team.
 	FreshLink FreshKind = "link"
-	// FreshReauthorize: a team mailbox's consent started again.
+	// FreshReauthorize: a team mailbox's consent started again, or its new
+	// password.
 	FreshReauthorize FreshKind = "reauthorize"
 	// FreshTeamSync: a team mailbox's sync switched on or off, paused or
 	// resumed.

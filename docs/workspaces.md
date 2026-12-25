@@ -227,6 +227,20 @@ the mailbox holds already as a no-op that writes nothing else. The console
 links a mailbox with no name and asks for one once it is connected; `display_name` on `POST
 /v1/accounts` and on a link is still taken, for a console of the release before and for API callers.
 
+**A new password.** A mailbox that signs in with a password takes its new one from whoever may
+authorize a provider's mailbox again, under the same rule (`PUT /v1/accounts/{id}/password`,
+`ReplacePassword`): whoever manages it, with no step-up, no key and no link gate; never a workspace
+key; a removed mailbox and one of a closed team are `404`. The freshness hook is asked about a
+team's (`reauthorize`), outside every write, and who may is asked again after it, before anything is
+dialled, and once more in the write. One IMAP login proves the password before it replaces the old
+one, in the mailbox's interactive slot, so three connections stay the most it holds; a refused one
+and one that could not be checked are answered apart, and neither changes anything. The write that
+stores it also ends what the old password's refusals left, and touches nothing of the mailbox's
+consent, pause, hold, index, key or grants; nobody is told and nothing is journaled, as for a new
+grant. After five refused ones a mailbox takes no other for a while (`rate_limited`, five a minute),
+and its mail server is asked nothing; a password that works, or that could not be checked, never
+counts ([`console.md`](console.md#a-new-password)).
+
 Removing a mailbox repeats its id (`DELETE /v1/accounts/{id}?confirm=<id>`), or nothing is removed
 (`400`). A team's mailbox is its owners' to remove, a personal one its person's, an operator one the
 operator's; an admin abandons only their own link that never connected. A removed mailbox is kept 30
@@ -820,7 +834,7 @@ a pause.
 | pause or resume its sync | a personal one: its person, signed in; a team mailbox: its owners and admins, signed in, by their role (a resume names the current sync text, and needs someone who reads it), never a member; a pause only where the edition offers it, a resume always | never | operator mailbox, unrestricted admin key |
 | act | `act`, actions consent, the mailbox syncing or paused | `act`, `write` scope (under its key terms; its creator's actions consent only as the Consents table says), the mailbox syncing or paused | operator mailbox, `write` scope, the mailbox syncing or paused |
 | send, read own send records | `send`, send consent | `send`, `send` scope, `MAIL_KEYS_MAY_SEND` (under its key terms; no person's consent) | operator mailbox, `send` scope |
-| re-authorize | manage (owner or admin, or a member holding `manage`) | never | operator mailbox, `admin` scope |
+| re-authorize, or give it its new password | manage (owner or admin, or a member holding `manage`) | never | operator mailbox, `admin` scope |
 | rename | manage (owner or admin, or a member holding `manage`), never a removed one | never | operator mailbox, `admin` scope |
 | remove (repeating its id) | a team's: its owners (an admin, their own link that never connected); a personal one: its person | never | operator mailbox, `admin` scope |
 | see the removed ones, recover one | a team's: its owners; a personal one: its person | never | operator mailbox, unrestricted admin key |
@@ -845,7 +859,7 @@ a pause.
 | remove a mailbox | yes | only their own link that never connected | no | operator mailboxes only |
 | see the removed mailboxes, recover one | yes | no | no | sees every workspace's; recovers operator mailboxes only |
 | delete a removed mailbox for good | yes | no | no | any |
-| re-authorize a mailbox | yes | yes | with a stored `manage` on it | operator mailboxes only |
+| re-authorize a mailbox, or give it its new password | yes | yes | with a stored `manage` on it | operator mailboxes only |
 | rename a mailbox | yes | yes | with a stored `manage` on it | operator mailboxes only |
 | grant `read` | on a mailbox they read themselves, now | likewise, never to an owner (platform decision 0060) | no | no |
 | grant `act` | to someone who reads after the change, themselves included | likewise, never to an owner | no | no |
@@ -1711,6 +1725,7 @@ mailserver access revoke --account ID --email EMAIL [--read] [--act] [--send] [-
 mailserver user disable  --email EMAIL [--force] [--bootstrap]
 mailserver user delete   --email EMAIL [--force] [--bootstrap]
 mailserver account rename  ID NAME             # an operator mailbox's name; "" clears it
+mailserver account password ID                  # an operator mailbox's new password, from a prompt or standard input
 mailserver account remove  ID [--yes]           # an operator mailbox: kept 30 days, recoverable
 mailserver account removed [--workspace ID]     # the operator workspace's by default; any workspace's
 mailserver account recover ID                   # an operator mailbox, its sync paused until `account sync ID resume` (off, if it was off, until `account sync ID on`)
@@ -1894,8 +1909,10 @@ one, leaves all of it empty.
   status and hold) and those members' own status, suspension, account key and sync consent, its
   name and closure, and its journal. How much of a mailbox is indexed and when it last synced are
   measured at each report, never marked. The schema's triggers write it in the transaction of the
-  change; a seq is never reused and a workspace's only rises; a deleted workspace's last mark stays,
-  so an extension learns it is gone. An extension reads the marks above the last it saw
+  change, but for one thing they cannot tell: a password that starts or stops being refused
+  (`store.PasswordRefused`), marked by the write that records that pass or the new password, and by
+  no other failure; a seq is never reused and a workspace's only rises; a deleted workspace's last
+  mark stays, so an extension learns it is gone. An extension reads the marks above the last it saw
   (`store.WorkspaceChanges`). A local workspace is never marked.
 - **Which people changed** (`person_changes`, migration 0027): one row per person an external
   identity signs in, with the seq of the last change to their own settings as an extension reports
@@ -2057,7 +2074,9 @@ of each link once it committed. No transport calls any of them, and none takes a
   (`scope_missing`, `mailbox_refused`, `token_rejected`, `unproved`; `grant_ended`, a grant the
   provider ended, a refresh refused as no longer valid or the provider asking for a new sign-in,
   whose fixed text `account.GrantEnded` recognises with the provider's code after it; else
-  `other`), when it first
+  `other`; a live mailbox whose mail server refused its password twice in a row or more is reported
+  `needs_reauth` with `token_rejected`, though its state here stays `active` and its sync goes on
+  trying, until a login works or it is given a new password), when it first
   connected (not known for an OAuth mailbox connected before migration 0027), the person who linked
   it, its key's epoch, whether Mailie itself files the copy of what is sent from it (the send
   path's own rule, by what the last login recorded of the server: never for Gmail or Microsoft,
@@ -2130,7 +2149,7 @@ of each link once it committed. No transport calls any of them, and none takes a
   written in one transaction each, kept in the database it describes, so that a restore takes it
   back with that data, never ahead of it.
 - **The freshness of an act** (`service.Freshness`, `app.Options.Freshness`, never set by `serve`):
-  before thirteen acts of a person signed in, after the act's own read-only checks and outside every
+  before fourteen acts of a person signed in, after the act's own read-only checks and outside every
   write, the service asks the extension, which may read the actor's standing from the directory and
   apply what it reads (a write: never asked inside one). The acts: giving read or flags, with a
   grant or without (`share_key` when a key is sealed to the person, `raise_flags` when a flag of
@@ -2138,14 +2157,14 @@ of each link once it committed. No transport calls any of them, and none takes a
   who the key is sealed to but the actor, or the actor alone for their own new key), raising what a
   workspace key holds (`raise_flags`), creating a key (`create_key`), linking a mailbox into a team
   (`link`; a link at the provider asks at its start and again at its return, before its code is
-  taken), starting a team mailbox's consent again (`reauthorize`), switching a team mailbox's
-  sync on or off (`team_sync`), an action on a team mailbox (`act`), a send from one (`send`), and,
-  by an owner of its team before its 30 days are over, a removed team mailbox deleted for good
-  (`purge`) or its sync turned off, which deletes the index it keeps (`removed_sync_off`): what they
-  delete is the team's, read by others too. A team withheld or closed is refused before any of
-  these is asked about, read only, as the write would refuse it, so the directory is never asked
-  about an act that cannot happen, and its being out of reach never answers in place of that
-  refusal.
+  taken), starting a team mailbox's consent again or giving it its new password (`reauthorize`,
+  both), switching a team mailbox's sync on or off (`team_sync`), an action on a team mailbox
+  (`act`), a send from one (`send`), and, by an owner of its team before its 30 days are over, a
+  removed team mailbox deleted for good (`purge`) or its sync turned off, which deletes the index it
+  keeps (`removed_sync_off`): what they delete is the team's, read by others too. A team withheld or
+  closed is refused before any of these is asked about, read only, as the write would refuse it, so
+  the directory is never asked about an act that cannot happen, and its being out of reach never
+  answers in place of that refusal.
   It gates and never authorizes: the write that makes the act asks again who may, in its
   transaction — and starting a consent, an action and a send, which write nothing first, ask again
   at once — so an answer that ended the actor's membership, or disabled them, stops the act, which
@@ -2925,6 +2944,19 @@ Test names state the guarantee. At least:
   `TestARenameARequestDecidesIsRecordedInItsWriteAndANameHeldAlreadyAsChangingNothing`; over REST
   `TestRenamingAMailboxIsAPatchOfItsDisplayNameAnsweredAsAGet` and the fixture `account_renamed`; the
   command line's `TestAccountRenameSendsTheNameAndPrintsTheMailbox`.
+- A new password, and one refused: `internal/service/password_test.go` (who gives one, what a
+  refused or unchecked one leaves, the interactive slot, `TestManageLostDuringTheCheckStoresNothing`,
+  `TestANewPasswordKeepsThePauseTheHoldTheConsentTheIndexTheKeyAndTheGrants`,
+  `TestAMailboxTakesOnlyAFewRefusedPasswordsAndThenWaits`, `TestNoLogOrErrorCarriesTheNewPassword`,
+  `TestOnlyWhoManagesAMailboxReadsItsLogin`), the
+  registry's `internal/account/password_test.go`, the rule and its marks in
+  `internal/store/passwordrefused_test.go`
+  (`TestAPasswordIsRefusedOnlyAfterTwoRefusedLoginsInARow`,
+  `TestAFollowedWorkspaceIsMarkedOnceWhenAPasswordStartsBeingRefusedAndOnceWhenItStops`), the
+  report's `TestAMailboxWhosePasswordIsRefusedIsReportedNeedsReauthAndStaysActive`, the engine's
+  `TestANewPasswordEndsTheLongWaitAtOnce` and
+  `TestALoginRefusedAcrossANewPasswordIsNotCountedAgainstIt`; over REST `internal/api/password_test.go` and the fixture
+  `account_password_refused`; the command line's `cmd/mailserver/account_password_test.go`.
 - An owner's access (platform decision 0060), in `internal/service/owneraccess_test.go`:
   `TestAnAdminCannotGiveAnOwnerAnyFlag`, `TestAnAdminCannotTakeAFlagFromAnOwnerNorAllTheirAccess`,
   `TestAnOwnerStillChangesAnotherOwnersAccess`, `TestAnAdminStillChangesAnAdminsAndAMembersAccess`,
@@ -3246,7 +3278,7 @@ Test names state the guarantee. At least:
   `TestTheJournalIsReadPerWorkspaceFromACursor`, `TestTheJournalNamesAKeysCreatorAsItsActor`,
   `TestTheJournalsReadersAreWhoReadTheMailboxThen` and
   `TestAnExtensionListsTheFollowedWorkspacesAndWhichChanged`; freshness,
-  `TestEveryActThatWidensAccessAsksForFreshness` (the thirteen acts),
+  `TestEveryActThatWidensAccessAsksForFreshness` (the fourteen acts),
   `TestFreshnessNamesTheRecipientOfAKeyOrOfRaisedFlags`,
   `TestFreshnessIsNeverAskedToReadRemoveRecoverOrLowerAccess`,
   `TestFreshnessIsNeverAskedToDeleteForGoodOrTurnOffAnythingButARemovedTeamMailboxByItsOwner`,
@@ -3646,7 +3678,7 @@ Test names state the guarantee. At least:
     person, which is not this server's to end), and a password has nothing to revoke: both lapse.
 33. **Freshness, and who decides.** A directory elsewhere may have ended someone's membership a
     moment before they act here, and an act that shares a key or widens access cannot be taken back.
-    *Resolution:* the freshness hook, asked before thirteen acts of a person signed in and outside
+    *Resolution:* the freshness hook, asked before fourteen acts of a person signed in and outside
     every write, lets the extension read and apply the directory's answer first; it never
     authorizes, and the act's write asks again who may, so an answer that ended the actor's place
     stops it there. An outage is `internal` with a `Retry-After`, which the console keeps
@@ -3689,7 +3721,7 @@ Test names state the guarantee. At least:
 | 0020 (removed mailboxes) | `internal/store/migrations/0020_removed_mailboxes.sql` and `migrate_twenty_test.go`; `store/readers.go` (`LiveSQL` in the one rule; the `Kept` fragments, which the protections, the strandings and the snapshot count on a removed mailbox until it is deleted for good, `workspace/reader.go`), `eligibility.go` (a removed or held mailbox syncs nothing), `consent.go` (`SetMailboxSync` lifts the hold; a sync turned off, and `StopBoundTx`, tell the readers), `mailboxevents.go` (the journal and the notices); `account/removal.go` (removing, recovering, deleting for good, the sweep), `store.go` (`Visibility` and `Get` leave a removed mailbox out; `GetRemoved`, `ListRemoved`) and `registry.go` (an address kept removed is a conflict); `workspace/grants.go`, `keys.go`, `sealed.go`, `workspace.go` (nothing finds a removed mailbox) and `people.go` (who removed and who acted forgotten with their person); `auth/keys.go` (no new key restricted to a removed mailbox); `service/removed.go`, `notices.go`, `accounts.go` (only owners remove), `consent.go`, `sync.go` (`held`) and `events.go` (`NewNotices`); `app/sweep.go`; `api/removed.go`, `api/events.go` (`event: notice`) and the fixtures; the command line (`account removed`, `recover`, `purge`); the open sync text `-4`; the console's removed mailboxes, notices and hold ([`console.md`](console.md)) |
 | 0021 to 0023 (following an external directory, storage) | `internal/store/migrations/0021_stranded_mailboxes.sql` (a rebuild), `0022_directories.sql`, `0023_workspace_changes.sql` and their tests; `store/mailboxevents.go` (strandings, causes, the lost person, a removal's end, `MailboxLabel`), `consent.go` (`bound_stopped`), `readers.go` (`HeldReaderSQL`), `directory.go`, `extstate.go`, `changes.go`; `workspace/strand.go` (`Stranding`, `JournalStrandedTx`), `people.go` (a followed person's name kept in the journal until released); `auth/closure.go` (a deleted person's directory rows marked gone); `account/removal.go` and `store.go` (a link that never connected, deleted in a workspace from another source, journaled) |
 | Following an external directory, its documents | `internal/workspace/mirror.go` (`ValidExternalID`, `MirrorWorkspaceTx`, `ReplacePersonalTx`, `MirrorMemberTx`, `EndMembershipTx` and its holds, `HeldMembershipsTx`, `PersonalReplacementBlocks`), `reader.go` (`StrandCandidatesTx`), `members.go` (`Member.Held`), `source.go` (`Platform` made real); `auth` (`ExternalSignIn.PersonCreatedTx`, `IdentityUser`, `ResumeTx`, `RevokeSessionsStartedBeforeTx`, `Keys.RevokeCreatedBeforeTx`; a disable, `DisableBy` naming its actor, and a forced reset journal what they strand); `store/directory.go` (the listings and the sweep); `service/directory.go` (the documents, the directory's calls, a closed person forgotten and released), `external.go` (the document at sign-in), `closure.go` (`removePerson`: a deletion journals what it strands); `app/sweep.go` (`SweepDirectory`) |
-| Following an external directory, what it reads | `internal/store` (`ReadTx`, `PauseSQL` beside the sync rule, `KeptWaitingSQL`, `journalreads.go`: the journal per workspace with its readers and a key's creator, its head, the followed workspaces); `workspace/snapshot.go` (`SnapshotTx`); `service/snapshot.go` (`AccessSnapshot`), `journal.go` (`MailboxJournal`, `MailboxJournalHead`, `FollowedWorkspaces`, `WorkspaceChanges`, the extension state), `freshness.go` (`Freshness` and its thirteen call sites in `workspaces.go`, `mailboxkeys.go`, `workspacekeys.go`, `accounts.go`, `consent.go`, `actions.go`, `send.go`, `removed.go`); `app` (`Options.Freshness`, `Deps.State`, the start line of personal workspaces a document would not replace); `account/revoke.go` (a Google grant revoked once its mailbox is deleted for good) and `registry.go`, `removal.go`, `store.go` (the token opened in the deleting transaction); `web/src/state/failure.ts` (`Failure.retryAfter`), `workspaces.ts` (`workspaceVanished`), `accounts.ts` and `storage.ts` |
+| Following an external directory, what it reads | `internal/store` (`ReadTx`, `PauseSQL` beside the sync rule, `KeptWaitingSQL`, `journalreads.go`: the journal per workspace with its readers and a key's creator, its head, the followed workspaces); `workspace/snapshot.go` (`SnapshotTx`); `service/snapshot.go` (`AccessSnapshot`), `journal.go` (`MailboxJournal`, `MailboxJournalHead`, `FollowedWorkspaces`, `WorkspaceChanges`, the extension state), `freshness.go` (`Freshness` and its fourteen call sites in `workspaces.go`, `mailboxkeys.go`, `workspacekeys.go`, `accounts.go`, `consent.go`, `actions.go`, `send.go`, `removed.go`); `app` (`Options.Freshness`, `Deps.State`, the start line of personal workspaces a document would not replace); `account/revoke.go` (a Google grant revoked once its mailbox is deleted for good) and `registry.go`, `removal.go`, `store.go` (the token opened in the deleting transaction); `web/src/state/failure.ts` (`Failure.retryAfter`), `workspaces.ts` (`workspaceVanished`), `accounts.ts` and `storage.ts` |
 | Pausing one mailbox's sync | `internal/store/migrations/0025_paused_mailboxes.sql` (a rebuild) and its tests; `store/eligibility.go` (the index rule and the engine's rule, `IndexFollows`, `PausedAccounts`, `ConsentStandsSQL`, `PausePaused` last in `PauseSQL`), `syncpause.go` (`PauseSync`, `ResumeSync`, `EndPauseTx`), `consent.go` (`agreeSyncTx`; every end of a consent ends a pause; `StopSync` holds a removed personal mailbox too), `mailboxevents.go` (`paused`, `resumed`), `actions.go` (the action recordings on the index rule); `account/store.go` (`SyncPausedAt`, `SyncPausedBy`), `removal.go` (a removal ends a pause, a recovery pauses); `workspace/grants.go` (`Pause` in the directory), `people.go` (who paused, forgotten); `service/syncpause.go` (`PauseMailboxSync`, `ResumeMailboxSync`, `SyncResumeRequest`, the gate `Deps.SyncPauseOffered`), `sync.go` (`paused`, `paused_since`; Sync now refused), `actions.go` and `messages.go` (`indexFollows` on the index rule; `busy`, `errPausedBehind`), `removed.go` (a recovery reconciles), `notices.go` (`paused`), `snapshot.go` (`PausePaused`, `SnapshotPauses`), `workspaces.go` (`paused_at`, `paused_by`), `freshness.go`; `sync/manager.go` and `interactive.go` (the paused set, the kept slot); `app` (`Options.SyncPauseOffered`); `api` (`…/sync/pause`, `…/sync/resume`) and the fixtures; `cmd/mailserver` (`serveOptions`, `account sync ID pause|resume`, the recover, list and held lines, `access list`); `mcp/text.go`; the console's (implementer B: `web/src/components/SyncPause.vue`, `TeamSyncAgreement.vue` and the rest, [`console.md`](console.md)) |
 | Teams ready behind an edition's gate | `service/workspacekeys.go` (`Deps.KeysInPersonalWorkspaceOnly`, `errTeamKeys`), `service.go` (`visibility`, `authorizeAccount`: no key reaches a team's mailbox), `access.go` (`keyWorkspace`) and `app` (`Options.KeysInPersonalWorkspaceOnly`); `service/freshness.go` (`FreshPurge`, `FreshRemovedSyncOff`), `removed.go` (`PurgeAccount`, `removedTeamOpen`: a team withheld or closed refused before the hook is asked) and `consent.go` (`syncOffRemoved`); `store/consent.go` (`StopSync`), `store/mailboxevents.go` (`ActorOperator`), `service/consent.go` (`StopMailboxSync`), `api` (`POST /v1/accounts/{id}/sync/stop`) and `cmd/mailserver` (`account sync ID off`); `account/registry.go` (`checkGrant`: `ErrGrantUnproved`, `ReasonUnproved`) and `service/accounts.go` (`fromCompletion`); `web/src/edition.ts` (`sync` drawn with `team`, `copy.keysSection`, `personalKeysOnly`), `ui/sync.ts` (`heldText`, which claims no recovery) and `StoragePanel.vue`, `TeamMailboxSync.vue`, `AddAccountDialog.vue`, `AccessPanel.vue`, `open/SyncText.vue`, `ui/reasons.ts` and the catalogs (`concordância da equipe`, `acuerdo del equipo`) |
 | 0011 (2026-10-06, step 1) | `internal/store/migrations/0011_team_mailboxes.sql` and `migrate_eleven_test.go`; `store/eligibility.go` (a team mailbox's consent and a reader), `store/consent.go` (`SetMailboxSync`, `StopBoundTx`, a person's withdrawal personal only); `workspace/reader.go` (the last reader, `HasReaderTx`), `grants.go` (effective manage, the directory), `members.go` (invites expire, no linker), `people.go` (blocks: last owner, last reader of a team that outlives them, a bound consent someone else reads; attribution blanked); `account/store.go` (the person of a personal mailbox, `linked_by`, the team's consent at the link, `Visibility` by role) and `registry.go` (`LinkerID`, `RemoveChecked`, a sole member's teams removed with them); `auth/closure.go` (a disable changes nothing for someone already disabled); the service's grant rules, `RemoveAccount` with `confirm`, `SetMailboxSync` (never on for a mailbox nobody reads), closure (`team_syncs_stopped`); the API's routes and fixtures; MCP's `list_accounts` text (read access marked); the command line; the open texts `-3` and `-2` |

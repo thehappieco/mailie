@@ -51,8 +51,9 @@ type IMAPServer struct {
 	server   *imapserver.Server
 	listener net.Listener
 
-	mu     sync.Mutex
-	tokens map[string]bool // access token -> accepted
+	mu       sync.Mutex
+	password string          // the one LOGIN takes; see SetPassword
+	tokens   map[string]bool // access token -> accepted
 	// authAttempts records what was presented, so a test can assert that a
 	// refresh actually happened rather than that the retry merely worked.
 	authAttempts []string
@@ -141,7 +142,7 @@ func NewIMAPServer(t *testing.T, opts IMAPOptions) *IMAPServer {
 	mem.AddUser(memUser)
 
 	s := &IMAPServer{
-		User: user, mem: mem, memUser: memUser, tokens: map[string]bool{},
+		User: user, mem: mem, memUser: memUser, password: password, tokens: map[string]bool{},
 		anyUser: opts.AnyUser, gmailRefusals: opts.GmailRefusals,
 		idlers: map[chan struct{}]struct{}{},
 	}
@@ -157,7 +158,6 @@ func NewIMAPServer(t *testing.T, opts IMAPOptions) *IMAPServer {
 				UserSession: imapmemserver.NewUserSession(memUser),
 				owner:       s,
 				user:        user,
-				password:    password,
 			}, nil, nil
 		},
 		Caps: caps,
@@ -188,6 +188,22 @@ func NewIMAPServer(t *testing.T, opts IMAPOptions) *IMAPServer {
 		_ = ln.Close()
 	})
 	return s
+}
+
+// SetPassword makes password the one the server takes from now on, as when
+// whoever holds the mailbox changes it: the old one is refused, on a
+// connection already open too. Who is logged in stays logged in.
+func (s *IMAPServer) SetPassword(password string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.password = password
+}
+
+// takesPassword reports whether password is the one the server takes now.
+func (s *IMAPServer) takesPassword(password string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return password == s.password
 }
 
 // AcceptToken makes an access token valid.
@@ -346,16 +362,15 @@ func (l literal) Size() int64 { return l.size }
 // everything except Login, which the wrapper provides.
 type saslSession struct {
 	*imapmemserver.UserSession
-	owner    *IMAPServer
-	user     string
-	password string
+	owner *IMAPServer
+	user  string
 }
 
 var _ imapserver.SessionSASL = (*saslSession)(nil)
 
 // Login is the password path, for generic-IMAP tests.
 func (s *saslSession) Login(username, password string) error {
-	if username != s.user || password != s.password {
+	if username != s.user || !s.owner.takesPassword(password) {
 		// A tagged NO with the code and text a real server sends, so the
 		// server's own words cross the wire and a test can check they stop
 		// at the provider boundary.

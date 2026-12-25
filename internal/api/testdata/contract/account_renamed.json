@@ -15,6 +15,10 @@
   "display_name": "Work",
   "email": "ana@mail.example",
   "id": "acc_0000000000000002",
+  "login": {
+    "server": "127.0.0.1",
+    "user": "person@example.com"
+  },
   "mailbox_key": {
     "epoch": 1,
     "namespace": "00000000-0000-4000-a000-000000000002",

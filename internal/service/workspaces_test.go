@@ -335,6 +335,10 @@ func TestAnotherWorkspacesMailboxIsNotFoundNeverForbidden(t *testing.T) {
 			"SyncStatus":  func() error { _, err := f.svc.SyncStatus(ctx, p, shared); return err },
 			"TriggerSync": func() error { return f.svc.TriggerSync(ctx, p, shared) },
 			"StartOAuth":  func() error { _, err := f.svc.StartOAuth(ctx, p, shared, ""); return err },
+			"ReplacePassword": func() error {
+				_, err := f.svc.ReplacePassword(ctx, p, shared, service.ReplacePasswordRequest{Password: "hunter2"})
+				return err
+			},
 			"RemoveAccount": func() error {
 				_, err := f.svc.RemoveAccount(ctx, p, shared, service.RemoveAccountRequest{Confirm: shared})
 				return err

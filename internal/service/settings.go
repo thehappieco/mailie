@@ -52,7 +52,8 @@ const (
 	ReasonScopeMissing MailboxReason = "scope_missing"
 	// ReasonMailboxRefused is the mail server refusing the grant.
 	ReasonMailboxRefused MailboxReason = "mailbox_refused"
-	// ReasonTokenRejected is the mail server rejecting the access token.
+	// ReasonTokenRejected is the mail server rejecting the access token, or
+	// refusing a password mailbox's password.
 	ReasonTokenRejected MailboxReason = "token_rejected"
 	// ReasonUnproved is a grant the mail server could not be reached to
 	// prove.
@@ -169,7 +170,10 @@ type MailboxSettings struct {
 	// AuthKind is oauth2 or password.
 	AuthKind string
 	// State is the row's (MailboxStates); a removed mailbox keeps the one it
-	// had.
+	// had. One is reported and never stored: a live password mailbox whose
+	// mail server refuses its password (store.PasswordRefused) needs a new
+	// one, needs_reauth with ReasonTokenRejected, while its row stays active
+	// and the engine goes on trying.
 	State string
 	// Reason is why a mailbox in error, disabled or needing a new
 	// authorization is; empty in every other state, and on a removed one.
@@ -338,6 +342,8 @@ func presentMailboxSettings(mb workspace.MailboxSettings) MailboxSettings {
 	if out.Removed {
 		out.RemovedAt, out.PurgeAfter = secondsOrZero(mb.RemovedAt), secondsOrZero(mb.PurgeAfter)
 		out.IndexKept = mb.IndexKept
+	} else if mb.PasswordRefused {
+		out.State, out.Reason = string(account.StateNeedsReauth), ReasonTokenRejected
 	} else {
 		out.Reason = mailboxReason(mb.State, mb.StateReason)
 	}

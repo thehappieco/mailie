@@ -128,6 +128,7 @@ const shapes: [string, (value: unknown) => boolean][] = [
   ['link_failed_no_address', value => isLink(value, true)],
   ['link_failed_mailbox_refused', value => isLink(value, true)],
   ['link_failed_expired', value => isLink(value, true)],
+  ['account_password_refused', value => isAccount(value, true)],
 ]
 
 /** Every failed link the daemon that writes the fixtures answers, one per reason. */
@@ -270,6 +271,20 @@ describe('the HTTP contract the Go handlers answer with', () => {
     const icloud = fixture('account_icloud') as Account
     expect(icloud.provider).toBe('icloud')
     expect(icloud.auth_kind).toBe('password')
+  })
+
+  it('says a mailbox’s password is refused beside a state that stays active, and whose password it is only to who manages it', () => {
+    const refused = fixture('account_password_refused') as Account
+    expect(refused).toMatchObject({ provider: 'icloud', auth_kind: 'password', state: 'active', password_refused: true })
+    expect(refused.login).toEqual({ user: 'ana@icloud.com', server: 'imap.mail.me.com' })
+    for (const name of ['account', 'account_icloud', 'account_syncing']) expect(fixture(name), name).not.toHaveProperty('password_refused')
+    const uses = { read: true, act: true, send: true, manage: false }
+    expect(isAccount({ ...refused, access: uses }, true)).toBe(false)
+    expect(isAccount({ ...refused, access: uses, login: undefined }, true)).toBe(true)
+    expect(isAccount({ ...refused, auth_kind: 'oauth2' }, true)).toBe(false)
+    expect(isAccount({ ...refused, auth_kind: 'oauth2', login: undefined, password_refused: undefined }, true)).toBe(true)
+    expect(isAccount({ ...refused, login: { user: 'ana@icloud.com' } }, true)).toBe(false)
+    expect(isAccount({ ...refused, login: { ...refused.login, password: 'x' } }, true)).toBe(false)
   })
 
   it('an invitation link carries its code in the fragment, where the console reads it', () => {

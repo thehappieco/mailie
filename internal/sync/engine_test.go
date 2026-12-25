@@ -1,6 +1,7 @@
 package sync_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +13,11 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/thehappieco/mailie/internal/account"
 	"github.com/thehappieco/mailie/internal/events"
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/provider/providertest"
+	"github.com/thehappieco/mailie/internal/secrets"
 	"github.com/thehappieco/mailie/internal/service"
 	"github.com/thehappieco/mailie/internal/store"
 	syncengine "github.com/thehappieco/mailie/internal/sync"
@@ -642,5 +645,98 @@ func TestProvingANewGrantTakesTheInteractiveConnectionsPlace(t *testing.T) {
 	}
 	if peak := h.box.PeakSessions(); peak > 3 {
 		t.Errorf("%d connections open at once, want at most 3", peak)
+	}
+}
+
+// passwords makes the harness's account a password mailbox and is the
+// registry that gives it a new one, telling the engine as the daemon's does.
+// The login that proves one is internal/account's to test: here it worked.
+func (h *harness) passwords() *account.Registry {
+	h.t.Helper()
+	h.exec(`UPDATE accounts SET auth_kind = 'password' WHERE id = ?`, h.account)
+	keyring, err := secrets.NewKeyring(1, map[uint8][]byte{1: bytes.Repeat([]byte{0xA1}, secrets.KeyLen)})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	registry := account.NewRegistry(h.t.Context(), account.NewRepository(h.db, keyring), account.RegistryOptions{})
+	h.t.Cleanup(func() { _ = registry.Close() })
+	registry.OnChange(h.engine.Reconcile)
+	registry.CheckGrantsIn(func(context.Context, string, func(context.Context) error) error { return nil })
+	return registry
+}
+
+func TestANewPasswordEndsTheLongWaitAtOnce(t *testing.T) {
+	// A worker whose login was refused waits the long interval, an hour
+	// here. A new password, once stored, wakes it: it signs in then, never
+	// at the end of that hour.
+	h := newHarness(t, setup{caps: providertest.GmailCaps(), opts: syncengine.Options{LongBackoff: time.Hour}})
+	registry := h.passwords()
+
+	h.box.FailAlways(providertest.MethodOpen, fmt.Errorf("%w: NO [AUTHENTICATIONFAILED]", provider.ErrAuthFailed))
+	h.start()
+	h.waitFor("the long wait", 5*time.Second, func() bool {
+		st, err := h.engine.Status(context.Background(), h.account)
+		return err == nil && st.State == "backoff" && st.ErrorClass == "auth_failed"
+	})
+	h.box.ClearFailures()
+	opens := h.box.CallCount(providertest.MethodOpen)
+	time.Sleep(100 * time.Millisecond)
+	if more := h.box.CallCount(providertest.MethodOpen) - opens; more != 0 {
+		t.Fatalf("%d more logins before the new password; the test would prove nothing", more)
+	}
+
+	if err := registry.ReplacePassword(t.Context(), h.account, "new", nil); err != nil {
+		t.Fatal(err)
+	}
+	h.waitLive()
+	h.waitFor("the good pass on the account row", 5*time.Second, func() bool {
+		return h.count(`SELECT count(*) FROM accounts WHERE id = ? AND last_error = '' AND consecutive_failures = 0
+			AND last_ok_at <> 0`, h.account) == 1
+	})
+}
+
+func TestALoginRefusedAcrossANewPasswordIsNotCountedAgainstIt(t *testing.T) {
+	// The worker's login with the old password is on the wire as the new one
+	// is stored, and is refused after. The new one is then refused once, in
+	// passing: one refusal of the password it has, never two in a row, which
+	// is what a refused password is reported on.
+	h := newHarness(t, setup{caps: providertest.GmailCaps(),
+		opts: syncengine.Options{LongBackoff: time.Hour, OpenTimeout: time.Minute}})
+	registry := h.passwords()
+	var logins atomic.Int64
+	onTheWire, answer := make(chan struct{}), make(chan struct{})
+	h.box.OnCall(func(ctx context.Context, c providertest.Call) error {
+		if c.Method != providertest.MethodOpen {
+			return nil
+		}
+		if logins.Add(1) == 1 {
+			close(onTheWire)
+			select {
+			case <-answer:
+			case <-ctx.Done():
+			}
+		}
+		return fmt.Errorf("%w: NO [AUTHENTICATIONFAILED]", provider.ErrAuthFailed)
+	})
+	h.start()
+	select {
+	case <-onTheWire:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the worker never signed in")
+	}
+	if err := registry.ReplacePassword(t.Context(), h.account, "new", nil); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("the engine to hear of the new password", 5*time.Second, func() bool {
+		return syncengine.NudgePendingForTest(h.engine, h.account)
+	})
+	close(answer)
+
+	h.waitFor("the long wait after the new password's refusal", 5*time.Second, func() bool {
+		st, err := h.engine.Status(context.Background(), h.account)
+		return err == nil && logins.Load() == 2 && st.State == "backoff"
+	})
+	if n := h.count(`SELECT consecutive_failures FROM accounts WHERE id = ? AND last_error = 'auth_failed'`, h.account); n != 1 {
+		t.Errorf("%d refusals in a row counted against the new password, want 1", n)
 	}
 }

@@ -168,6 +168,51 @@ func TestEveryStateReasonMapsToOneReasonCodeAndOnlyOnAnErrorOrANeedsReauth(t *te
 	}
 }
 
+func TestAMailboxWhosePasswordIsRefusedIsReportedNeedsReauthAndStaysActive(t *testing.T) {
+	// The settings screen says what a person has to do about it; the row
+	// stays active, and the engine goes on trying.
+	d := newDirectoryTeam(t, fixtureOptions{})
+	d.turnSync(t, d.ana, d.box, true)
+	reported := func(when, state string, reason service.MailboxReason) {
+		t.Helper()
+		if mb := mailboxIn(t, d.report(t, dirTeamID), d.box); mb.State != state || mb.Reason != reason {
+			t.Errorf("%s: %s, reason %q; want %s, %q", when, mb.State, mb.Reason, state, reason)
+		}
+		if a := d.stateOfAccount(t, d.box); a.State != account.StateActive || a.StateReason != "" {
+			t.Errorf("%s: the row is %s %q, want it active", when, a.State, a.StateReason)
+		}
+	}
+	fails := func(class string) {
+		t.Helper()
+		if _, err := d.db.RecordSyncFailure(t.Context(), d.box, class, time.Now().Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fails("auth_failed")
+	reported("one refused login", "active", "")
+	fails("auth_failed")
+	reported("two refused logins", "needs_reauth", service.ReasonTokenRejected)
+	fails("connection_closed")
+	reported("a server down since", "needs_reauth", service.ReasonTokenRejected)
+	if err := d.db.RecordSyncOK(t.Context(), d.box, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	reported("a login that worked", "active", "")
+}
+
+func TestARemovedMailboxNeverReportsARefusedPassword(t *testing.T) {
+	d := newDirectoryTeam(t, fixtureOptions{})
+	d.refusedTwice(t, d.box)
+	if mb := mailboxIn(t, d.report(t, dirTeamID), d.box); mb.State != "needs_reauth" {
+		t.Fatalf("the refused mailbox is reported %s; the test would prove nothing", mb.State)
+	}
+	d.removed(t, d.ana, d.box)
+	if mb := mailboxIn(t, d.report(t, dirTeamID), d.box); !mb.Removed || mb.State != "active" || mb.Reason != "" {
+		t.Errorf("the removed mailbox: removed %v, %s, reason %q; want the state its row keeps and no reason",
+			mb.Removed, mb.State, mb.Reason)
+	}
+}
+
 func TestAWorkspaceReportTooLargeForItsSnapshotStillReadsItsSettings(t *testing.T) {
 	d := newDirectoryTeam(t, fixtureOptions{})
 	d.exec(t, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)

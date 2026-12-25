@@ -51,7 +51,7 @@ import { reactive, shallowRef, watch } from 'vue'
 import * as api from '../api/accounts'
 import { ApiError } from '../api/http'
 import { listProviders } from '../api/providers'
-import { enrolled, neverConnected, type Account, type AccountState, type AccountSync, type AddAccountRequest, type AddAccountResult, type AuthFlow, type Folder, type Link, type LinkRequest, type Provider, type ProviderID, type RemovedMailbox } from '../api/types'
+import { enrolled, MAILBOX_PASSWORD_MAX_BYTES, neverConnected, type Account, type AccountState, type AccountSync, type AddAccountRequest, type AddAccountResult, type AuthFlow, type Folder, type Link, type LinkRequest, type Provider, type ProviderID, type RemovedMailbox } from '../api/types'
 import { CeremonyError } from '../crypto/errors'
 import { linkKey } from '../crypto/mailbox'
 import { announce } from '../ui/announce'
@@ -441,6 +441,26 @@ export async function renameAccount(id: string, name: string): Promise<Failure |
   } catch (error) {
     if (current() && error instanceof ApiError && error.code === 'not_found') forget(id)
     return failure('rename-account', error)
+  }
+}
+
+/**
+ * Gives a password mailbox its new password, as whoever manages it, exactly
+ * as it was typed: the server signs in with it once, and answers the mailbox
+ * only once it kept it. It is kept nowhere here. One longer than the server
+ * takes is not sent: its answer would read as the mail server's refusal. A
+ * mailbox gone meanwhile leaves the list. Answers the failure, or null.
+ */
+export async function replacePassword(id: string, password: string): Promise<Failure | null> {
+  if (new TextEncoder().encode(password).length > MAILBOX_PASSWORD_MAX_BYTES) return { op: 'replace-password', code: 'password_too_long' }
+  const current = currentAccounts()
+  try {
+    const account = await authorized(token => api.replacePassword(token, id, password))
+    if (current()) upsert(account)
+    return null
+  } catch (error) {
+    if (current() && error instanceof ApiError && error.code === 'not_found') forget(id)
+    return failure('replace-password', error)
   }
 }
 

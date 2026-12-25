@@ -73,10 +73,10 @@ type Registry struct {
 	// forgets counts the calls to forget, guarded by mu: a mailbox built
 	// while one ran is built again, never cached (Mailbox).
 	forgets uint64
-	// grantMu orders storing a new grant against recording that the mail
-	// server refused the old one, so a refusal noticed late cannot stop an
-	// account whose new grant was stored meanwhile. Taken before mu, never
-	// while holding it.
+	// grantMu orders storing a new grant, or a new password, against
+	// recording that the mail server refused the old grant, so a refusal
+	// noticed late cannot stop an account whose new grant was stored
+	// meanwhile. Taken before mu, never while holding it.
 	grantMu sync.Mutex
 	// waiting is the consent attempt the daemon is completing by itself for
 	// each account — a loopback listener or a device-code poll — so that
@@ -91,8 +91,8 @@ type Registry struct {
 	// flowCheck is who may still finish a consent attempt on an account;
 	// see CheckFlowsWith. Guarded by mu.
 	flowCheck FlowCheck
-	// grantSlot is where a new grant's login check runs; see CheckGrantsIn.
-	// Guarded by mu.
+	// grantSlot is where a new grant's, or a new password's, login check
+	// runs; see CheckGrantsIn. Guarded by mu.
 	grantSlot ConnectionSlot
 	// firstGrant is told of a mailbox's first grant; see OnFirstGrant.
 	// Guarded by mu.
@@ -284,12 +284,13 @@ func (r *Registry) flowStillAllowed(accountID, owner string) func(context.Contex
 // until check returns.
 type ConnectionSlot func(ctx context.Context, accountID string, check func(context.Context) error) error
 
-// CheckGrantsIn installs where proving a new grant runs. The daemon hands it
-// the sync engine's interactive slot, so that re-authorising an account whose
-// worker holds its sync and idle connections logs the engine's interactive
-// connection out first: the check is the account's third connection, never a
-// fourth. It cannot run on that connection — it has to log in with the new
-// grant. Without a slot, the check simply runs.
+// CheckGrantsIn installs where proving a new grant runs, and a mailbox's new
+// password (ReplacePassword). The daemon hands it the sync engine's
+// interactive slot, so that re-authorising an account whose worker holds its
+// sync and idle connections logs the engine's interactive connection out
+// first: the check is the account's third connection, never a fourth. It
+// cannot run on that connection — it has to log in with the new grant.
+// Without a slot, the check simply runs.
 func (r *Registry) CheckGrantsIn(slot ConnectionSlot) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -535,7 +536,7 @@ func (r *Registry) Add(ctx context.Context, req AddRequest) (Account, *AuthFlow,
 	if a.AuthKind == "password" {
 		// What the server turned out to be is kept with the mailbox from
 		// its first moment (Account.ServerKind).
-		kind, err := r.checkLogin(checkCtx, a, req.Password)
+		kind, err := r.checkLogin(checkCtx, a, req.Password, "the mail server did not accept a new password account")
 		if err != nil {
 			return Account{}, nil, err
 		}
@@ -594,8 +595,9 @@ func (r *Registry) checkHosts(ctx context.Context, hosts ...string) error {
 
 // checkLogin dials the account's IMAP server and logs in with the password,
 // through exactly the code that will later sync it, and returns what the
-// server is (ServerKindOf), from what it advertised once logged in.
-func (r *Registry) checkLogin(ctx context.Context, a Account, password string) (string, error) {
+// server is (ServerKindOf), from what it advertised once logged in. said is
+// what the log says of a login that did not work, never with the password.
+func (r *Registry) checkLogin(ctx context.Context, a Account, password, said string) (string, error) {
 	mb, err := imapprovider.New(r.providerConfig(a, provider.Credentials{User: a.LoginUser, Password: password}))
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrUnreachable, err)
@@ -604,7 +606,7 @@ func (r *Registry) checkLogin(ctx context.Context, a Account, password string) (
 	if err != nil {
 		// The person sees only which of three answers it was; what the
 		// server said is for whoever has to explain it.
-		r.log.Warn("the mail server did not accept a new password account",
+		r.log.Warn(said,
 			"account", a.ID, "provider", a.ProviderName(), "class", provider.Class(err),
 			"err", err, "server", provider.ServerReply(err))
 	}
@@ -621,6 +623,80 @@ func (r *Registry) checkLogin(ctx context.Context, a Account, password string) (
 	//nolint:errcheck // the login worked, which is all this was for
 	_ = session.Close()
 	return kind, nil
+}
+
+// ReplacePassword gives a password mailbox a new password in the place of the
+// one it has, once a login with the new one worked: a password nobody proved
+// would stop a mailbox that works, or leave a refused one refused. A refused
+// login is ErrLoginRefused, and one that could not run, the wait for the
+// mailbox's interactive connection included, is ErrUnreachable; neither
+// stores anything. check runs first in the write that stores the password,
+// under that write's own context.
+//
+// The login takes the place of the engine's interactive connection
+// (CheckGrantsIn), as proving a grant does: never a fourth beside a running
+// worker's. Only IMAP is asked, as when the mailbox was added.
+func (r *Registry) ReplacePassword(ctx context.Context, accountID, password string,
+	check func(context.Context, *sql.Tx) error,
+) error {
+	a, err := r.repo.Get(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	if a.UsesOAuth() {
+		return ErrNotPassword
+	}
+	if err := r.provePassword(ctx, a, password); err != nil {
+		return err
+	}
+	return r.savePassword(ctx, a.ID, password, check)
+}
+
+// provePassword logs in once with a mailbox's new password, in its
+// interactive slot.
+func (r *Registry) provePassword(ctx context.Context, a Account, password string) error {
+	checkCtx, cancel := proofContext(ctx)
+	defer cancel()
+	login := func(ctx context.Context) error {
+		// What the server is, the next sync login records (SetServerKind).
+		_, err := r.checkLogin(ctx, a, password, "the mail server did not accept a mailbox's new password")
+		return err
+	}
+	r.mu.Lock()
+	slot := r.grantSlot
+	r.mu.Unlock()
+	var err error
+	if slot != nil {
+		err = slot(checkCtx, a.ID, login)
+	} else {
+		err = login(checkCtx)
+	}
+	switch {
+	case err == nil, errors.Is(err, ErrLoginRefused), errors.Is(err, ErrPrivateHost), errors.Is(err, ErrUnreachable):
+		return err
+	default:
+		// The slot's own answer: the time ran out before the login's turn.
+		return fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+}
+
+// savePassword is ReplacePassword's write, under grantMu. The cached mailbox
+// holds the old password: it is dropped before the new one is written and
+// again after, as saveGrant does, and only then is anyone told — a worker
+// woken before that would log in with the old one again.
+func (r *Registry) savePassword(ctx context.Context, accountID, password string,
+	check func(context.Context, *sql.Tx) error,
+) error {
+	r.grantMu.Lock()
+	defer r.grantMu.Unlock()
+	r.forget(accountID)
+	evs, err := r.repo.replacePassword(ctx, accountID, password, check)
+	if err != nil {
+		return err
+	}
+	r.forget(accountID)
+	r.repo.committed(evs, accountID)
+	return nil
 }
 
 // StartAuth begins or restarts consent for an account.
@@ -1091,17 +1167,24 @@ func (r *Registry) checkGrant(ctx context.Context, a Account, config *oauth2.Con
 	return r.proveGrant(ctx, a, config, token, "account", a.ID)
 }
 
+// proofContext bounds proving a new grant or a new password: by
+// grantCheckTimeout, and always leaving persistTimeout of ctx's own time to
+// store it.
+func proofContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(grantCheckTimeout)
+	if outer, ok := ctx.Deadline(); ok && outer.Add(-persistTimeout).Before(deadline) {
+		deadline = outer.Add(-persistTimeout)
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
 // proveGrant is checkGrant logging what it proves for as subject and id: an
 // account, or a link at the provider (links.go), whose mailbox does not
 // exist until the grant is proved, and whose account id would name nothing.
 func (r *Registry) proveGrant(ctx context.Context, a Account, config *oauth2.Config, token *oauth2.Token,
 	subject, id string,
 ) (*oauth2.Token, error) {
-	deadline := time.Now().Add(grantCheckTimeout)
-	if outer, ok := ctx.Deadline(); ok && outer.Add(-persistTimeout).Before(deadline) {
-		deadline = outer.Add(-persistTimeout)
-	}
-	checkCtx, cancel := context.WithDeadline(ctx, deadline)
+	checkCtx, cancel := proofContext(ctx)
 	defer cancel()
 
 	held := &heldGrant{token: token}

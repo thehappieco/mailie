@@ -162,6 +162,13 @@ func (a Account) IMAPAddr() string { return fmt.Sprintf("%s:%d", a.IMAPHost, a.I
 // UsesOAuth reports whether this account authenticates with a bearer token.
 func (a Account) UsesOAuth() bool { return a.AuthKind == "oauth2" }
 
+// PasswordRefused reports whether this is a live password mailbox whose mail
+// server refuses its password (store.PasswordRefused). Its state stays
+// active: the engine goes on trying.
+func (a Account) PasswordRefused() bool {
+	return !a.Removed() && store.PasswordRefused(a.AuthKind, a.LastError, a.ConsecutiveFailures)
+}
+
 // Errors the repository reports.
 var (
 	// ErrNotFound is an account id nobody knows.
@@ -170,6 +177,9 @@ var (
 	ErrDuplicate = errors.New("account: that address is already connected")
 	// ErrNoCredentials is an account with nothing stored to authenticate with.
 	ErrNoCredentials = errors.New("account: no stored credentials")
+	// ErrNotPassword is a password for an account that signs in with its
+	// provider.
+	ErrNotPassword = errors.New("account: the account does not sign in with a password")
 	// ErrUnknownOwner is an owner id no user has.
 	ErrUnknownOwner = errors.New("account: no such owner")
 	// ErrNoWorkspace is a workspace that does not exist, or one the account
@@ -1613,6 +1623,66 @@ func (r *Repository) saveGrant(ctx context.Context, id string, token *oauth2.Tok
 	// know.
 	r.committed(evs, id)
 	return first, nil
+}
+
+// replacePassword stores a password a login proved, in the place of the one a
+// password mailbox has, in one transaction: also runs first in it, under ctx,
+// the write's own context (nil checks nothing); the account is active, which
+// it was, and what its old password's failures left of its passes is cleared.
+// A removed account stores nothing (ErrNotFound), and neither does one that
+// signs in with its provider (ErrNotPassword). Nothing of its consent, its
+// pause or hold, its index, its key or its grants is read or written.
+//
+// The events are the caller's to publish (committed), once it forgot the
+// mailbox built with the old password: a worker told before that would find
+// it.
+func (r *Repository) replacePassword(ctx context.Context, id, password string,
+	also func(context.Context, *sql.Tx) error,
+) ([]events.Event, error) {
+	sealed, err := r.sealer.Seal(ctx, secrets.Credential(id, "password"), []byte(password))
+	if err != nil {
+		return nil, fmt.Errorf("account: seal password: %w", err)
+	}
+	at := r.now()
+	now := at.Unix()
+	var evs []events.Event
+	err = r.store.Write(ctx, func(tx *sql.Tx) error {
+		if also != nil {
+			if err := also(ctx, tx); err != nil {
+				return err
+			}
+		}
+		previous, err := liveStateTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx,
+			`UPDATE accounts SET state = ?1, state_reason = '',
+			        state_changed_at = CASE WHEN state = ?1 THEN state_changed_at ELSE ?2 END, updated_at = ?2
+			  WHERE id = ?3 AND auth_kind = 'password'`, string(StateActive), now, id)
+		if err != nil {
+			return fmt.Errorf("account: record a new password: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("account: record a new password: %w", err)
+		}
+		if n == 0 {
+			return ErrNotPassword
+		}
+		if err := r.putCredential(ctx, tx, id, "password", sealed, now); err != nil {
+			return err
+		}
+		if err := store.EndRefusalTx(ctx, tx, id); err != nil {
+			return err
+		}
+		evs, err = r.journalState(ctx, tx, id, previous, StateActive, "", at)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return evs, nil
 }
 
 // Transition moves an account to a new state, but only from one of the

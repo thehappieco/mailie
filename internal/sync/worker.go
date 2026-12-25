@@ -124,6 +124,13 @@ func (w *worker) takeNudge() bool {
 	return n
 }
 
+// nudgePending reports whether a nudge waits to be taken, and leaves it.
+func (w *worker) nudgePending() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.nudged
+}
+
 func (w *worker) setBackoff(on bool) {
 	w.mu.Lock()
 	w.backoff = on
@@ -181,6 +188,16 @@ func (w *worker) run(ctx context.Context) {
 			// worker as soon as it looks. Until then, wait.
 			w.m.Reconcile(w.id)
 			w.wait(ctx, w.m.opts.EligibilityInterval)
+			continue
+		}
+		if errors.Is(err, provider.ErrAuthFailed) && w.nudgePending() {
+			// The account changed after this login began, as it does when
+			// its password is replaced: what the server refused may be what
+			// it signed in with before, and says nothing of what it has now
+			// (store.PasswordRefused counts the refusals in a row). It is not
+			// recorded, and the next connection, the nudge's own, starts at
+			// once.
+			log.Info("a login was refused while the account changed; signing in again", "server", provider.ServerReply(err))
 			continue
 		}
 		delay := w.retryDelay(err)

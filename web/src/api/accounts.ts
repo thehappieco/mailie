@@ -8,13 +8,14 @@ import { checked, request } from './http'
 import {
   isAccount, isAccountList, isAddAccountResult, isAuthFlow, isFolderList, isLink, isLinkStarted, isRemoval, isRemovedMailboxList,
   type Account, type AddAccountRequest, type AddAccountResult, type AuthFlow, type CompleteOAuthRequest, type FlowKind, type Folder, type Link,
-  type LinkRequest, type LinkStarted, type Removal, type RemovedMailbox, type RenameAccountRequest,
+  type LinkRequest, type LinkStarted, type Removal, type RemovedMailbox, type RenameAccountRequest, type ReplacePasswordRequest,
 } from './types'
 
 /**
  * A password account is signed in to before anything is stored, with a 30 s
  * budget on the server; the client waits a little longer than that so the
- * server's own answer, not our deadline, decides the outcome.
+ * server's own answer, not our deadline, decides the outcome. A new password
+ * is signed in with the same way.
  */
 export const ADD_ACCOUNT_TIMEOUT_MS = 45_000
 /** Listing folders dials the mail server live (60 s server budget). */
@@ -40,6 +41,12 @@ export async function getAccount(token: string, id: string, signal?: AbortSignal
 export async function renameAccount(token: string, id: string, displayName: string): Promise<Account> {
   const body: RenameAccountRequest = { display_name: displayName }
   return checked(await request(`/v1/accounts/${segment(id)}`, { token, method: 'PATCH', body }), isAccount)
+}
+
+/** Gives a password mailbox its new password, which the server signs in with before it keeps it: answered as getAccount answers it. */
+export async function replacePassword(token: string, id: string, password: string): Promise<Account> {
+  const body: ReplacePasswordRequest = { password }
+  return checked(await request(`/v1/accounts/${segment(id)}/password`, { token, method: 'PUT', body, timeoutMS: ADD_ACCOUNT_TIMEOUT_MS }), isAccount)
 }
 
 export async function addAccount(token: string, body: AddAccountRequest): Promise<AddAccountResult> {

@@ -15,6 +15,10 @@
   "display_name": "Ana (iCloud)",
   "email": "ana@icloud.com",
   "id": "acc_0000000000000003",
+  "login": {
+    "server": "imap.mail.me.com",
+    "user": "ana@icloud.com"
+  },
   "provider": "icloud",
   "save_sent_copy": true,
   "send": {

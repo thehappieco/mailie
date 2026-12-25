@@ -143,6 +143,13 @@ describe('account states', () => {
     // A password account is not authorized again by anyone.
     expect(stateDetail(account({ state: 'error', auth_kind: 'password', provider: 'imap', access: uses }))).toBe('The last attempt to connect failed. Check the account at the provider.')
   })
+  it('say a password the mail server refuses before anything about sync, its state staying active', () => {
+    const refused = account({ state: 'active', provider: 'icloud', auth_kind: 'password', password_refused: true, sync: syncing() })
+    expect(stateDetail(refused)).toBe('The mail server refuses this mailbox’s password. Mail is not syncing.')
+    expect(stateDetail({ ...refused, sync: { ...refused.sync, paused: true, paused_since: 1_790_000_100 } })).toBe(stateDetail(refused))
+    // Nobody authorizes a password mailbox at its provider.
+    expect(needsAuthorization(refused)).toBe(false)
+  })
   it('say whether sync is on, and never promise one the person has not turned on', () => {
     expect(stateDetail(account({ state: 'active' }))).toBe('Connected. Sync is off.')
     expect(stateDetail(account({ state: 'active', sync: syncing() }))).toBe('Connected. Sync is on.')
@@ -308,6 +315,18 @@ describe('failure text', () => {
     locale.value = 'pt'
     expect(describeFailure({ op: 'test-login-icloud', code: 'bad_request' })).toBe('O iCloud recusou o acesso. Confira o endereço e se você usou uma senha específica de app, e não a senha da sua Conta Apple.')
   })
+  it('tells a new password the mail server refused from one that could not be checked, and from one that may have been saved', () => {
+    expect(describeFailure({ op: 'replace-password', code: 'bad_request' })).toBe('The mail server refused this password, so nothing was changed. Check it, and that it is an app password if your provider needs one.')
+    expect(describeFailure({ op: 'replace-password', code: 'internal', retryAfter: 30 })).toBe('Mailie could not check this password right now, so nothing was changed. Try again in a moment.')
+    expect(describeFailure({ op: 'replace-password', code: 'password_too_long' })).toBe('This password is too long, so it was not checked and nothing was changed. Check what you pasted.')
+    expect(describeFailure({ op: 'replace-password', code: 'rate_limited', retryAfter: 13 })).toBe('Too many attempts. Wait a minute and try again.')
+    const unconfirmed = 'Mailie could not confirm that the new password was saved. Try again: doing it twice is safe.'
+    expect(describeFailure({ op: 'replace-password', code: 'internal' })).toBe(unconfirmed)
+    expect(describeFailure({ op: 'replace-password', code: 'unavailable' })).toBe(unconfirmed)
+    expect(describeFailure({ op: 'replace-password', code: 'not_authorized' })).toBe('Only someone who manages this mailbox can authorize it again.')
+    expect(describeFailure({ op: 'replace-password', code: 'not_found' })).toBe('This account no longer exists.')
+    expect(describeFailure({ op: 'replace-password', code: 'conflict' })).toBe('This conflicts with the current state. Reload and try again.')
+  })
   it('says the reason a failing account records instead of the operation’s own text', () => {
     const left = { provider: 'gmail', email: 'ana@gmail.example', state: 'error', state_reason: REASON_NOT_GRANTED } as const
     expect(describeFailure({ op: 'wait-auth', code: 'flow_failed', account: left })).toBe(reasonText(left))
@@ -320,7 +339,7 @@ describe('failure text', () => {
   it('names the cause of a refused folder listing from the account, since the server answers 409 for all of them', () => {
     const conflict = { op: 'folders', code: 'conflict' } as const
     const password = account({ provider: 'imap', auth_kind: 'password', state: 'active' })
-    expect(describeFolders(conflict, password)).toContain('did not accept the saved password')
+    expect(describeFolders(conflict, password)).toBe('The mail server did not accept the saved password, or cannot be reached from this server. If the password changed, someone who manages this mailbox enters the new one in Mailie.')
     expect(describeFolders(conflict, password)).not.toContain('authorized again')
     expect(describeFolders(conflict, account({ state: 'pending_auth' }))).toBe('Finish the authorization before listing folders.')
     expect(describeFolders(conflict, account({ state: 'needs_reauth' }))).toBe('This account needs to be authorized again before its folders can be listed.')

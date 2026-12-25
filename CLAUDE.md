@@ -29,7 +29,9 @@ the long form of this file.
   --password` takes only `-` (typed at a prompt that does
   not show it, or the first line of standard input, its line ending alone taken off, at most 4096
   bytes; any other value refused before anything is sent, `errPasswordArgument`; `hidden.go`, the
-  portable hidden entry), and `account
+  portable hidden entry), `account password ID` reads a password mailbox's new one the same way
+  (whatever is no account id is refused before anything is sent and quoted nowhere,
+  `errAccountPasswordArgs`; a provider's mailbox is pointed to `account authorize`), and `account
   add` and `account authorize` say where the mailbox's sync stands, as the daemon answered it
   (`mailboxSyncNote`: held, paused, on, else off until `account sync ID on`). `account authorize`
   of a mailbox that is `active` never says authorised: a working mailbox's new grant changes no
@@ -167,7 +169,14 @@ the long form of this file.
   (`changes.go`: a mark per workspace from another source, written by triggers in the transaction
   of every change its snapshot or its settings show, only rising; since migration 0027 a mailbox's
   reason, attribution, agreement and its text, who paused it, sent copy, host, first connection
-  and server too, never its sync bookkeeping, folders or messages, which a report measures).
+  and server too, never its sync bookkeeping, folders or messages, which a report measures, but for
+  a password that starts or stops being refused, below, which no trigger can tell).
+  `PasswordRefused` (`syncstate.go`) is the one rule for that: a mailbox that signs in with a
+  password, refused twice in a row or more (`last_error` `auth_failed`, `consecutive_failures` 2 at
+  least: a refusal after another failure counts from one again, and no other failure ends one). It
+  is read, never stored, and the mailbox stays `active`: `RecordSyncFailure`,
+  `RecordSyncOK` and `EndRefusalTx` (a new password's write) mark the workspace in their own
+  transaction only when it starts or ends (`markWorkspaceTx`), never at every failure.
   Migration 0027 adds `person_changes` (`changes.go`: a mark per person an identity signs in, in
   the transaction of every change to their own settings as reported — consents, account key,
   sign-out everywhere, a notice given or gone or changed by its mailbox, label, hint or actor's
@@ -436,7 +445,12 @@ the long form of this file.
   recovery and a sign-out everywhere). A finished link keeps no verifier, a connected one no
   address; a failed one its reason and the address named (a duplicate's only while the workspace
   still holds a mailbox under it), which a purge of that mailbox deletes.
-  Re-authorizing keeps the mailbox's scopes and `login_hint`. A consent's grant that is its
+  Re-authorizing keeps the mailbox's scopes and `login_hint`. A password mailbox's new password
+  (`Registry.ReplacePassword`) takes a new grant's path: one IMAP login proves it in the
+  interactive slot (a refusal is `ErrLoginRefused`, one that could not run `ErrUnreachable`, an
+  OAuth mailbox `ErrNotPassword`, none storing anything), then, under `grantMu`, `replacePassword`
+  stores it, the caller's check run first in that write, the mailbox built with the old one
+  forgotten before and after it, and only then the waiting worker woken. A consent's grant that is its
   mailbox's first credential (read in the write that stores it, `saveGrant`) is told, once that
   write committed and outside the registry's locks, to `OnFirstGrant`'s hook, on every path that
   stores one (`storeGrant`: `CompleteFlow`, the loopback listener, the device poll). What a login
@@ -483,7 +497,9 @@ the long form of this file.
 - `internal/sync` — one worker per account, three sessions of fixed role (`idle`, `sync`,
   `interactive`); a paused mailbox has no worker and keeps only its interactive session, logged in
   between calls as a worker's is (`store.PausedAccounts`). Every sync login records what the
-  server is when it changed (`account.Repository.SetServerKind`).
+  server is when it changed (`account.Repository.SetServerKind`). A login refused while a nudge
+  waits, as a new password's does, is not recorded: it signed in with the old one, and the next
+  login starts at once.
 - `internal/service` — the use cases and all authorization, access to mailboxes included; a
   concrete struct, not an interface. Whether anybody signs in is decided here (`external.go`):
   `passwordsInUse` refuses every route that signs in with a password, signs up, recovers or resets
@@ -545,7 +561,9 @@ the long form of this file.
   it reports beside it: a followed workspace's snapshot and settings in one read
   (`WorkspaceReport`: availability, who may link, the team sync text, each mailbox from fixed lists
   — a reason matched exactly on `account.Reason*`, a grant the provider ended (`grant_ended`) by
-  `account.GrantEnded`, `filesSentCopy` beside the send path's rule —
+  `account.GrantEnded`, a password refused twice in a row (`store.PasswordRefused`) said as
+  `needs_reauth` with `token_rejected` while the row stays `active`, `filesSentCopy` beside the
+  send path's rule —
   and each member, each list with its own bound, the settings read even when the snapshot is too
   large), a person's own settings (`PersonSettings`: consents against the texts accepted now,
   enrolment, the last sign-out everywhere, notices from the journal's label and hint, never the
@@ -560,10 +578,11 @@ the long form of this file.
   creates the mailbox asking again; a return carrying the provider's refusal is recorded with no key
   and no step-up, and a mailbox the workspace holds, live or removed, is one `conflict`.
   `freshness.go`: the
-  hook (`Deps.Freshness`) asked before thirteen acts of a person signed in — a key sealed to
+  hook (`Deps.Freshness`) asked before fourteen acts of a person signed in — a key sealed to
   someone, flags raised for a person or a key, a key created, a link into a team (a link at the
   provider's at its start and again at its return), a team mailbox's
-  consent started again, its sync switched, paused or resumed, an action on it or a send from it, and, by an owner, a
+  consent started again or its new password given (`ReplacePassword`, `FreshReauthorize` too), its
+  sync switched, paused or resumed, an action on it or a send from it, and, by an owner, a
   removed team mailbox deleted for good (`FreshPurge`) or its sync turned off
   (`FreshRemovedSyncOff`) — after the read-only authorization (a team withheld or closed refused
   first) and outside every write; the write,
@@ -940,7 +959,13 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   `ErrGrantUnproved`, `internal` "upstream: …" with a `Retry` of 30 s, storing nothing either;
   the mailbox keeps the grant it had.
 - **A private account host is refused at dial time**, via `netguard.Control` on the IMAP and SMTP
-  dialers, unless `MAIL_ACCOUNT_ALLOW_PRIVATE`. A password account logs in once before it is saved.
+  dialers, unless `MAIL_ACCOUNT_ALLOW_PRIVATE`. A password account logs in once before it is saved,
+  and so does its new password (`PUT /v1/accounts/{id}/password`): whoever manages the mailbox gives
+  it, with no step-up, the rule of authorizing one again; one refused and one that could not be
+  checked are answered apart, and neither changes anything; past five refused (`refusedPasswords`,
+  a minute's too) the mailbox takes none for a while, `rate_limited`, its server asked nothing. An
+  `Account` says `password_refused`, and what the mailbox signs in as and where (`login`) only to
+  whoever manages it.
 - **The console never shows the server's `message`**: it translates the `code`. The `state_reason`
   of a failed consent is a fixed English text (`account.Reason*`), never the provider's.
 - **Consent.** Nothing of a mailbox's messages is stored before its consent to sync: a personal

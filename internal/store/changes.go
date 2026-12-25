@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -12,8 +13,10 @@ import (
 // attribution, sync consent, agreement, hold and pause, sent copy, host,
 // first connection and server), who holds what on them, its members and
 // their state, its name and closure, and its journal. How much of a mailbox
-// is indexed and when it last synced are measured, never marked. A local
-// workspace is never marked.
+// is indexed and when it last synced are measured, never marked, but for one
+// thing no trigger can tell: a password that starts or stops being refused
+// (PasswordRefused), which markWorkspaceTx marks. A local workspace is never
+// marked.
 
 // WorkspaceChange is a workspace's mark: Seq is that of its last change, and
 // only rises. The mark of a deleted workspace stays.
@@ -64,6 +67,20 @@ func (s *Store) WorkspaceChanges(ctx context.Context, after int64, limit int) ([
 		return nil, 0, fmt.Errorf("store: read the workspace changes: %w", err)
 	}
 	return out, head, nil
+}
+
+// markWorkspaceTx marks a workspace changed in the caller's transaction, as
+// the triggers do: the mark goes and comes back at a new seq, and a local
+// workspace gets none.
+func markWorkspaceTx(ctx context.Context, tx *sql.Tx, workspaceID string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_changes WHERE workspace_id = ?`, workspaceID); err != nil {
+		return fmt.Errorf("store: mark a workspace changed: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_changes(workspace_id)
+		SELECT id FROM workspaces WHERE id = ? AND source <> 'local'`, workspaceID); err != nil {
+		return fmt.Errorf("store: mark a workspace changed: %w", err)
+	}
+	return nil
 }
 
 // Which people an identity signs in changed their own settings as an

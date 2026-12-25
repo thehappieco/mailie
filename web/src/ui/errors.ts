@@ -137,6 +137,17 @@ function specific(failure: Failure): string | undefined {
       if (code === 'not_found') return t('This mailbox no longer exists.')
       if (code === 'conflict') return t('Nothing in this team can be changed while it is closed.')
       return undefined
+    case 'replace-password':
+      if (code === 'bad_request') return t('The mail server refused this password, so nothing was changed. Check it, and that it is an app password if your provider needs one.')
+      // Not sent: longer than the server takes, which it would answer as it answers a refused one.
+      if (code === 'password_too_long') return t('This password is too long, so it was not checked and nothing was changed. Check what you pasted.')
+      // Its mail server refused several already: the server asks it nothing for a while.
+      if (code === 'rate_limited') return t('Too many attempts. Wait a minute and try again.')
+      // The server says when to try again wherever it kept nothing because something elsewhere did not answer: the mail server, most of the time.
+      if (code === 'internal' && failure.retryAfter !== undefined) return t('Mailie could not check this password right now, so nothing was changed. Try again in a moment.')
+      if (code === 'unavailable' || code === 'internal') return t('Mailie could not confirm that the new password was saved. Try again: doing it twice is safe.')
+      if (code === 'not_authorized' || code === 'not_found') return specific({ op: 'start-auth', code })
+      return undefined
     case 'remove-account':
       if (code === 'conflict') return t('This account cannot be removed right now. Try again in a moment.')
       if (code === 'not_authorized') return t('Only an owner of the team removes its mailboxes.')
@@ -400,7 +411,7 @@ export function describe(failure: Failure): string {
 export function describeFolders(failure: Failure, account: Pick<Account, 'state' | 'auth_kind' | 'provider' | 'email' | 'state_reason'>): string {
   if (failure.code !== 'conflict') return describe(failure)
   if (account.state === 'pending_auth') return t('Finish the authorization before listing folders.')
-  if (account.auth_kind !== 'oauth2') return t('The mail server did not accept the saved password, or cannot be reached from this server. To change the password, remove the account, delete it for good under Removed mailboxes, and connect it again.')
+  if (account.auth_kind !== 'oauth2') return t('The mail server did not accept the saved password, or cannot be reached from this server. If the password changed, someone who manages this mailbox enters the new one in Mailie.')
   // Beside the "Finish authorization" button the sheet shows for it, and
   // below the status, which already says the reason when there is one.
   if (account.state === 'needs_reauth' || reasonText(account)) return describe(failure)

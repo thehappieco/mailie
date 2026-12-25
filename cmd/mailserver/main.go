@@ -156,6 +156,8 @@ Usage:
   mailserver account rename ID NAME       Name a mailbox of the operator workspace ("" clears it)
   mailserver account folders ID           List an account's folders
   mailserver account authorize ID         Authorise again after a grant expires
+  mailserver account password ID          Give a mailbox that signs in with a password its new one, read from
+                                          standard input (typed at a prompt that does not show it, or piped)
   mailserver account sync ID status|now   Show an account's sync, or ask for a pass
   mailserver account sync ID on           Switch sync on for a mailbox of the operator workspace
   mailserver account sync ID off [--yes]  Switch any workspace's mailbox's sync off, removed ones too, and

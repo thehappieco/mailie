@@ -347,8 +347,10 @@ removing and recovering.
 
 iCloud and other IMAP mailboxes connect with a password, which `--password -` reads at a prompt
 that does not show it, or from a pipe: never as an argument, which `sudo`, `systemd-run` and shell
-history record. Gmail and Microsoft mailboxes need OAuth clients you register yourself, for your
-server: the [README](../README.md#mailboxes-and-providers) walks through both providers.
+history record. When that password changes, `account password <account id>` reads the new one the
+same way, and keeps the mailbox and its index. Gmail and Microsoft mailboxes need OAuth clients you
+register yourself, for your server: the [README](../README.md#mailboxes-and-providers) walks through
+both providers.
 
 - **The installed clients are the only way to link Gmail and Microsoft** on a self-hosted server
   (`MAIL_GOOGLE_CLIENT_ID` and `_SECRET`, `MAIL_MICROSOFT_CLIENT_ID`). For each authorization the
@@ -943,7 +945,8 @@ and one deleted for good since is back. What removing a mailbox does changes
 - **An address kept removed is not linked again.** Linking it in the same workspace is refused
   (`409`), saying until when it is kept: an owner recovers it, or deletes it for good and links it
   again. A script that removed a mailbox and added it again (to replace an iCloud app-specific
-  password, which no route replaces) now deletes it for good in between.
+  password) now deletes it for good in between, or gives it the new one with `account password ID`,
+  in the release that has it ([below](#a-mailboxs-new-password)).
 - **The command line.** `mailserver account remove` says until when the mailbox is kept, or that one
   that never connected was deleted at once. `account removed [--workspace ID]` lists a workspace's
   removed mailboxes (the operator workspace's by default). `account recover ID` recovers an
@@ -1261,6 +1264,25 @@ refuses schema 30, so **back up first**, with the commands above; going back is 
   delete of a message used to scan every message for its copies, and an index now finds them.
 - **For scripts:** nothing changes. `GET /v1/me/storage` answers as before, by its own scan of the
   rows.
+
+### A mailbox's new password
+
+No migration: the schema stays 30 and no row changes, so going back is the binary you kept.
+
+- **`mailserver account password ID` gives an iCloud or IMAP mailbox its new password**, read at a
+  prompt that does not show it or from a pipe, never as an argument (`PUT
+  /v1/accounts/{id}/password` for a script). The daemon logs in with it once before it replaces the
+  old one, so a wrong password, or a mail server that is down, changes nothing. The mailbox, its
+  index and its sync stay; removing it and adding it again is over. `account authorize ID` still
+  renews a Gmail or Microsoft mailbox's grant.
+- **A password the mail server refuses is said.** After two refused logins in a row `account list`
+  names the command in the mailbox's note, and `GET /v1/accounts` answers `"password_refused":
+  true` ([`console.md`](console.md#a-new-password)). Its `state` stays `active`, as before, and
+  sync goes on trying every 15 minutes: a script that watched `last_error` for `auth_failed` still
+  works, and one refusal alone is not one.
+- **For scripts:** whoever manages a password mailbox, an unrestricted admin key among them, also
+  reads what it signs in as and where (`login`, `{user, server}`). Nothing else of an answer
+  changes.
 
 ### Going back
 
