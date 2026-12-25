@@ -1008,6 +1008,7 @@ checked by `web/test/contract.spec.ts`: when one side changes, a test breaks.
 | `GET /v1/accounts/oauth/links/{id}` | its starter (anyone else: `404`) | `Link` `{id, provider, workspace_id?, state, expires_at, account_id?, email?, reason?}`: `waiting`, `finishing`, `connected` (`account_id`, until that mailbox is deleted for good) or `failed` (`reason`, and `email` once the provider named one); never the mailbox itself, read with `GET /v1/accounts/{id}`; kept about 20 minutes |
 | `POST /v1/accounts/oauth/callback` | admin, manage; a link: its starter | `{redirect_url, public_key?, namespace?, grant?}` → `Account` (70 s); only the flow's starter; a link's return with a code carries the mailbox's first key (`400` without it, before its code is taken), and a consent for a mailbox that exists none |
 | `GET /v1/accounts/{id}/folders` | read, `read` | folders, from the index or from the server |
+| `GET /v1/accounts/{id}/correspondents` | session holding `read` on it (a key: `403`) | `{correspondents: [Address]}`: whom the mailbox writes to, for suggesting them while a message is addressed, the most recently written to first ([Messages](#messages)) |
 | `GET /v1/accounts/{id}/sync` | read | `AccountSync` |
 | `POST /v1/accounts/{id}/sync` | write, `read` | ask for a pass now → `AccountSync` (202) |
 | `PUT /v1/accounts/{id}/sync` | a team mailbox: its owners and admins, signed in; an operator mailbox: unrestricted instance admin key; a personal mailbox: its person, `{"enabled": true}` only | `{enabled, version?, removed_only?}` → `AccountSync`: the team's consent (on: `version` the current sync text) or the operator's switch; off deletes the index for everyone, and ends a pause; on never ends a pause, and from a personal mailbox's person only lifts the operator's hold (no `version`; anything else `400`); `409` to turn on a team mailbox nobody can read; a removed team mailbox's owners turn it off, deleting the index it kept, and a removed personal mailbox's person `{"enabled": false}`, deleting the index it kept and keeping their consent (`409` for one recovered since, nothing turned off); with `"removed_only": true` only a removed mailbox's kept index, `409` for one recovered since, nothing of it turned off |
@@ -1735,6 +1736,7 @@ read route writes to the mailbox: every fetch uses `BODY.PEEK` in a folder opene
 | `GET /v1/messages/{id}` | 60 s | `Message` |
 | `GET /v1/messages/{id}/raw` | 10 min | the original, `message/rfc822`, up to 50 MiB |
 | `GET /v1/messages/{id}/attachments/{path}` | 10 min | the part `path` (`2`, `1.2`), transfer encoding undone |
+| `GET /v1/accounts/{id}/correspondents` | 30 s | `{correspondents: [Address]}` |
 
 ```
 Address        = {name, email}
@@ -1765,6 +1767,20 @@ counts the other live rows of the same message in the account (Gmail's other lab
 - `since` and `until` take a date (`YYYY-MM-DD`, UTC, a whole day for `until`), an RFC 3339 time or
   unix seconds.
 - A search reads only the database.
+
+**Correspondents** (`GET /v1/accounts/{id}/correspondents`, no parameters): the people a mailbox
+writes to, for suggesting them while somebody addresses a message. They are whoever is in `To` and
+`Cc` of the messages the index holds in its Sent folder, the most recently written to first.
+
+- Each address appears once, compared without case and spelled as in the newest message that has it.
+  `name` comes from the newest of those messages that carries one, and is `""` when none does. At
+  most 500 people, from the newest 2000 sent messages. `Bcc` is never used: a blind copy was meant
+  to be seen by nobody else, and a team shares its mailbox.
+- Always a list, `[]` where there is nothing to read it from: sync off, no Sent folder, nothing
+  sent. A paused mailbox answers from the index it kept.
+- Only a person signed in who may read the mailbox is answered. A key is `403`, whatever it holds;
+  anyone else is refused as a search of that mailbox refuses them.
+- It reads only the database, and nothing new is stored or logged.
 
 **Reading** (`GET /v1/messages/{id}?format&max_bytes`): `format` is `text`, `html` or `both`
 (default); `max_bytes` bounds **each** body, 1 byte to 5 MiB (default 1 MiB). Each body part is

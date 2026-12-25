@@ -523,6 +523,24 @@ func TestTheContractFixturesMatchTheHandlers(t *testing.T) {
 	capture("actions_consent_withdrawn", http.StatusOK, http.MethodDelete, "/v1/me/actions-consent", token, "")
 	capture("send_consent_withdrawn", http.StatusOK, http.MethodDelete, "/v1/me/send-consent", token, "")
 
+	// Whom a mailbox writes to, for suggesting them while a message is
+	// addressed: a mailbox of its own, after everything that lists, counts or
+	// numbers ana's, whose Sent folder holds two messages.
+	const letters = "acc_00000000000000d2"
+	sent := h.fakeMailbox(t, sync, letters, ana.ID, "ana@letters.example")
+	sent.CreateFolder("Sent", goimap.MailboxAttrSent)
+	sent.Deliver("Sent", providertest.FakeMessage{
+		MessageID: "plan-1@letters.example", Subject: "The plan", From: "ana@letters.example",
+		To: []string{"Bea Lima <bea@example.org>"}, Cc: []string{"Caio Nunes <caio@example.org>"},
+		InternalDate: epoch.Add(-3 * time.Hour),
+	})
+	sent.Deliver("Sent", providertest.FakeMessage{
+		MessageID: "plan-2@letters.example", Subject: "Re: The plan", From: "ana@letters.example",
+		To: []string{"dana@example.org", "bea@example.org"}, InternalDate: epoch.Add(-time.Hour),
+	})
+	storetest.IndexMailbox(t, h.store, letters, sent)
+	capture("correspondents", http.StatusOK, http.MethodGet, "/v1/accounts/"+letters+"/correspondents", token, "")
+
 	// Links at the provider (internal/service/links.go), after everything
 	// else for the same reason: one into the team, with its agreement to
 	// sync, still waiting for the provider; one of ana's own she declines at

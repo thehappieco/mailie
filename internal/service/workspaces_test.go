@@ -349,6 +349,10 @@ func TestAnotherWorkspacesMailboxIsNotFoundNeverForbidden(t *testing.T) {
 				_, err := f.svc.SearchMessages(ctx, p, service.SearchRequest{AccountID: shared})
 				return err
 			},
+			"Correspondents": func() error {
+				_, err := f.svc.Correspondents(ctx, p, shared)
+				return err
+			},
 			"Subscribe": func() error {
 				st, err := f.svc.Subscribe(ctx, p, 0, service.EventFilter{AccountIDs: []string{shared}})
 				if st != nil {

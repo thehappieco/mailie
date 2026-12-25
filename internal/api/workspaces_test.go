@@ -152,6 +152,7 @@ func TestAMemberWithoutAGrantCannotSeeTheMailbox(t *testing.T) {
 		"/v1/accounts/" + tm.shared,
 		"/v1/accounts/" + tm.shared + "/sync",
 		"/v1/accounts/" + tm.shared + "/folders",
+		"/v1/accounts/" + tm.shared + "/correspondents",
 		"/v1/messages?account=" + tm.shared,
 		fmt.Sprintf("/v1/messages/%d", tm.message),
 		fmt.Sprintf("/v1/messages/%d/raw", tm.message),
@@ -256,6 +257,7 @@ func TestAnOwnerOrAdminSeesATeamMailboxsCardAndReadsNoneOfItOverREST(t *testing.
 		{"/v1/accounts/" + tm.shared, http.StatusOK},
 		{"/v1/accounts/" + tm.shared + "/sync", http.StatusOK},
 		{"/v1/accounts/" + tm.shared + "/folders", http.StatusForbidden},
+		{"/v1/accounts/" + tm.shared + "/correspondents", http.StatusForbidden},
 		{"/v1/messages?account=" + tm.shared, http.StatusForbidden},
 		{fmt.Sprintf("/v1/messages/%d", tm.message), http.StatusNotFound},
 		{fmt.Sprintf("/v1/messages/%d/raw", tm.message), http.StatusNotFound},
@@ -562,6 +564,7 @@ func TestTheOperatorClosesATeamOverRESTAndNobodyReachesItsMailboxUntilItReopens(
 	routes := []string{
 		"/v1/accounts/" + tm.shared,
 		"/v1/accounts/" + tm.shared + "/folders",
+		"/v1/accounts/" + tm.shared + "/correspondents",
 		"/v1/messages?account=" + tm.shared,
 	}
 	for _, path := range routes {

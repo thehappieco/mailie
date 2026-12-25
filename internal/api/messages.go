@@ -73,6 +73,20 @@ func (h *Handler) searchMessages(q *request) {
 	q.finish(http.StatusOK, page)
 }
 
+// correspondents serves GET /v1/accounts/{id}/correspondents.
+func (h *Handler) correspondents(q *request) {
+	if _, err := q.query(); err != nil {
+		q.fail(err)
+		return
+	}
+	people, err := h.Service.Correspondents(q.ctx(), q.principal, q.r.PathValue("id"))
+	if err != nil {
+		q.fail(err)
+		return
+	}
+	q.finish(http.StatusOK, people)
+}
+
 // getMessage serves GET /v1/messages/{id}.
 func (h *Handler) getMessage(q *request) {
 	params, err := q.query("format", "max_bytes")

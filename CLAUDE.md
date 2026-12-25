@@ -598,7 +598,12 @@ the long form of this file.
   closed list for an act's refusal, read from the sentinel its `*Error` carries
   (`ErrActorInactive` and `ErrFreshUnconfirmed` are also what the freshness hook carries).
   `GrantRequest.From`: a grant change drawn from what someone held, refused (`conflict`) unless the
-  grant holds exactly that in the write. `storage.go`: `GET /v1/me/storage` by usage rule 1
+  grant holds exactly that in the write. `correspondents.go`: whom a mailbox wrote to
+  (`GET /v1/accounts/{id}/correspondents`), for suggesting them while a message is addressed: a
+  person's alone who reads the mailbox now, never a key's, from To and Cc of its Sent folder in the
+  index (`store.Correspondents`: the newest 2000 messages, 500 people at most), never Bcc, nothing
+  stored or logged; `[]` with no index, a paused mailbox's from the one it keeps.
+  `storage.go`: `GET /v1/me/storage` by usage rule 1
   (`rule_version`, `bytes`, `provider_bytes`), the live mailboxes the caller reads and the removed
   ones they list on the removed mailboxes' own paths (`removedToCount`: a personal workspace's
   person, a team's active owners of an open team not withheld, the operator for the operator

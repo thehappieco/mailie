@@ -165,6 +165,7 @@ func TestAnAdminWhoReadsNothingCannotReadThroughAKeyOverREST(t *testing.T) {
 		"/v1/messages?account=" + tm.shared,
 		fmt.Sprintf("/v1/messages/%d", tm.message),
 		"/v1/accounts/" + tm.shared + "/folders",
+		"/v1/accounts/" + tm.shared + "/correspondents",
 		"/v1/events/wait?timeout=1&account=" + tm.shared,
 		"/v1/events?account=" + tm.shared,
 	} {

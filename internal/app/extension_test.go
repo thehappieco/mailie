@@ -330,7 +330,8 @@ func TestWithoutAConsoleWhatAnExtensionHandsBackIsAnsweredAsAPathNoRouteTakes(t 
 var coreRequests = []string{
 	"GET /v1/healthz", "POST /v1/auth/login", "POST /v1/auth/signup", "GET /v1/auth/me", "POST /v1/auth/logout",
 	"GET /v1/accounts", "POST /v1/accounts", "GET /v1/accounts/acc_1", "DELETE /v1/accounts/acc_1",
-	"GET /v1/accounts/acc_1/folders", "GET /v1/messages", "GET /v1/messages/m_1", "GET /v1/messages/m_1/raw",
+	"GET /v1/accounts/acc_1/folders", "GET /v1/accounts/acc_1/correspondents",
+	"GET /v1/messages", "GET /v1/messages/m_1", "GET /v1/messages/m_1/raw",
 	"GET /v1/messages/m_1/attachments/1.2", "PATCH /v1/messages/m_1", "POST /v1/messages/send",
 	"GET /v1/sends/k", "GET /v1/me/apikeys", "GET /v1/events", "GET /v1/events/wait", "GET /v1/apikeys",
 	"GET /mcp", "POST /mcp", "DELETE /mcp", "GET /mcp/sessions/1", "GET /metrics",

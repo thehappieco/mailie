@@ -16,10 +16,10 @@ import (
 	"github.com/thehappieco/mailie/internal/provider"
 )
 
-// Reading the index: search and one message, for the API. Nothing here
-// writes. Reading a message fetches its body from the mail server, which is
-// the service's business; what the index holds is metadata only, and that is
-// all these return.
+// Reading the index: search, one message and the people a mailbox writes to,
+// for the API. Nothing here writes. Reading a message fetches its body from
+// the mail server, which is the service's business; what the index holds is
+// metadata only, and that is all these return.
 
 // ErrNoMessage is a message id that is not in the index.
 var ErrNoMessage = errors.New("store: no such message")
@@ -33,6 +33,15 @@ var ErrBadMatch = errors.New("store: unusable search text")
 const (
 	MaxMatchRunes = 256
 	MaxMatchTerms = 16
+)
+
+// Bounds of Correspondents.
+const (
+	// MaxCorrespondents is the most people it names.
+	MaxCorrespondents = 500
+	// MaxSentRead is the most messages of the Sent folder it reads, the
+	// newest ones.
+	MaxSentRead = 2000
 )
 
 // MessageRow is one indexed message as the API presents it.
@@ -334,6 +343,86 @@ func (s *Store) CopyCounts(ctx context.Context, ids []int64) (map[int64]int, err
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: count copies: %w", err)
+	}
+	return out, nil
+}
+
+// sentRecipientsQuery reads whom the newest messages of an account's Sent
+// folder went to. The folder is a subquery, not a join, so that its rows come
+// off messages_folder_date already in order and the limit stops the read: an
+// account has one Sent folder at most (folders_role_unique).
+//
+// A Gmail Sent copy may be a group's other row (dup_of), and a row a
+// UIDVALIDITY resync has marked stale still says whom it went to: only its UID
+// is out of date, which nothing here uses. Both are read, or a person's
+// suggestions would thin out for as long as a resync takes, and on a paused
+// mailbox until its resume.
+const sentRecipientsQuery = `SELECT to_json, cc_json FROM messages
+	WHERE folder_id = (SELECT id FROM folders WHERE account_id = ? AND role = 'sent')
+	  AND vanished_at = 0
+	ORDER BY internal_date DESC, id DESC LIMIT ?`
+
+// Correspondents is the people a mailbox writes to, for suggesting them while
+// someone addresses a message: whoever is in To and Cc of the live messages in
+// its Sent folder, the most recently written to first, and within one message
+// in the order of its headers, To before Cc. Each address is there once,
+// compared lowercased, spelled as the newest message that has it spells it and
+// named as the newest that names it does ("" when none does). It names at most
+// MaxCorrespondents, from the newest MaxSentRead messages, and none where the
+// index has no Sent folder.
+//
+// Bcc is never read: a blind copy was meant to be seen by nobody else, and a
+// team shares its mailbox.
+//
+// The rows are read one at a time and only the answer is kept, so a message to
+// thousands of people costs its own row and no more.
+func (s *Store) Correspondents(ctx context.Context, accountID string) ([]provider.Address, error) {
+	rows, err := s.r.QueryContext(ctx, sentRecipientsQuery, accountID, MaxSentRead)
+	if err != nil {
+		return nil, fmt.Errorf("store: read correspondents: %w", err)
+	}
+	//nolint:errcheck // read until no row left can change the answer
+	defer func() { _ = rows.Close() }()
+	var (
+		out     = []provider.Address{}
+		at      = map[string]int{} // an address, lowercased: its place in out
+		unnamed int                // how many of out have no name yet
+	)
+	for rows.Next() {
+		var to, cc string
+		if err := rows.Scan(&to, &cc); err != nil {
+			return nil, fmt.Errorf("store: read correspondents: %w", err)
+		}
+		for _, a := range slices.Concat(addressList(to), addressList(cc)) {
+			if !strings.Contains(a.Email, "@") {
+				// A group's own name, or an address the server could not
+				// read: nobody to write to, and it takes nobody's place.
+				continue
+			}
+			if strings.TrimSpace(a.Name) == "" {
+				a.Name = "" // blanks name nobody
+			}
+			key := strings.ToLower(a.Email)
+			i, known := at[key]
+			switch {
+			case !known && len(out) < MaxCorrespondents:
+				at[key] = len(out)
+				out = append(out, a)
+				if a.Name == "" {
+					unnamed++
+				}
+			case known && out[i].Name == "" && a.Name != "":
+				out[i].Name = a.Name
+				unnamed--
+			}
+		}
+		if len(out) == MaxCorrespondents && unnamed == 0 {
+			// Full, and everyone named: an older message adds nothing.
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read correspondents: %w", err)
 	}
 	return out, nil
 }

@@ -1,0 +1,16 @@
+{
+  "correspondents": [
+    {
+      "email": "dana@example.org",
+      "name": ""
+    },
+    {
+      "email": "bea@example.org",
+      "name": "Bea Lima"
+    },
+    {
+      "email": "caio@example.org",
+      "name": "Caio Nunes"
+    }
+  ]
+}

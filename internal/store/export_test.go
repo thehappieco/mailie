@@ -10,6 +10,10 @@ import (
 	"testing"
 )
 
+// SentRecipientsQuery is what Correspondents reads, for the test of the index
+// that serves it.
+const SentRecipientsQuery = sentRecipientsQuery
+
 // WritePrepares counts what the store's writer prepares, from
 // WatchWritePrepares on, of the statements that write a table usage rule 1
 // counts (messages, parts, folders, drafts), transaction by transaction.

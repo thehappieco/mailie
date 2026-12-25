@@ -173,6 +173,9 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 	// than a database read.
 	mux.Handle("GET /v1/accounts/{id}/folders",
 		h.authenticated(auth.ScopeRead, opts().withTimeout(60*time.Second), h.listFolders))
+	// Whom the mailbox writes to, for a person addressing a message: read from
+	// the index, and refused to a key by the service.
+	mux.Handle("GET /v1/accounts/{id}/correspondents", h.authenticated(auth.ScopeRead, opts(), h.correspondents))
 
 	// Mail: a search of the index, and a message read from its mail server
 	// on request, never kept. A search reads the database; a message's body
