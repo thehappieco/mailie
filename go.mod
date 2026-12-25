@@ -2,7 +2,7 @@ module github.com/thehappieco/mailie
 
 go 1.27
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 // The console's core (web/) is a Node project, and commercial/, where a
 // development checkout nests the private cloud, holds another: ./... must
