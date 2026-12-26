@@ -269,7 +269,10 @@ func TestALoginSentAndNeverAnsweredIsToldFromOneNeverSent(t *testing.T) {
 			})},
 		{name: "a tagged BAD", ends: patient, sent: true, is: provider.ErrAuthFailed,
 			server: scripted(func(tag, _ string) string { return tag + " BAD what\r\n" })},
-		{name: "taken, and gone at the next command", ends: patient, sent: true, is: provider.ErrServerEnded,
+		// go-imap asks for the capabilities by itself once signed in, so our
+		// own next command may be answered with the goodbye or find the
+		// connection closed already.
+		{name: "taken, and gone at the next command", ends: patient, sent: true, is: provider.ErrConnClosed,
 			server: scripted(func(tag, command string) string {
 				if strings.HasPrefix(command, "LOGIN") {
 					return tag + " OK in\r\n"
