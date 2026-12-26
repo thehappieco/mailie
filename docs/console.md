@@ -541,7 +541,10 @@ recovery code, over `web/src/crypto/mailie.ts`), and the order of its requests a
   runs while the console is closed: a browser closed while signed in keeps the record until the
   console next runs there, whatever happens to the session meanwhile ([`key-scheme-threat-model.md`](key-scheme-threat-model.md)
   section 4.6). The page asks its own copy first, so a browser that refuses IndexedDB, or opens it
-  and refuses the write, keeps the key for the page only.
+  and refuses the write, keeps the key for the page only. An edition whose service keeps an address
+  book may keep that book's private key under the account key (`sealAddressBookKey`,
+  `openAddressBookKey`; [`key-scheme.md`](key-scheme.md) section 7.1): the record is the edition's,
+  and goes whenever the account key does.
 - **The recovery code is shown once**, after a sign-up, a recovery and a reset link, and after the
   person replaces theirs, in a dialog that stays until they say they saved it
   (`components/RecoveryCodeDialog.vue`); nothing keeps it once it closes.
@@ -1403,7 +1406,9 @@ one ([`key-scheme.md`](key-scheme.md) section 16):
 
 The web clients are `MAIL_GOOGLE_WEB_CLIENT_ID`/`_SECRET` and `MAIL_MICROSOFT_WEB_CLIENT_ID`/`_SECRET`,
 registered with the redirect `<MAIL_PUBLIC_URL>/oauth/return` as the
-[README](../README.md#mailboxes-and-providers) describes; the installed clients are
+[README](../README.md#mailboxes-and-providers) describes (under a key service, `_SECRET_SEALED` may
+name the file that holds the secret sealed, in place of `_SECRET`; no consent begins with a client
+whose secret has not opened: [`architecture.md`](architecture.md#data)); the installed clients are
 `MAIL_GOOGLE_CLIENT_ID`/`_SECRET` and `MAIL_MICROSOFT_CLIENT_ID`. For a **session**, `web` comes
 first when the provider has a web client and `MAIL_PUBLIC_URL` is set; `loopback` is offered only when the console is local (`MAIL_PUBLIC_URL` empty or on a loopback
 host). A console anywhere else never gets loopback: the redirect would land on the person's own

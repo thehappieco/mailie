@@ -336,18 +336,26 @@ the long form of this file.
   key and the env are not in the header). `app.NewSealer` builds the configured one for the daemon
   and every command, and is the only place the kit's `awskms` client is made (depguard);
   `secretstest` has a second sealer and a fake `kms.Wrapper` for tests, never the kit's `localkek`.
-- `internal/keyscheme` — Mailie's profile of the kit's key scheme (phase 3), parameters and checks
+- `internal/keyscheme` — Mailie's profile of the kit's key scheme (phase 3; version 2 since kit
+  v0.14.0), parameters and checks
   only: account wraps bound to the seal id (never the address), the server's salt, the wrap under
   the product key, the browser vault's AAD, the seal domain `ML`/`mlv1` and kinds, grants at
   `GrantRow(namespace, namespace, seal id, epoch)`. The profile is the kit's `profiles/mailie`
   (v0.14.0), which `keyscheme.go` gives the core's names as aliases and forwarders, and
   `web/src/crypto/mailie.ts` re-exports from `@thehappieco/kit/profiles/mailie`; only the server's
   helpers stay here (`server.go`: the address as stored, the salt it hands out, drawing seal ids),
-  and in the console `normaliseAddress`, `newNamespace` and `openBrowserVaultKey`. Its vectors
+  and in the console `normaliseAddress`, `newNamespace` and `openBrowserVaultKey`. Version 2, for an
+  edition whose service keeps an address book, adds kind `0x10` (`KindFeedChallenge`, a challenge an
+  address book's feed answers, section 10.1 of the spec: nothing in the core seals or opens one) and
+  the scheme's one derivation of its own (section 7.1), an address book's key at rest under the
+  account key, the console's alone (`mailie.ts`: `addressBookStorageInfo`, `addressBookKeyAAD`,
+  `sealAddressBookEnvelope`, `openAddressBookEnvelope`), whose only Go is the vectors' reference
+  (`addressbook_test.go`). Its vectors
   (`testdata/`, `-update` on `TestTheVectorsAreWhatTheProfileWrites`) are written by Go and opened
   by `web/src/crypto/mailie.ts` (`web/test/keyscheme.spec.ts`); never edit them by hand. The kit
-  froze them as its `vectors/mailie/key-scheme-v1`, held equal byte for byte
-  (`TestTheVectorsAreTheKitsFrozenOnes`). A byte that changes is a new label, header or kind and a
+  froze version 1's four files as its `vectors/mailie/key-scheme-v1`, held equal byte for byte
+  (`TestTheVectorsAreTheKitsFrozenOnes`), and `-update` writes version 2's alone
+  (`testdata/v2/address-book-key-go.json`). A byte that changes is a new label, header or kind and a
   new version of `docs/key-scheme.md` and of the kit's vectors, never an edit. See
   `docs/key-scheme.md` and `docs/key-scheme-threat-model.md`.
 - `internal/auth` — API keys `prefix.secret`, Argon2id PHC, scopes `read < write < send < admin`,
@@ -903,7 +911,12 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   (`web/src/crypto/account.ts`, `web/src/state/account.ts`) derives in the kit's worker, sends no
   password in any request, and keeps the account key only in
   the browser vault (`web/src/state/accountVault.ts`), wiped at sign-out and whenever no session is
-  valid.
+  valid. One other thing is kept under that key, for an edition whose service keeps an address
+  book: that book's private key (`sealAddressBookKey`, `openAddressBookKey`; section 7.1 of the
+  scheme), which take no label and no use, never return the key they derive, answer null where this
+  browser holds no account key of the person's, and refuse bytes that do not open as `MailieError`
+  `vault`, on which the caller erases its record and keeps the account key. Another use of the
+  account key is another label and another version of the scheme.
 - **An external identity never takes over a person.** Accounts are never linked by matching
   addresses: a first sign-in through an extension only creates a new person, and an address that
   already has one here is `conflict`, with nothing created or linked.

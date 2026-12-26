@@ -111,6 +111,9 @@ The daemon also takes **web clients** (`MAIL_GOOGLE_WEB_CLIENT_ID`/`_SECRET`,
 page of a web console. A self-hosted server needs none: they serve an edition that has a web page,
 and the mailboxes an older release's console linked through them, which refresh only with them
 until they are linked again ([Moving from the open console](#moving-from-the-open-console)).
+`_SECRET_SEALED`, which names a file that holds the secret sealed, takes the place of `_SECRET` only
+under a key service, and nothing here seals one
+([self-hosting](docs/self-hosting.md#mailboxes-and-oauth-clients)).
 
 ### Google
 
