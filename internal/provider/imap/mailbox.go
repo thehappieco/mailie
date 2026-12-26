@@ -249,27 +249,31 @@ func (m *Mailbox) authenticate(ctx context.Context, sess *session, forceRefresh 
 	creds := m.cfg.Credentials
 
 	if !creds.UsesOAuth() {
+		// The server speaks first, as IMAP has it, and go-imap would send the
+		// login without waiting for it: to a port that speaks something else,
+		// which would answer a password, or to a server that is hanging up.
+		if err := sess.runOpening(ctx, sess.client.WaitGreeting); err != nil {
+			return unanswered(err)
+		}
 		// Its answer may repeat it, so the trace hears nothing until the
 		// login was taken, and never when it was not.
 		sess.trace.mute(true)
 		// Set by the login itself: a caller that left before it, or a
-		// connection already closed, sends nothing and leaves it unset. A
-		// server that has not greeted yet is sent the login too, since
-		// go-imap waits for no greeting.
+		// connection already closed, sends nothing and leaves it unset.
 		var sent atomic.Bool
 		err := sess.runOpening(ctx, func() error {
 			sent.Store(true)
 			return sess.client.Login(creds.User, creds.Password).Wait()
 		})
 		if err != nil {
-			failed := withoutReply(classifyAuth(err, nil, m.profile.AuthFailureShape))
 			if sent.Load() && statusOf(err) == nil {
 				// No status line of the server's: go-imap answers a
 				// command with an *imap.Error for a tagged NO or BAD, and
 				// for nothing else.
+				failed := unanswered(err)
 				return wrap(provider.ErrLoginUnanswered, failed, failed.Error())
 			}
-			return failed
+			return withoutReply(classifyAuth(err, nil, m.profile.AuthFailureShape))
 		}
 		sess.trace.mute(false)
 		return nil

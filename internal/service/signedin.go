@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -286,12 +287,27 @@ func (s *Service) workspaceOpen(ctx context.Context, p Principal, workspaceID st
 }
 
 // SignedInActs are what an extension may run for a person it proved signed in
-// elsewhere (ActSignedIn).
+// elsewhere (ActSignedIn): one act, once, whatever comes of it. A second call
+// is refused before anything of it is read, as an act with no proof is; the
+// next act takes a proof of its own.
 type SignedInActs struct {
 	s  *Service
 	in SignedIn
 	// p is the person, acting through the extension.
 	p Principal
+	// spent is set by the one act the proof serves.
+	spent atomic.Bool
+}
+
+var errProofSpent = E(CodeNotAuthorized, "a sign-in proved elsewhere is good for one act, and this one was used",
+	ErrNeedsOwnSession)
+
+// take is the proof for the act that asks first, and none after it.
+func (a *SignedInActs) take() (*signedInProof, error) {
+	if !a.spent.CompareAndSwap(false, true) {
+		return nil, errProofSpent
+	}
+	return &signedInProof{SignedIn: a.in}, nil
 }
 
 // ActSignedIn returns what an extension may run for in's person. The person
@@ -408,7 +424,10 @@ const neverCurrent = "\x00"
 //
 // Its error is a *SignedInRefused, and then nothing was written.
 func (a *SignedInActs) Add(ctx context.Context, req SignedInAdd) (SignedInDone, error) {
-	proof := &signedInProof{SignedIn: a.in}
+	proof, err := a.take()
+	if err != nil {
+		return SignedInDone{}, refuseSignedIn(ctx, err, false)
+	}
 	add, err := signedInAddRequest(a.in, req)
 	if err != nil {
 		return SignedInDone{}, refuseSignedIn(ctx, proof.ofValue(err), false)
@@ -427,7 +446,10 @@ func (a *SignedInActs) Add(ctx context.Context, req SignedInAdd) (SignedInDone, 
 //
 // Its error is a *SignedInRefused, and then nothing was written.
 func (a *SignedInActs) ReplacePassword(ctx context.Context, accountID, password string) (SignedInDone, error) {
-	proof := &signedInProof{SignedIn: a.in}
+	proof, err := a.take()
+	if err != nil {
+		return SignedInDone{}, refuseSignedIn(ctx, err, false)
+	}
 	if err := checkNewPassword(password); err != nil {
 		return SignedInDone{}, refuseSignedIn(ctx, proof.ofValue(err), false)
 	}
@@ -540,7 +562,7 @@ const (
 	// password, or says that IMAP is turned off for the account.
 	SignedInLoginRefused SignedInRefusal = "login_refused"
 	// SignedInConnectFailed: the mail server could not be reached, or did not
-	// answer.
+	// answer as one that takes a login.
 	SignedInConnectFailed SignedInRefusal = "connect_failed"
 	// SignedInInvalidValue: a value the act's rules refuse.
 	SignedInInvalidValue SignedInRefusal = "invalid_value"
@@ -555,8 +577,8 @@ const (
 	// act was asked on: a mailbox that signs in with its provider, a
 	// membership held once the act had begun.
 	SignedInStateChanged SignedInRefusal = "state_changed"
-	// SignedInRateLimited: mail servers refused too many logins lately; the
-	// server was asked nothing.
+	// SignedInRateLimited: mail servers refused too many logins lately, or
+	// never answered them; the server was asked nothing.
 	SignedInRateLimited SignedInRefusal = "rate_limited"
 	// SignedInMembershipsUnconfirmed: whether they may could not be confirmed
 	// now.

@@ -168,6 +168,7 @@ func TestOnlyGenericIMAPOnApplesServerIsICloud(t *testing.T) {
 	}{
 		{provider.KindIMAP, "imap.mail.me.com", "icloud"},
 		{provider.KindIMAP, "IMAP.Mail.Me.Com", "icloud"},
+		{provider.KindIMAP, "imap.mail.me.com.", "icloud"},
 		{provider.KindIMAP, "imap.fastmail.com", "imap"},
 		{provider.KindIMAP, "imap.mail.me.com.evil.example", "imap"},
 		{provider.KindGmail, "imap.mail.me.com", "gmail"},

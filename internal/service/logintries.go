@@ -111,10 +111,15 @@ func (l *loginTries) take(t loginTry) (settle func(error), wait time.Duration, o
 }
 
 // loginKey names a server and who logs in to it, for a bucket: whatever case
-// they were typed in, and as a hash, so that no address sits in the map.
+// they were typed in, and as a hash, so that no address sits in the map. At
+// Apple's servers a name is one account with any of iCloud's domains, and
+// logs in without one too.
 func loginKey(server, loginUser string) string {
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(server)), ".")
 	name := strings.ToLower(strings.TrimSpace(loginUser))
+	if host == account.ICloud && account.IsICloudAddress(name) {
+		name = name[:strings.LastIndexByte(name, '@')]
+	}
 	// A NUL between the two: neither a host nor a provider's name holds one.
 	sum := sha256.Sum256([]byte(host + "\x00" + name))
 	return string(sum[:])

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/thehappieco/mailie/internal/account"
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/store"
 )
@@ -82,6 +83,12 @@ func NewLoginTriesForTest(now func() time.Time) LoginTriesForTest {
 // Take is loginTries.take.
 func (l LoginTriesForTest) Take(t LoginTryForTest) (settle func(error), wait time.Duration, ok bool) {
 	return l.l.take(loginTry{accountID: t.AccountID, userID: t.UserID, server: t.Server, loginUser: t.LoginUser})
+}
+
+// AddTryForTest is the login an add by p is about to try (addTry).
+func AddTryForTest(p Principal, add account.AddRequest) LoginTryForTest {
+	try := addTry(p, add)
+	return LoginTryForTest{AccountID: try.accountID, UserID: try.userID, Server: try.server, LoginUser: try.loginUser}
 }
 
 // RefusedLoginsForTest is how many logins servers may refuse one person at

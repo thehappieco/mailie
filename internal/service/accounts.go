@@ -435,13 +435,19 @@ func (s *Service) addAccount(ctx context.Context, p Principal, req AddAccountReq
 	if err := s.beforeLink(ctx, p, link.workspaceID, link.team, LinkByAddress); err != nil {
 		return account.Account{}, nil, proof.ofGate(err)
 	}
+	if add.Password != "" {
+		// Before anything is begun, and before a try is spent on it.
+		if err := account.TimeToProve(ctx); err != nil {
+			return account.Account{}, nil, fromAccount(err, "adding the account failed")
+		}
+	}
 	settle := func(error) {}
 	if add.Password != "" && p.IsPerson() {
 		var wait time.Duration
 		var ok bool
 		if settle, wait, ok = s.logins.take(addTry(p, add)); !ok {
-			return account.Account{}, nil, Retryable("mail servers refused too many passwords lately; nothing was "+
-				"added, wait before trying again", wait, nil)
+			return account.Account{}, nil, Retryable("too many logins were refused by mail servers lately, or never "+
+				"answered; nothing was added, wait before trying again", wait, nil)
 		}
 	}
 
@@ -911,14 +917,20 @@ func (s *Service) replacePassword(ctx context.Context, p Principal, id string, r
 			return account.Account{}, err
 		}
 	}
+	// Before anything is begun, and before a try is spent on it.
+	if err := account.TimeToProve(ctx); err != nil {
+		return account.Account{}, fromNewPassword(err)
+	}
 	try := loginTry{accountID: a.ID}
 	if p.IsPerson() {
 		try.userID = p.UserID
 	}
 	settle, wait, ok := s.logins.take(try)
 	if !ok {
-		return account.Account{}, Retryable("the mail server refused too many passwords for this mailbox; nothing was "+
-			"changed, wait before giving another", wait, nil)
+		// The mailbox's own, or the person's anywhere: this mailbox's server
+		// may have refused nothing.
+		return account.Account{}, Retryable("too many logins were refused by mail servers lately, or never answered; "+
+			"nothing was changed, wait before giving another password", wait, nil)
 	}
 	proof.begin()
 	err = s.accounts.ReplacePassword(ctx, a.ID, req.Password, func(ctx context.Context, tx *sql.Tx) error {
@@ -1027,6 +1039,9 @@ func fromNewPassword(err error) error {
 		// grant that could not be proved, and is tried again the same way.
 		return &Error{Code: CodeInternal, Message: "upstream: the mail server could not be reached to check that " +
 			"password, so nothing was changed; try again shortly", Retry: grantRetry, Err: err}
+	case errors.Is(err, account.ErrNoTime):
+		return &Error{Code: CodeInternal, Message: "too little time was left to check that password with its mail " +
+			"server, so nothing was changed; try again shortly", Retry: noTimeRetry, Err: err}
 	default:
 		return E(CodeInternal, "replacing the mailbox's password failed", err)
 	}
@@ -1215,6 +1230,11 @@ func completionError(err error) error {
 // a new password it could not be reached to check.
 const grantRetry = 30 * time.Second
 
+// noTimeRetry is how long a person waits before giving a password again when
+// what came before its login took the time of both (account.ErrNoTime): no
+// server was asked anything, so there is nothing to spare.
+const noTimeRetry = 5 * time.Second
+
 // RemoveAccountRequest names the mailbox again, as a guard against removing
 // the wrong one: Confirm must repeat its id.
 type RemoveAccountRequest struct {
@@ -1363,6 +1383,9 @@ type link struct {
 // team (conflict), nor into any team where teams are withheld
 // (not_authorized). An instance key links into the operator workspace only.
 // The role is read again inside the transaction that creates the mailbox.
+//
+// A text that is refused is said first to a session, and to a person signed in
+// elsewhere only once their place allows the link.
 func (s *Service) linkInto(ctx context.Context, p Principal, workspaceID, syncVersion string) (link, error) {
 	syncVersion = strings.TrimSpace(syncVersion)
 	if p.IsInstance() {
@@ -1391,14 +1414,18 @@ func (s *Service) linkInto(ctx context.Context, p Principal, workspaceID, syncVe
 		return link{}, E(CodeInternal, "reading the workspace failed", err)
 	}
 	var consent store.MailboxConsent
+	var text error
 	switch {
 	case syncVersion == "":
 	case w.Kind != workspace.KindTeam:
-		return link{}, errSyncVersionNotTeam
+		text = errSyncVersionNotTeam
 	case syncVersion != s.consent.Sync:
-		return link{}, errNotCurrentText(s.consent.Sync)
+		text = errNotCurrentText(s.consent.Sync)
 	default:
 		consent = store.MailboxConsent{At: s.now().Unix(), By: p.Actor(), Version: syncVersion}
+	}
+	if text != nil && !p.IsDelegated() {
+		return link{}, text
 	}
 	// Under the context it is given, which for the write that creates the
 	// mailbox is that write's own, never this request's.
@@ -1424,6 +1451,11 @@ func (s *Service) linkInto(ctx context.Context, p Principal, workspaceID, syncVe
 	}
 	if err := s.precheck(ctx, func(tx *sql.Tx) error { return check(ctx, tx) }); err != nil {
 		return link{}, fromWorkspace(err, "reading the workspace failed")
+	}
+	if text != nil {
+		// Not before: a word about the text says that the workspace exists,
+		// and whether it is a team.
+		return link{}, text
 	}
 	return link{workspaceID: w.ID, check: check, consent: consent, team: w.Kind == workspace.KindTeam}, nil
 }
@@ -1683,6 +1715,9 @@ func fromAccount(err error, what string) error {
 			"mailbox's own settings, then connect it again", err)
 	case errors.Is(err, account.ErrUnreachable):
 		return E(CodeBadRequest, "the mail server could not be reached; check the host names and ports", err)
+	case errors.Is(err, account.ErrNoTime):
+		return &Error{Code: CodeInternal, Message: "too little time was left to check that password with its mail " +
+			"server, so nothing was added; try again shortly", Retry: noTimeRetry, Err: err}
 	case errors.Is(err, account.ErrClientRejected):
 		return E(CodeInternal,
 			"the provider rejected this server's OAuth client; its operator has to check the configuration", err)

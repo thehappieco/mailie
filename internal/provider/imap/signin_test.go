@@ -188,8 +188,21 @@ func TestALoginSentAndNeverAnsweredIsToldFromOneNeverSent(t *testing.T) {
 	// Whoever counts wrong passwords counts one that was sent and got no
 	// answer: a caller could otherwise leave right before each, or a server
 	// hang up on a wrong one, and nothing would be counted. A login the
-	// server answered, or never saw, is told from it.
+	// server answered, or never saw, is told from it: one is sent only to a
+	// server that greeted as IMAP does, so whatever else listens there, or
+	// hangs up instead, never sees the password and costs nobody a try.
 	silent := func(string, string) string { return "" }
+	// says is a server that begins with said, and then listens; closes one
+	// that hangs up instead.
+	says := func(said string) func(net.Conn, *bufio.Reader) {
+		return func(conn net.Conn, r *bufio.Reader) {
+			_, _ = io.WriteString(conn, said)
+			_, _ = io.Copy(io.Discard, r)
+		}
+	}
+	closes := func(said string) func(net.Conn, *bufio.Reader) {
+		return func(conn net.Conn, _ *bufio.Reader) { _, _ = io.WriteString(conn, said) }
+	}
 	deadline := func(ctx context.Context) (context.Context, context.CancelFunc) {
 		return context.WithTimeout(ctx, time.Second)
 	}
@@ -221,8 +234,15 @@ func TestALoginSentAndNeverAnsweredIsToldFromOneNeverSent(t *testing.T) {
 		want          bool // whether it is ErrLoginUnanswered
 		is            error
 	}{
-		{name: "a server that never greets", ends: deadline, sent: true, want: true, is: provider.ErrConnClosed,
-			server: raw(func(_ net.Conn, r *bufio.Reader) { _, _ = io.Copy(io.Discard, r) })},
+		{name: "a server that never greets", ends: deadline, is: provider.ErrConnClosed, server: raw(says(""))},
+		{name: "gone before it greets", ends: patient, is: provider.ErrServerEnded, server: raw(closes(""))},
+		{name: "a goodbye for a greeting", ends: patient, is: provider.ErrServerEnded,
+			server: raw(closes("* BYE Too many connections\r\n"))},
+		{name: "a goodbye that speaks of a credential", ends: patient, is: provider.ErrServerEnded,
+			server: raw(says("* BYE [AUTHENTICATIONFAILED] invalid credentials\r\n"))},
+		{name: "POP3", ends: patient, is: provider.ErrConnClosed, server: raw(says("+OK POP3 ready\r\n"))},
+		{name: "SMTP", ends: patient, is: provider.ErrConnClosed, server: raw(says("220 mail.example ESMTP\r\n"))},
+		{name: "HTTP", ends: patient, is: provider.ErrConnClosed, server: raw(says("HTTP/1.1 400 Bad Request\r\n\r\n"))},
 		{name: "silent after the login", ends: deadline, sent: true, want: true, is: provider.ErrConnClosed,
 			server: scripted(silent)},
 		{name: "gone after the login", ends: patient, sent: true, want: true, is: provider.ErrServerEnded,
@@ -232,8 +252,10 @@ func TestALoginSentAndNeverAnsweredIsToldFromOneNeverSent(t *testing.T) {
 			})},
 		{name: "gone after the login with a goodbye", ends: patient, sent: true, want: true, is: provider.ErrServerEnded,
 			server: scripted(func(string, string) string { return "* BYE no more\r\n" })},
-		{name: "answered with what is no IMAP", ends: patient, sent: true, want: true,
+		{name: "answered with what is no IMAP", ends: patient, sent: true, want: true, is: provider.ErrConnClosed,
 			server: scripted(func(string, string) string { return "!!\r\n" })},
+		{name: "answered with what is no IMAP, and speaks of a credential", ends: patient, sent: true, want: true,
+			is: provider.ErrConnClosed, server: scripted(func(string, string) string { return "* AUTHENTICATIONFAILED\r\n" })},
 		{name: "a caller that leaves", ends: patient, leaves: true, sent: true, want: true, is: context.Canceled,
 			server: scripted(silent)},
 		{name: "a tagged NO", ends: patient, sent: true, is: provider.ErrAuthFailed,
@@ -245,7 +267,7 @@ func TestALoginSentAndNeverAnsweredIsToldFromOneNeverSent(t *testing.T) {
 				tag, _, _ := strings.Cut(line, " ")
 				_, _ = io.WriteString(conn, tag+" NO sorry\r\n")
 			})},
-		{name: "a tagged BAD", ends: patient, sent: true,
+		{name: "a tagged BAD", ends: patient, sent: true, is: provider.ErrAuthFailed,
 			server: scripted(func(tag, _ string) string { return tag + " BAD what\r\n" })},
 		{name: "taken, and gone at the next command", ends: patient, sent: true, is: provider.ErrServerEnded,
 			server: scripted(func(tag, command string) string {
@@ -311,6 +333,9 @@ func TestALoginSentAndNeverAnsweredIsToldFromOneNeverSent(t *testing.T) {
 			}
 			if c.is != nil && !errors.Is(err, c.is) {
 				t.Errorf("%v (class %s) lost what the connection failed with, want %v", err, provider.Class(err), c.is)
+			}
+			if refused := errors.Is(err, provider.ErrAuthFailed); refused != errors.Is(c.is, provider.ErrAuthFailed) {
+				t.Errorf("%v (class %s) is said to refuse the password: %v", err, provider.Class(err), refused)
 			}
 			// What a log line and a person's answer are made of is the
 			// connection's own failure, as before.
@@ -682,6 +707,51 @@ func TestASignInRefusedBecauseIMAPIsOffIsNoRefusedCredential(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestATaggedNOToAPasswordLoginRefusesThePasswordUnlessItSaysWhatElseIsWrong(t *testing.T) {
+	// Whoever counts wrong passwords counts these: read as a missing folder,
+	// a session that ended or a server that asks for time, a wrong password
+	// would cost nothing, and a person would be told that the server was not
+	// reached.
+	for _, c := range []struct {
+		reply string
+		want  error // what it is; ErrAuthFailed is a refused password
+	}{
+		{"NO LOGIN failed.", provider.ErrAuthFailed},
+		{"NO sorry", provider.ErrAuthFailed},
+		{"NO Login incorrect, please try again", provider.ErrAuthFailed},
+		{"NO Invalid user name or password. Please try again.", provider.ErrAuthFailed},
+		{"NO [AUTHORIZATIONFAILED] wrong password, try again", provider.ErrAuthFailed},
+		{"NO Mailbox does not exist", provider.ErrAuthFailed},
+		{"NO [NONEXISTENT] no such mailbox", provider.ErrAuthFailed},
+		{"NO session expired", provider.ErrAuthFailed},
+		{"NO connection closed by policy", provider.ErrAuthFailed},
+		{"NO [UNAVAILABLE] Temporary authentication failure.", provider.ErrTemporary},
+		{"NO [UNAVAILABLE] cannot check that password now, try again", provider.ErrTemporary},
+		{"NO [INUSE] another client holds the mailbox", provider.ErrTemporary},
+		{"NO [SERVERBUG] LOGIN Server error - Please try again later", provider.ErrTemporary},
+		{"NO Password checks are temporarily off", provider.ErrTemporary},
+		{"NO Server Unavailable. 15", provider.ErrTemporary},
+		{"NO [LIMIT] LOGIN Rate limit hit, wrong password", provider.ErrRateLimited},
+		{"NO [ALERT] Too many simultaneous connections. (Failure)", provider.ErrTooManyConnections},
+		{"NO User is authenticated but not connected.", provider.ErrNotConnected},
+		{"NO IMAP access is disabled for your domain", provider.ErrNotConnected},
+	} {
+		t.Run(c.reply, func(t *testing.T) {
+			srv := providertest.NewScriptedIMAP(t, scriptedGreeting, func(tag, _ string) string { return tag + " " + c.reply + "\r\n" })
+			_, err := scriptedMailbox(t, provider.KindIMAP, srv).Open(t.Context(), provider.RoleSync)
+			if !errors.Is(err, c.want) {
+				t.Errorf("it is %v (class %s), want %v", err, provider.Class(err), c.want)
+			}
+			if got := errors.Is(err, provider.ErrAuthFailed); got != errors.Is(c.want, provider.ErrAuthFailed) {
+				t.Errorf("it is %v (class %s); a refused password: %v", err, provider.Class(err), got)
+			}
+			if errors.Is(err, provider.ErrLoginUnanswered) {
+				t.Errorf("%v is said to have been left unanswered", err)
+			}
+		})
 	}
 }
 

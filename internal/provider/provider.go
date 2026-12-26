@@ -562,7 +562,8 @@ var (
 	ErrAfterData = errors.New("provider: refused after the message was transmitted")
 	// ErrLoginUnanswered marks a password login that was sent and whose
 	// connection ended before the server's answer to it was read: the server
-	// hung up or said nothing in time, or the caller left. Whether the
+	// hung up, said nothing in time or answered what is no IMAP, or the
+	// caller left. A server that never greeted was sent none. Whether the
 	// password was right is not known, and may be known to whoever watched
 	// how it ended, so whoever counts wrong passwords counts it as one. It
 	// travels with the connection's own failure (ErrConnClosed and the

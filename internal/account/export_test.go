@@ -149,6 +149,9 @@ func FinishForTest(ctx context.Context, r *Registry, pending PendingFlow, rd Red
 // store what it proved.
 const PersistTimeoutForTest = persistTimeout
 
+// LeastLoginForTest is the least time a password's login is begun with.
+const LeastLoginForTest = leastLogin
+
 // StoreGrantForTest stores what a consent of owner's produced for a, as a
 // flow's finish does once the grant was proved, under ctx itself.
 func StoreGrantForTest(ctx context.Context, r *Registry, a Account, token *oauth2.Token, owner string) error {

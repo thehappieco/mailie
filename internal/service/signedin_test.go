@@ -497,6 +497,37 @@ func TestAStopAfterTheCommitIsDone(t *testing.T) {
 	}
 }
 
+func TestASignInProvedElsewhereServesOneAct(t *testing.T) {
+	// Whatever came of it, a refusal included, and however soon the second is
+	// asked: a proof is no session.
+	for first, call := range signedInCalls {
+		for second, again := range signedInCalls {
+			t.Run(first+", then "+second, func(t *testing.T) {
+				w := newElsewhere(t)
+				acts := w.team(t)
+				if err := call(t.Context(), w, acts); err != nil {
+					t.Fatalf("the first: %v (%v)", err, errors.Unwrap(err))
+				}
+				dials, sealed, stored := w.dials.Load(), w.wasSealed(t), w.stored(t, "new@mail.example")
+				refused := wantWord(t, "the second", again(t.Context(), w, acts), service.SignedInNotAuthorized)
+				if refused.Started || !errors.Is(refused.Err, service.ErrNeedsOwnSession) {
+					t.Errorf("the second: started %v, %v", refused.Started, refused.Err)
+				}
+				if w.dials.Load() != dials || w.wasSealed(t) != sealed || w.stored(t, "new@mail.example") != stored {
+					t.Error("the second did something")
+				}
+			})
+		}
+	}
+	w := newElsewhere(t)
+	acts, sealed := w.team(t), w.wasSealed(t)
+	_, err := acts.Add(t.Context(), service.SignedInAdd{})
+	wantWord(t, "a form with nothing in it", err, service.SignedInInvalidValue)
+	_, err = acts.Add(t.Context(), w.typed("new@mail.example"))
+	wantWord(t, "the same proof, with a right one", err, service.SignedInNotAuthorized)
+	w.unwritten(t, "after a refused act", sealed)
+}
+
 func TestTwoAddsSideBySideMakeOneMailbox(t *testing.T) {
 	w := newElsewhere(t)
 	// Neither login is answered before both were sent, so neither add saw the
@@ -565,14 +596,13 @@ func TestAPasswordStoredIsDoneThoughTheMailboxGoesRightAfter(t *testing.T) {
 func TestAPasswordRefusedThroughEitherDoorSpendsOneLimit(t *testing.T) {
 	clock := providertest.NewClock(time.Now())
 	w := newElsewhere(t, func(o *fixtureOptions) { o.now = clock.Now })
-	acts := w.team(t)
 	for i := range service.RefusedPasswordsForTest {
 		if i%2 == 0 {
 			_, err := w.svc.ReplacePassword(t.Context(), w.ana, w.box, newPassword("wrong"))
 			wantCode(t, "signed in here", err, service.CodeBadRequest)
 			continue
 		}
-		_, err := acts.ReplacePassword(t.Context(), w.box, "wrong")
+		_, err := w.team(t).ReplacePassword(t.Context(), w.box, "wrong")
 		if refused := wantWord(t, "signed in elsewhere", err, service.SignedInLoginRefused); !refused.Started {
 			t.Error("a login refused says that nothing had begun")
 		}
@@ -580,7 +610,7 @@ func TestAPasswordRefusedThroughEitherDoorSpendsOneLimit(t *testing.T) {
 	dials := w.dials.Load()
 	_, err := w.svc.ReplacePassword(t.Context(), w.ana, w.box, newPassword("hunter2"))
 	wantCode(t, "a sixth, signed in here", err, service.CodeRateLimited)
-	_, err = acts.ReplacePassword(t.Context(), w.box, "hunter2")
+	_, err = w.team(t).ReplacePassword(t.Context(), w.box, "hunter2")
 	refused := wantWord(t, "a sixth, signed in elsewhere", err, service.SignedInRateLimited)
 	if refused.Started || refused.Retry <= 0 || refused.Retry > time.Minute {
 		t.Errorf("a sixth: started %v, retry %s", refused.Started, refused.Retry)
@@ -593,7 +623,7 @@ func TestAPasswordRefusedThroughEitherDoorSpendsOneLimit(t *testing.T) {
 		t.Errorf("another mailbox's: %v", err)
 	}
 	clock.Advance(refused.Retry)
-	if _, err := acts.ReplacePassword(t.Context(), w.box, "hunter2"); err != nil {
+	if _, err := w.team(t).ReplacePassword(t.Context(), w.box, "hunter2"); err != nil {
 		t.Errorf("once the wait was over: %v (%v)", err, errors.Unwrap(err))
 	}
 }
@@ -617,7 +647,6 @@ func TestALoginStoppedBeforeItsAnswerSpendsATryThroughEitherDoor(t *testing.T) {
 	form.Servers.IMAPHost, form.Servers.IMAPPort = host, port
 	session := w.passwordAccount(t, "new@mail.example")
 	session.IMAPHost, session.IMAPPort, session.WorkspaceID = host, port, dirTeamID
-	acts := w.team(t)
 	stopped := func(do func(ctx context.Context) error) error {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -634,6 +663,7 @@ func TestALoginStoppedBeforeItsAnswerSpendsATryThroughEitherDoor(t *testing.T) {
 	}
 
 	for i := range service.RefusedPasswordsForTest {
+		acts := w.team(t)
 		err := stopped(func(ctx context.Context) error {
 			if i%2 == 0 {
 				_, err := acts.ReplacePassword(ctx, w.box, "guess")
@@ -648,10 +678,11 @@ func TestALoginStoppedBeforeItsAnswerSpendsATryThroughEitherDoor(t *testing.T) {
 		}
 	}
 	sent := logins()
-	_, err := acts.ReplacePassword(t.Context(), w.box, "guess")
+	_, err := w.team(t).ReplacePassword(t.Context(), w.box, "guess")
 	wantWord(t, "a sixth new password", err, service.SignedInRateLimited)
 
 	for i := range service.RefusedPasswordsForTest {
+		acts := w.team(t)
 		err := stopped(func(ctx context.Context) error {
 			if i%2 == 0 {
 				_, err := acts.Add(ctx, form)
@@ -669,7 +700,7 @@ func TestALoginStoppedBeforeItsAnswerSpendsATryThroughEitherDoor(t *testing.T) {
 	}
 	// The person's own bucket is empty too by now; the login's is what waits
 	// longer.
-	_, err = acts.Add(t.Context(), form)
+	_, err = w.team(t).Add(t.Context(), form)
 	wantWord(t, "a sixth add", err, service.SignedInRateLimited)
 	_, err = w.svc.AddAccount(t.Context(), w.ana, keyed(w.ana, session))
 	wantCode(t, "a sixth add, signed in here", err, service.CodeRateLimited)
@@ -681,11 +712,10 @@ func TestALoginStoppedBeforeItsAnswerSpendsATryThroughEitherDoor(t *testing.T) {
 func TestTheSixthWrongAddForOneAddressAsksItsMailServerNothing(t *testing.T) {
 	clock := providertest.NewClock(time.Now())
 	w := newElsewhere(t, func(o *fixtureOptions) { o.now = clock.Now })
-	acts := w.team(t)
 	wrong := w.typed("new@mail.example")
 	wrong.Password = "wrong"
 	for i := range service.RefusedPasswordsForTest {
-		_, err := acts.Add(t.Context(), wrong)
+		_, err := w.team(t).Add(t.Context(), wrong)
 		if refused := wantWord(t, fmt.Sprintf("wrong add %d", i+1), err, service.SignedInLoginRefused); !refused.Started || refused.Retry != 0 {
 			t.Errorf("wrong add %d: started %v, retry %s", i+1, refused.Started, refused.Retry)
 		}
@@ -699,9 +729,9 @@ func TestTheSixthWrongAddForOneAddressAsksItsMailServerNothing(t *testing.T) {
 	loud := strings.ToUpper(*spelt.LoginUser)
 	spelt.LoginUser = &loud
 	for what, do := range map[string]func() error{
-		"the same person":        func() error { _, err := acts.Add(t.Context(), w.typed("new@mail.example")); return err },
-		"the login in capitals":  func() error { _, err := acts.Add(t.Context(), spelt); return err },
-		"another mailbox's name": func() error { _, err := acts.Add(t.Context(), w.typed("other@mail.example")); return err },
+		"the same person":        func() error { _, err := w.team(t).Add(t.Context(), w.typed("new@mail.example")); return err },
+		"the login in capitals":  func() error { _, err := w.team(t).Add(t.Context(), spelt); return err },
+		"another mailbox's name": func() error { _, err := w.team(t).Add(t.Context(), w.typed("other@mail.example")); return err },
 		"somebody else, in their own workspace": func() error {
 			_, err := w.proved(t, elsewhere(bea, personalOf("bea@example.com"))).Add(t.Context(), w.typed("new@mail.example"))
 			return err
@@ -717,10 +747,10 @@ func TestTheSixthWrongAddForOneAddressAsksItsMailServerNothing(t *testing.T) {
 	}
 	other := w.typed("new@mail.example")
 	other.LoginUser = nil
-	_, err := acts.Add(t.Context(), other)
+	_, err := w.team(t).Add(t.Context(), other)
 	wantWord(t, "another login at the server, refused by it", err, service.SignedInLoginRefused)
 	clock.Advance(time.Minute)
-	if _, err := acts.Add(t.Context(), w.typed("new@mail.example")); err != nil {
+	if _, err := w.team(t).Add(t.Context(), w.typed("new@mail.example")); err != nil {
 		t.Errorf("a minute later: %v (%v)", err, errors.Unwrap(err))
 	}
 }
@@ -728,14 +758,13 @@ func TestTheSixthWrongAddForOneAddressAsksItsMailServerNothing(t *testing.T) {
 func TestAPersonsWrongLoginsCountTogetherOverEveryServerTheyTry(t *testing.T) {
 	clock := providertest.NewClock(time.Now())
 	w := newElsewhere(t, func(o *fixtureOptions) { o.now = clock.Now })
-	acts := w.team(t)
 	// Two mailboxes' new passwords, and adds at two servers, each as somebody
 	// else: no bucket but the person's holds more than two of them.
 	for i := range service.RefusedLoginsForTest {
 		var err error
 		switch i {
 		case 0:
-			_, err = acts.ReplacePassword(t.Context(), w.box, "wrong")
+			_, err = w.team(t).ReplacePassword(t.Context(), w.box, "wrong")
 		case 1:
 			_, err = w.personal(t).ReplacePassword(t.Context(), w.mine, "wrong")
 		default:
@@ -744,14 +773,14 @@ func TestAPersonsWrongLoginsCountTogetherOverEveryServerTheyTry(t *testing.T) {
 			if i%2 == 0 {
 				form.Servers.IMAPHost = "localhost"
 			}
-			_, err = acts.Add(t.Context(), form)
+			_, err = w.team(t).Add(t.Context(), form)
 		}
 		wantWord(t, fmt.Sprintf("wrong login %d", i+1), err, service.SignedInLoginRefused)
 	}
 	dials := w.dials.Load()
-	_, err := acts.Add(t.Context(), w.typed("right@mail.example"))
+	_, err := w.team(t).Add(t.Context(), w.typed("right@mail.example"))
 	wantWord(t, "an eleventh, at a login nobody tried", err, service.SignedInRateLimited)
-	_, err = acts.ReplacePassword(t.Context(), w.box, "hunter2")
+	_, err = w.team(t).ReplacePassword(t.Context(), w.box, "hunter2")
 	wantWord(t, "an eleventh, of a mailbox that refused one", err, service.SignedInRateLimited)
 	_, err = w.svc.ReplacePassword(t.Context(), w.ana, w.mine, newPassword("hunter2"))
 	wantCode(t, "an eleventh, signed in here", err, service.CodeRateLimited)
@@ -769,14 +798,14 @@ func TestGuessingThroughAddsNeverKeepsAnOwnerFromGivingANewPassword(t *testing.T
 	w := newElsewhere(t)
 	bea := w.followed(t, "bea@example.com")
 	w.apply(t, document("bea@example.com", 1))
-	guesser := w.proved(t, elsewhere(bea, personalOf("bea@example.com")))
+	guesser := elsewhere(bea, personalOf("bea@example.com"))
 	guess := w.typed("ana@mail.example")
 	guess.Password = "guess"
 	for range service.RefusedPasswordsForTest {
-		_, err := guesser.Add(t.Context(), guess)
+		_, err := w.proved(t, guesser).Add(t.Context(), guess)
 		wantWord(t, "a guess", err, service.SignedInLoginRefused)
 	}
-	_, err := guesser.Add(t.Context(), guess)
+	_, err := w.proved(t, guesser).Add(t.Context(), guess)
 	wantWord(t, "a sixth guess", err, service.SignedInRateLimited)
 	// Ana's mailbox signs in as the login Bea guessed at, at that server.
 	if _, err := w.personal(t).ReplacePassword(t.Context(), w.mine, "hunter2"); err != nil {
@@ -1096,6 +1125,45 @@ func TestAnAddWithNoTextInATeamIsLinkedWithItsSyncOff(t *testing.T) {
 	}
 }
 
+func TestATextSaysNothingOfAWorkspaceToWhoeverMayNotLinkThere(t *testing.T) {
+	// A word about the text is told only to somebody whose place allows the
+	// link: to anybody else it would say that the workspace exists, and
+	// whether it is a team, or hide why they are refused.
+	w := newElsewhere(t)
+	bea := w.followed(t, "bea@example.com")
+	w.apply(t, document("bea@example.com", 1))
+	cy := w.followed(t, "cy@example.com")
+	w.apply(t, document("cy@example.com", 1, inTeam(workspace.RoleMember, 1)))
+	hers := personalOf("ana@example.com")
+	current := w.consent().Sync
+	asked := func(what string, in service.SignedIn, word service.SignedInRefusal, why error) {
+		t.Helper()
+		for _, text := range []*string{nil, new(""), new("2020-01-first"), &current} {
+			form, name := w.typed("new@mail.example"), what+", with no text"
+			if form.SyncConsentVersion = text; text != nil {
+				name = fmt.Sprintf("%s, with the text %q", what, *text)
+			}
+			_, err := w.proved(t, in).Add(t.Context(), form)
+			refused := wantWord(t, name, err, word)
+			if why != nil && said(refused.Err) != said(why) {
+				t.Errorf("%s: it says %q, want %q", name, said(refused.Err), said(why))
+			}
+		}
+	}
+	_, err := w.proved(t, elsewhere(bea, "nowhere")).Add(t.Context(), w.typed("new@mail.example"))
+	nowhere := wantWord(t, "a workspace that is not there", err, service.SignedInNotFound).Err
+	asked("a workspace that is not there", elsewhere(bea, "nowhere"), service.SignedInNotFound, nowhere)
+	asked("somebody outside the team", elsewhere(bea, dirTeamID), service.SignedInNotFound, nowhere)
+	asked("another person's own workspace", elsewhere(bea, hers), service.SignedInNotFound, nowhere)
+	asked("a member of the team", elsewhere(cy, dirTeamID), service.SignedInNotAuthorized, nil)
+	w.closeTeam(t, dirTeamID)
+	asked("a closed team's owner", elsewhere(w.ana, dirTeamID), service.SignedInTeamClosed, nil)
+	asked("somebody outside the closed team", elsewhere(bea, dirTeamID), service.SignedInNotFound, nowhere)
+	if n := w.dials.Load(); n != 0 {
+		t.Errorf("the mail server was dialled %d times", n)
+	}
+}
+
 func TestATextSentInAPersonalWorkspaceIsRefusedEvenEmpty(t *testing.T) {
 	w := newElsewhere(t)
 	for _, text := range []string{"", " ", w.consent().Sync, "2020-01-first"} {
@@ -1247,7 +1315,8 @@ func TestASessionsAnswersAreTheOnesItHadBefore(t *testing.T) {
 	// An add and a new password run through the same act as one of a person
 	// signed in elsewhere. What a session is asked, in which order, and every
 	// word it is answered with are written out here, as they were before that
-	// act was shared; the one new answer is an add's rate_limited, at the end.
+	// act was shared; the one new answer is an add's rate_limited, at the end, and
+	// both say since then that the person's own logins count, at any server.
 	hook, gate := &freshHook{}, &linkGateHook{}
 	f := newFixtureWith(t, fixtureOptions{source: workspace.Platform(), freshness: hook, linkGate: gate,
 		now: providertest.NewClock(time.Now()).Now})
@@ -1396,8 +1465,8 @@ func TestASessionsAnswersAreTheOnesItHadBefore(t *testing.T) {
 			t.Fatalf("a wrong new password: %v", err)
 		}
 	}
-	if got, want := said(give(ana, box, "hunter2")()), "rate_limited, 13s: the mail server refused too many passwords for this "+
-		"mailbox; nothing was changed, wait before giving another"; got != want {
+	if got, want := said(give(ana, box, "hunter2")()), "rate_limited, 13s: too many logins were refused by mail servers "+
+		"lately, or never answered; nothing was changed, wait before giving another password"; got != want {
 		t.Errorf("a sixth new password: %q, want %q", got, want)
 	}
 
@@ -1442,8 +1511,8 @@ func TestASessionsAnswersAreTheOnesItHadBefore(t *testing.T) {
 			t.Fatalf("a wrong add: %v", err)
 		}
 	}
-	if got, want := said(wrong()), "rate_limited, 13s: mail servers refused too many passwords lately; nothing was added, "+
-		"wait before trying again"; got != want {
+	if got, want := said(wrong()), "rate_limited, 13s: too many logins were refused by mail servers lately, or never "+
+		"answered; nothing was added, wait before trying again"; got != want {
 		t.Errorf("a sixth add: %q, want %q", got, want)
 	}
 }
@@ -1618,6 +1687,16 @@ func TestAMailServersAnswersAreToldApartForSomebodySignedInElsewhere(t *testing.
 	w := newElsewhere(t)
 	offHost, offPort := w.imapOff(t)
 	awayHost, awayPort := closedPort(t)
+	// What listens there speaks first, and never as an IMAP server that will
+	// take a login.
+	greets := func(greeting string) (string, int) {
+		return splitHostPort(t, providertest.NewScriptedIMAP(t, greeting, func(tag, _ string) string {
+			return tag + " NO Login failed\r\n"
+		}).Addr)
+	}
+	popHost, popPort := greets("+OK POP3 ready")
+	smtpHost, smtpPort := greets("220 mail.example ESMTP")
+	byeHost, byePort := greets("* BYE Too many connections")
 	for _, c := range []struct {
 		name string
 		host string
@@ -1625,11 +1704,14 @@ func TestAMailServersAnswersAreToldApartForSomebodySignedInElsewhere(t *testing.
 		word service.SignedInRefusal
 	}{
 		{"nobody there", awayHost, awayPort, service.SignedInConnectFailed},
+		{"a POP3 server", popHost, popPort, service.SignedInConnectFailed},
+		{"an SMTP server", smtpHost, smtpPort, service.SignedInConnectFailed},
+		{"a goodbye for a greeting", byeHost, byePort, service.SignedInConnectFailed},
 		// It says nothing of the password; what to do is the same, look at
 		// the mailbox's own settings and type it again.
 		{"IMAP turned off", offHost, offPort, service.SignedInLoginRefused},
 	} {
-		// Neither spends a try, however often.
+		// None spends a try, however often.
 		for range service.RefusedLoginsForTest + 1 {
 			form := w.typed("new@mail.example")
 			form.Servers.IMAPHost, form.Servers.IMAPPort = c.host, c.port
@@ -1648,6 +1730,96 @@ func TestAMailServersAnswersAreToldApartForSomebodySignedInElsewhere(t *testing.
 	}
 	if n := w.stored(t, "new@mail.example"); n != 0 {
 		t.Errorf("%d mailboxes stored", n)
+	}
+}
+
+func TestAGuessIsCountedHoweverItsServerAnswersIt(t *testing.T) {
+	// Every one of these was sent the password, and says nothing that makes
+	// it right: read as a missing folder or a server that asks for time, it
+	// would be told as a server not reached, and cost nothing.
+	for _, c := range []struct {
+		answer string
+		word   service.SignedInRefusal
+	}{
+		{"%s NO Login incorrect, please try again\r\n", service.SignedInLoginRefused},
+		{"%s NO Mailbox does not exist\r\n", service.SignedInLoginRefused},
+		{"%s NO session expired\r\n", service.SignedInLoginRefused},
+		// What is no IMAP answers nothing, and a login nobody answered counts.
+		{"!!%.0s\r\n", service.SignedInConnectFailed},
+	} {
+		t.Run(c.answer, func(t *testing.T) {
+			w := newElsewhere(t, func(o *fixtureOptions) { o.now = providertest.NewClock(time.Now()).Now })
+			srv := providertest.NewScriptedIMAP(t, "* OK [CAPABILITY IMAP4rev1] scripted", func(tag, _ string) string {
+				return fmt.Sprintf(c.answer, tag)
+			})
+			host, port := splitHostPort(t, srv.Addr)
+			w.exec(t, `UPDATE accounts SET imap_host = ?, imap_port = ? WHERE id = ?`, host, port, w.box)
+			form := w.typed("new@mail.example")
+			form.Servers.IMAPHost, form.Servers.IMAPPort = host, port
+			for what, guess := range map[string]func() error{
+				"an add":         func() error { _, err := w.team(t).Add(t.Context(), form); return err },
+				"a new password": func() error { _, err := w.team(t).ReplacePassword(t.Context(), w.box, "guess"); return err },
+			} {
+				for range service.RefusedPasswordsForTest {
+					wantWord(t, what, guess(), c.word)
+				}
+				if refused := wantWord(t, "a sixth: "+what, guess(), service.SignedInRateLimited); refused.Started {
+					t.Errorf("a sixth: %s: it had begun", what)
+				}
+			}
+			if n := len(srv.Commands()); n != 2*service.RefusedPasswordsForTest {
+				t.Errorf("the mail server was sent %d logins", n)
+			}
+		})
+	}
+}
+
+func TestAnActWithNoTimeForItsLoginIsAskedAgainAndSpendsNothing(t *testing.T) {
+	// What came before the login took the act's time. That is no server that
+	// cannot be reached, and nothing was begun: it is asked again as it is.
+	w := newElsewhere(t)
+	hurried := func(do func(ctx context.Context) error) error {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		return do(ctx)
+	}
+	sealed := w.wasSealed(t)
+	for name, call := range signedInCalls {
+		for range service.RefusedLoginsForTest + 1 {
+			acts := w.team(t)
+			err := hurried(func(ctx context.Context) error { return call(ctx, w, acts) })
+			if refused := wantWord(t, name, err, service.SignedInTryAgain); refused.Started || refused.Retry <= 0 ||
+				!errors.Is(refused.Err, account.ErrNoTime) {
+				t.Fatalf("%s: started %v, retry %s (%v)", name, refused.Started, refused.Retry, refused.Err)
+			}
+		}
+	}
+	req := w.passwordAccount(t, "new@mail.example")
+	req.WorkspaceID = dirTeamID
+	for name, do := range map[string]func(ctx context.Context) error{
+		"an add": func(ctx context.Context) error {
+			_, err := w.svc.AddAccount(ctx, w.ana, keyed(w.ana, req))
+			return err
+		},
+		"a new password": func(ctx context.Context) error {
+			_, err := w.svc.ReplacePassword(ctx, w.ana, w.box, newPassword("hunter2"))
+			return err
+		},
+	} {
+		err := hurried(do)
+		if service.CodeOf(err) != service.CodeInternal || service.RetryAfterOf(err) <= 0 || !errors.Is(err, account.ErrNoTime) ||
+			!strings.Contains(service.MessageOf(err), "too little time") {
+			t.Errorf("%s, signed in here: %v (retry %s)", name, err, service.RetryAfterOf(err))
+		}
+	}
+	w.unwritten(t, "with no time left", sealed)
+	if n := w.dials.Load(); n != 0 {
+		t.Errorf("the mail server was dialled %d times", n)
+	}
+	for name, call := range signedInCalls {
+		if err := call(t.Context(), w, w.team(t)); err != nil {
+			t.Errorf("%s, with the time it needs: %v (%v)", name, err, errors.Unwrap(err))
+		}
 	}
 }
 

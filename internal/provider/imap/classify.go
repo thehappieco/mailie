@@ -145,6 +145,9 @@ func classifyAuth(err error, xo *xoauth2.Client, shape provider.AuthFailureShape
 	if imapOff(err) {
 		return wrap(provider.ErrNotConnected, err, "the server says IMAP is turned off for the account")
 	}
+	if xo == nil && refusesPassword(err, classified) {
+		return wrap(provider.ErrAuthFailed, err, "the server rejected the credentials")
+	}
 	// Exchange says only "NO AUTHENTICATE failed." A token that has simply
 	// expired and one that has been revoked look identical here, so the caller
 	// refreshes once and only then gives up — which is why this stays
@@ -161,10 +164,57 @@ func classifyAuth(err error, xo *xoauth2.Client, shape provider.AuthFailureShape
 	return classified
 }
 
+// refusesPassword reports whether what a server answered a LOGIN refuses the
+// name or the password it was sent. A tagged NO does, whatever else its words
+// would mean of another command ("mailbox does not exist", "session expired"),
+// unless it says something this package knows that is no refusal: too many
+// connections, throttling, a failure that will pass. "Try again" alone is none
+// where the reply names what was wrong: "login incorrect, please try again"
+// asks for another password, and whoever counts the wrong ones would count
+// none of them.
+func refusesPassword(err, classified error) bool {
+	var status *imap.Error
+	if !errors.As(err, &status) || status.Type != imap.StatusResponseTypeNo {
+		return false
+	}
+	for _, other := range []error{provider.ErrNotConnected, provider.ErrTooManyConnections, provider.ErrRateLimited} {
+		if errors.Is(classified, other) {
+			return false
+		}
+	}
+	lower := strings.ToLower(status.Error())
+	if !containsAny(lower, askedToRetry...) {
+		return true
+	}
+	return !containsAny(lower, willPass...) &&
+		(containsAny(lower, namesTheCredential...) || containsAny(lower, "incorrect", "invalid", "wrong"))
+}
+
+// unanswered is what a connection failed with before its server said anything
+// a login is judged by: in the place of its greeting, or once a login was sent
+// and before its tagged answer. Whatever words came with it refuse nothing, so
+// it is always a connection that closed, and one the server ended when it said
+// goodbye or hung up.
+func unanswered(err error) error {
+	classified := classify(err, nil)
+	switch {
+	case errors.Is(classified, provider.ErrConnClosed):
+	case statusOf(err) != nil:
+		classified = wrap(provider.ErrServerEnded, err, "the server refused the connection")
+	default:
+		classified = wrap(provider.ErrConnClosed, err, "the server did not answer as an imap server does")
+	}
+	return withoutReply(classified)
+}
+
 // askedToRetry is how servers say a failure will pass: Gmail's and Dovecot's
 // response codes, and the words Exchange uses when a backend is down
 // ("Server Unavailable. 15").
-var askedToRetry = []string{"[unavailable]", "[inuse]", "try again", "temporarily", "server unavailable"}
+var askedToRetry = append([]string{"try again"}, willPass...)
+
+// willPass is askedToRetry without the words that may ask for something else
+// than time.
+var willPass = []string{"[unavailable]", "[inuse]", "temporarily", "server unavailable"}
 
 // imapOff reports whether a server refused a sign-in because IMAP is turned
 // off for the account, or for its whole domain, which it says in words and no

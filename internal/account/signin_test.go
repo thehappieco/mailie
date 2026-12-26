@@ -164,30 +164,9 @@ func TestASlowServerOnAnAddLeavesTimeToStoreIt(t *testing.T) {
 	// caller's time: what stores the mailbox, or the password, is always
 	// left, and a caller still waiting is told of the server and not that
 	// its time ran out.
-	b := newPasswordBox(t)
-	silent := providertest.NewScriptedIMAP(t, "* OK [CAPABILITY IMAP4rev1] scripted", func(string, string) string { return "" })
-	host, port, err := net.SplitHostPort(silent.Addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	at, err := strconv.Atoi(port)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.db.Writer().ExecContext(t.Context(), `UPDATE accounts SET imap_port = ? WHERE id = ?`, at, b.id); err != nil {
-		t.Fatal(err)
-	}
-	for name, act := range map[string]func(context.Context) error{
-		"an add": func(ctx context.Context) error {
-			_, _, err := b.registry.Add(ctx, account.AddRequest{
-				Email: "bea@mail.example", Provider: provider.KindIMAP, Password: "right",
-				IMAPHost: host, IMAPPort: at, SMTPHost: host, SMTPPort: at,
-			})
-			return err
-		},
-		"a new password": func(ctx context.Context) error { return b.registry.ReplacePassword(ctx, b.id, "right", nil) },
-	} {
-		ctx, cancel := context.WithTimeout(t.Context(), account.PersistTimeoutForTest+2*time.Second)
+	_, acts := silentServer(t)
+	for name, act := range acts {
+		ctx, cancel := context.WithTimeout(t.Context(), account.PersistTimeoutForTest+account.LeastLoginForTest+time.Second)
 		err := act(ctx)
 		deadline, _ := ctx.Deadline()
 		left := time.Until(deadline)
@@ -202,6 +181,55 @@ func TestASlowServerOnAnAddLeavesTimeToStoreIt(t *testing.T) {
 			t.Errorf("%s: %v are left to store it, want about %v", name, left, account.PersistTimeoutForTest)
 		}
 		cancel()
+	}
+}
+
+// silentServer is a mail server that greets and then says nothing, and both
+// acts that log in to it with a password somebody typed.
+func silentServer(t *testing.T) (*providertest.ScriptedIMAP, map[string]func(context.Context) error) {
+	t.Helper()
+	b := newPasswordBox(t)
+	silent := providertest.NewScriptedIMAP(t, "* OK [CAPABILITY IMAP4rev1] scripted", func(string, string) string { return "" })
+	host, port, err := net.SplitHostPort(silent.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Writer().ExecContext(t.Context(), `UPDATE accounts SET imap_port = ? WHERE id = ?`, at, b.id); err != nil {
+		t.Fatal(err)
+	}
+	return silent, map[string]func(context.Context) error{
+		"an add": func(ctx context.Context) error {
+			_, _, err := b.registry.Add(ctx, account.AddRequest{
+				Email: "bea@mail.example", Provider: provider.KindIMAP, Password: "right",
+				IMAPHost: host, IMAPPort: at, SMTPHost: host, SMTPPort: at,
+			})
+			return err
+		},
+		"a new password": func(ctx context.Context) error { return b.registry.ReplacePassword(ctx, b.id, "right", nil) },
+	}
+}
+
+func TestALoginWithNoTimeLeftIsNeverBegunAndSaysNothingOfTheServer(t *testing.T) {
+	// The time that stores what a login proves is never the login's, so a
+	// caller with little more than it has none for a login: cut short at
+	// once, it would be told as a server that did not answer.
+	silent, acts := silentServer(t)
+	for name, act := range acts {
+		for _, left := range []time.Duration{account.PersistTimeoutForTest / 2, account.PersistTimeoutForTest + account.LeastLoginForTest/2} {
+			ctx, cancel := context.WithTimeout(t.Context(), left)
+			err := act(ctx)
+			cancel()
+			if !errors.Is(err, account.ErrNoTime) || errors.Is(err, account.ErrUnreachable) || errors.Is(err, provider.ErrLoginUnanswered) {
+				t.Errorf("%s with %v left: %v, want ErrNoTime alone", name, left, err)
+			}
+		}
+	}
+	if sent := silent.Commands(); len(sent) != 0 {
+		t.Errorf("the mail server was sent %q", sent)
 	}
 }
 

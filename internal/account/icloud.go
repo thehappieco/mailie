@@ -34,9 +34,11 @@ const (
 )
 
 // IsICloud reports whether an account is iCloud Mail: generic IMAP on
-// Apple's server.
+// Apple's server, however its name is written (provider.IsGmailServer reads
+// Google's the same way).
 func (a Account) IsICloud() bool {
-	return a.Provider == provider.KindIMAP && strings.EqualFold(a.IMAPHost, icloudIMAPHost)
+	host := strings.TrimSuffix(strings.TrimSpace(a.IMAPHost), ".")
+	return a.Provider == provider.KindIMAP && strings.EqualFold(host, icloudIMAPHost)
 }
 
 // ProviderName is the provider an account is presented as: its kind, or

@@ -412,8 +412,13 @@ var (
 	// IMAP (provider.ErrNotConnected, which it wraps): nothing it says of the
 	// password, which is asked again as it is once IMAP is turned on.
 	ErrIMAPOff = errors.New("account: the mail server says IMAP is turned off for the account")
-	// ErrUnreachable is a mail server that could not be found or reached.
+	// ErrUnreachable is a mail server that could not be found or reached, or
+	// that did not answer the login.
 	ErrUnreachable = errors.New("account: the mail server could not be reached")
+	// ErrNoTime is a login that was not begun: too little of the caller's own
+	// time was left for it (TimeToProve). It says nothing of the mail server,
+	// which was asked nothing.
+	ErrNoTime = errors.New("account: too little time was left to log in to the mail server")
 	// ErrPrivateHost is a host on a loopback, private or link-local network,
 	// which this daemon does not connect to unless told it may.
 	ErrPrivateHost = errors.New("account: the mail server is on a private network")
@@ -606,6 +611,11 @@ func (r *Registry) Add(ctx context.Context, req AddRequest) (Account, *AuthFlow,
 		return Account{}, nil, err
 	}
 
+	if a.AuthKind == "password" {
+		if err := TimeToProve(ctx); err != nil {
+			return Account{}, nil, err
+		}
+	}
 	// Resolving its hosts, dialing and logging in together. The caller's own
 	// time is never all spent on a server that is slow to answer: what is
 	// left stores the mailbox once it did.
@@ -717,9 +727,10 @@ func (r *Registry) checkLogin(ctx context.Context, a Account, password, said str
 // would stop a mailbox that works, or leave a refused one refused. A refused
 // login is ErrLoginRefused, one the server answered by saying that IMAP is
 // turned off for the account ErrIMAPOff, and one that could not run, the wait
-// for the mailbox's interactive connection included, ErrUnreachable; none
-// stores anything. check runs first in the write that stores the password,
-// under that write's own context.
+// for the mailbox's interactive connection included, ErrUnreachable; one that
+// ctx leaves no time for is not begun, ErrNoTime. None stores anything. check
+// runs first in the write that stores the password, under that write's own
+// context.
 //
 // The login takes the place of the engine's interactive connection
 // (CheckGrantsIn), as proving a grant does: never a fourth beside a running
@@ -743,6 +754,9 @@ func (r *Registry) ReplacePassword(ctx context.Context, accountID, password stri
 // provePassword logs in once with a mailbox's new password, in its
 // interactive slot.
 func (r *Registry) provePassword(ctx context.Context, a Account, password string) error {
+	if err := TimeToProve(ctx); err != nil {
+		return err
+	}
 	checkCtx, cancel := proofContext(ctx)
 	defer cancel()
 	login := func(ctx context.Context) error {
@@ -1375,6 +1389,22 @@ func proofContext(ctx context.Context) (context.Context, context.CancelFunc) {
 		deadline = outer.Add(-persistTimeout)
 	}
 	return context.WithDeadline(ctx, deadline)
+}
+
+// leastLogin is the least time a password's login is begun with: a connection,
+// its handshake and a login at a server far away. Past it a login would be cut
+// short here and told as a server that did not answer.
+const leastLogin = 3 * time.Second
+
+// TimeToProve refuses, as ErrNoTime, a context whose deadline leaves less than
+// leastLogin beside what storing a proved password needs (proofContext). A
+// caller who counts tries, or says whether anything was begun, asks before it
+// starts; Add and ReplacePassword ask again.
+func TimeToProve(ctx context.Context) error {
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < persistTimeout+leastLogin {
+		return ErrNoTime
+	}
+	return nil
 }
 
 // proveGrant is checkGrant logging what it proves for as subject and id: an

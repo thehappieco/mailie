@@ -133,6 +133,43 @@ func TestOneLoginHasOneBucketHoweverItIsSpelt(t *testing.T) {
 	}
 }
 
+func TestAnAccountOfApplesHasOneBucketHoweverItsServerAndItsLoginAreSpelt(t *testing.T) {
+	// Apple's server takes a name with any of its domains, or alone, and is
+	// one server under each spelling of its name.
+	clock := providertest.NewClock(time.Now())
+	l := service.NewLoginTriesForTest(clock.Now)
+	add := func(server, email, login string) account.AddRequest {
+		return account.AddRequest{Provider: provider.KindIMAP, ICloud: server == "", Email: email, LoginUser: login, IMAPHost: server}
+	}
+	spelt := []account.AddRequest{
+		add("", "ana@icloud.com", ""),
+		add("imap.mail.me.com.", "ana@icloud.com", ""),
+		add("IMAP.mail.me.com", "Ana@Me.com", ""),
+		add("", "ana@family.example", "ana@mac.com"),
+		add(" imap.mail.me.com. ", "ana@family.example", " ANA "),
+	}
+	asked := func(i int, req account.AddRequest) service.LoginTryForTest {
+		// Each guess by somebody else, as a person's own bucket would hide it.
+		return service.AddTryForTest(service.Principal{UserID: fmt.Sprintf("usr_%d", i)}, req)
+	}
+	for i, req := range spelt {
+		refusedTries(t, l, asked(i, req), 1)
+	}
+	for i, req := range spelt {
+		if allowed(l, asked(i, req)) {
+			t.Errorf("a sixth guess, as %q or %q at %q, is allowed", req.LoginUser, req.Email, req.IMAPHost)
+		}
+	}
+	for i, req := range []account.AddRequest{
+		add("", "bob@icloud.com", ""), add("", "ana@family.example", ""), add("imap.mail.example", "ana@icloud.com", ""),
+		add("imap.mail.example", "ana@icloud.com", "ana"),
+	} {
+		if !allowed(l, asked(i, req)) {
+			t.Errorf("%q or %q at %q waits for a bucket that is not its own", req.LoginUser, req.Email, req.IMAPHost)
+		}
+	}
+}
+
 func TestATryThatNeverSettlesStaysSpent(t *testing.T) {
 	clock := providertest.NewClock(time.Now())
 	l := service.NewLoginTriesForTest(clock.Now)
