@@ -112,12 +112,14 @@ func (d *daemon) wait() error {
 	return d.err
 }
 
-// daemonStart bounds how long a test waits for a daemon to answer on a fresh data
-// directory. It is a liveness bound, not a guarantee any test names: under the
-// race detector the start runs every migration from the first, and since 0030's
-// usage triggers every new SQLite connection parses a schema twice the size, so a
-// slow CI runner has taken past 10 s.
-const daemonStart = 30 * time.Second
+// daemonStart bounds how long a test gives a daemon to answer on a fresh data
+// directory, or to refuse to start on one. It is a liveness bound, not a
+// guarantee any test names: under the race detector the start runs every
+// migration from the first, and since 0030's usage triggers every new SQLite
+// connection parses a schema twice the size, so a loaded machine has taken past
+// 10 s. Nothing waits it out when the daemon does as it should: an answer, a
+// refusal or a daemon that returned ends the wait at once.
+const daemonStart = 60 * time.Second
 
 // startDaemon runs the daemon with opts until the test stops it, or ends,
 // and returns once it answers.
@@ -470,8 +472,9 @@ func TestAnExtensionRouteCannotNameAHostWhichWouldOutrankEveryCoreRoute(t *testi
 		return nil
 	}
 	// Bounded: a daemon that started would otherwise serve until the test
-	// ends.
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	// ends. By the time a start may take, never less: the route is refused
+	// only once the migrations ran.
+	ctx, cancel := context.WithTimeout(t.Context(), daemonStart)
 	defer cancel()
 	err := Run(ctx, cfg, obs.NewLoggerTo(io.Discard, "info", "text"), Options{Extensions: []Extension{hosted}})
 	if !errors.Is(err, ErrRoute) || !strings.Contains(err.Error(), "example.com/{path...}") {

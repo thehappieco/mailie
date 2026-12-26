@@ -137,7 +137,8 @@ workspace_members(workspace_id, user_id, role, status, created_at, updated_at)  
   that are still waiting: each was made under a standing they may no longer have. Being made an
   owner or an admin takes a stored `manage` away (the role gives it; a schema trigger does it, and
   a grant that held nothing else goes); losing that role ends the consent attempts they started on
-  the team's mailboxes.
+  the team's mailboxes, and a mailbox that waited for one says so
+  ([Who may change a grant](#who-may-change-a-grant)).
 - A personal workspace's single membership never changes; the operator workspace has none. A
   trigger refuses a membership in the operator workspace, and one in a personal workspace for
   anyone but its person, beside the repository's own check.
@@ -233,13 +234,14 @@ authorize a provider's mailbox again, under the same rule (`PUT /v1/accounts/{id
 key; a removed mailbox and one of a closed team are `404`. The freshness hook is asked about a
 team's (`reauthorize`), outside every write, and who may is asked again after it, before anything is
 dialled, and once more in the write. One IMAP login proves the password before it replaces the old
-one, in the mailbox's interactive slot, so three connections stay the most it holds; a refused one
-and one that could not be checked are answered apart, and neither changes anything. The write that
+one, in the mailbox's interactive slot, so three connections stay the most it holds; a refused one,
+one the server answers by saying that IMAP is turned off for the mailbox (`account.ErrIMAPOff`) and
+one that could not be checked are answered apart, and none changes anything. The write that
 stores it also ends what the old password's refusals left, and touches nothing of the mailbox's
 consent, pause, hold, index, key or grants; nobody is told and nothing is journaled, as for a new
 grant. After five refused ones a mailbox takes no other for a while (`rate_limited`, five a minute),
-and its mail server is asked nothing; a password that works, or that could not be checked, never
-counts ([`console.md`](console.md#a-new-password)).
+and its mail server is asked nothing; a password that works, one given while IMAP is turned off and
+one that could not be checked never count ([`console.md`](console.md#a-new-password)).
 
 Removing a mailbox repeats its id (`DELETE /v1/accounts/{id}?confirm=<id>`), or nothing is removed
 (`400`). A team's mailbox is its owners' to remove, a personal one its person's, an operator one the
@@ -422,7 +424,10 @@ reopens, and nothing it holds is lost meanwhile.
   what.
 - **Closing it ends** the invites into it still waiting (they expire) and the consent attempts on
   its mailboxes (their rows go; one already past its row stores nothing, since nobody manages a
-  closed team's mailbox). Neither comes back when it reopens.
+  closed team's mailbox). Neither comes back when it reopens. A mailbox that had connected and waited
+  for one says `error`, `the authorization attempt expired`, in the transaction that closes the team,
+  not once it reopens: that gives nobody anything, which is all the schema refuses in a closed team,
+  and reopened it asks to be authorized again.
 - **Reopened, it is as it was**: its mailboxes reach whoever holds them, catch up, and its keys
   reach what they hold.
 
@@ -903,7 +908,13 @@ included: these routes take a session or the operator's key.
    owner or an admin it is `400` ("owners and admins manage every team mailbox by their role").
    Losing `manage` ends, in the same transaction, the consent attempts the person started on that
    mailbox (`oauth_pending`); a demotion, leaving the team, a held membership and its closing end
-   the links at the provider the person started into it (`oauth_links`). A change that adds a flag
+   the links at the provider the person started into it (`oauth_links`). Whatever ends an attempt
+   with its starter — these, their disable, suspension or deletion, their team closing — ends it on
+   its mailbox in the same write (`store.EndAttemptsTx`): a live one that connected once and waits
+   for no other attempt says `error`, `the authorization attempt expired`, journaled as any other
+   change of its state (`account.state`). One that never connected stays `pending_auth`, as before
+   anybody started one. An attempt of somebody else's still finishing, its row taken, goes on: if it
+   works, the mailbox is `active`. A change that adds a flag
    records when (`raised_at`, migration 0029), which a request an extension carries to take flags
    away compares with ([Acts an extension runs for a person](#acts-an-extension-runs-for-a-person));
    one that says what it was drawn from (`from`) is refused, `409`, unless the grant holds exactly
@@ -1439,8 +1450,8 @@ holds there. Instead:
   workspace the caller is not an active member of is `404` (for a key, any workspace but its own,
   or for a carried-over key one it holds no mailbox in); with `account` as well, the account must
   be in that workspace.
-- The console keeps the current workspace itself (per tab, remembered for each person in local
-  storage) and passes `?workspace=` so a view never fetches another workspace's data
+- The console keeps the current workspace itself (per tab, remembered in local storage for the
+  person signed in) and passes `?workspace=` so a view never fetches another workspace's data
   ([`console.md`](console.md), "Workspaces in the console's core").
 
 ## Events
@@ -3062,7 +3073,10 @@ Test names state the guarantee. At least:
   `TestASubscriptionToAnInboxTheKeyCanNoLongerReadIsDropped`;
   `TestStorageCountsOnlyTheMailboxesTheCallerMayRead`.
 - Consent attempts: `TestAConsentFinishingAfterItsStarterStoppedManagingTheMailboxStoresNoGrant`;
-  `TestLosingManageOfAMailboxEndsTheConsentAttemptsStartedOnIt`.
+  `TestLosingManageOfAMailboxEndsTheConsentAttemptsStartedOnIt`;
+  `TestAnAttemptThatEndsWithWhatItsStarterMayDoIsSaidByTheMailboxThatWaited`;
+  `TestATeamHearsAtOnceThatAnAuthorizationEndedWithWhoStartedIt`;
+  `TestAnAttemptFinishingWhenANewerOneIsDroppedStillSaysHowItEnded`.
 - Use: `TestActingNeedsTheActorsConsentAndTheActFlag`;
   `TestAMailboxKeptStoppedWithItsIndexIsNotChangedByARefusedAction`;
   `TestAnActionCutShortWhenItsMailboxStopsSyncingNeverSaysTheServerIsUnchanged`;

@@ -18,6 +18,7 @@ import (
 	"golang.org/x/oauth2/microsoft"
 
 	"github.com/thehappieco/mailie/internal/provider"
+	"github.com/thehappieco/mailie/internal/store"
 )
 
 // Scopes each provider requires.
@@ -284,7 +285,7 @@ var (
 // a redirect URL.
 const (
 	ReasonDeclined       = "consent was declined"
-	ReasonExpired        = "the authorization attempt expired"
+	ReasonExpired        = store.ReasonAttemptExpired
 	ReasonRefused        = "the provider refused the authorization"
 	ReasonNoRefreshToken = "the provider issued no refresh token"
 	ReasonClientRejected = "the provider rejected this server's OAuth client"
@@ -614,12 +615,17 @@ func (s *loopbackServer) Wait(ctx context.Context) (loopbackResult, error) {
 }
 
 // Close stops the listener. A handler still waiting on the flow is released
-// first, so the shutdown does not wait out its timer.
+// first, so the shutdown does not wait out its timer. The listener is closed
+// by itself too: a shutdown closes only one the server has begun to serve,
+// which one closed as soon as it was opened may not have been yet.
 func (s *loopbackServer) Close() error {
 	s.closeOnce.Do(func() { close(s.closed) })
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return s.server.Shutdown(ctx)
+	err := s.server.Shutdown(ctx)
+	//nolint:errcheck // closed already, but for the one never served
+	_ = s.listener.Close()
+	return err
 }
 
 // startDevice begins the device-code flow.

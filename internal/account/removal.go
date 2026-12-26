@@ -206,7 +206,7 @@ func (r *Repository) recoverRemoved(ctx context.Context, req *store.Request, id,
 		}
 		// An authorization it waited for when it was removed ended with the
 		// removal, and nothing else would ever say so.
-		if _, evs, err = r.endInterruptedTx(ctx, tx, id); err != nil {
+		if _, evs, err = store.EndInterruptedTx(ctx, tx, []string{id}, at); err != nil {
 			return err
 		}
 		// A team mailbox syncs for its readers, and read passes only from

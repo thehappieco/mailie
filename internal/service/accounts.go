@@ -738,13 +738,16 @@ type ReplacePasswordRequest struct {
 //
 // The password logs in once before it replaces the old one
 // (account.Registry.ReplacePassword). One the mail server refuses is
-// bad_request, and one that could not be checked internal, "upstream: …",
-// with a Retry; neither changes anything. Past refusedPasswords refused ones
-// the mailbox takes no other for a while, rate_limited, and its server is
-// asked nothing. The write asks again who may, and ends what the old
-// password's refusals left; the mailbox's consent, pause, hold, index, key
-// and grants stay as they are. The answer is the mailbox as
-// GET /v1/accounts/{id} presents it to the caller.
+// bad_request, and so, in words of its own, is one it answered by saying that
+// IMAP is turned off for the mailbox (account.ErrIMAPOff in its cause), which
+// says nothing of the password; one that could not be checked is internal,
+// "upstream: …", with a Retry. None changes anything. Past refusedPasswords
+// refused ones, among which IMAP turned off never counts, the mailbox takes
+// no other for a while, rate_limited, and its server is asked nothing. The
+// write asks again who may, and ends what the old password's refusals left;
+// the mailbox's consent, pause, hold, index, key and grants stay as they are.
+// The answer is the mailbox as GET /v1/accounts/{id} presents it to the
+// caller.
 func (s *Service) ReplacePassword(ctx context.Context, p Principal, id string, req ReplacePasswordRequest) (Account, error) {
 	if err := refuseDelegated(p); err != nil {
 		return Account{}, err
@@ -772,7 +775,9 @@ func (s *Service) ReplacePassword(ctx context.Context, p Principal, id string, r
 		}
 	}
 	// Spent before the login, so that passwords given side by side cannot all
-	// be the last one allowed, and given back unless the server refused it.
+	// be the last one allowed, and given back unless the server refused it: a
+	// server that says IMAP is turned off refused no password
+	// (account.ErrIMAPOff), and the same one is given again once it is on.
 	if ok, wait := s.newPasswords.Allow(a.ID); !ok {
 		return Account{}, Retryable("the mail server refused too many passwords for this mailbox; nothing was changed, "+
 			"wait before giving another", wait, nil)
@@ -839,6 +844,9 @@ func fromNewPassword(err error) error {
 		return errNotPasswordAccount
 	case errors.Is(err, account.ErrLoginRefused):
 		return E(CodeBadRequest, "the mail server refused that password; nothing was changed", err)
+	case errors.Is(err, account.ErrIMAPOff):
+		return E(CodeBadRequest, "the mail server says IMAP is turned off for this mailbox; turn it on in the "+
+			"mailbox's own settings, then give the password again; nothing was changed", err)
 	case errors.Is(err, account.ErrPrivateHost):
 		return fromMailbox(err)
 	case errors.Is(err, account.ErrUnreachable):
@@ -1495,6 +1503,11 @@ func fromAccount(err error, what string) error {
 			"that mail server is on a loopback, private or link-local network, which this server does not connect to", err)
 	case errors.Is(err, account.ErrLoginRefused):
 		return E(CodeBadRequest, "the mail server refused that address and password", err)
+	case errors.Is(err, account.ErrIMAPOff):
+		// bad_request, as a refusal is, never a conflict: here that says the
+		// address is connected already.
+		return E(CodeBadRequest, "the mail server says IMAP is turned off for this address; turn it on in the "+
+			"mailbox's own settings, then connect it again", err)
 	case errors.Is(err, account.ErrUnreachable):
 		return E(CodeBadRequest, "the mail server could not be reached; check the host names and ports", err)
 	case errors.Is(err, account.ErrClientRejected):

@@ -99,6 +99,14 @@ func (b *Bus) Publish(evs ...Event) {
 	if len(evs) == 0 {
 		return
 	}
+	b.Wake()
+}
+
+// Wake is Publish for whoever knows that a transaction committed and not
+// whether it journalled anything: a change whose events were written far
+// below the caller that commits it. A subscriber woken for nothing reads the
+// journal once and finds nothing new.
+func (b *Bus) Wake() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, s := range b.subs {

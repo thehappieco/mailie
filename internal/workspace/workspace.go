@@ -485,10 +485,11 @@ func RequireOpenTx(ctx context.Context, tx *sql.Tx, workspaceID string) error {
 // is linked, granted, keyed or invited there (RequireOpenTx, and the
 // schema). Closing it also expires the invites into it still waiting, and
 // ends the consent attempts on its mailboxes and the links at the provider
-// into it: a redirect that comes back later is refused, and a listener or a
+// into it: a redirect that comes back later is refused, a listener or a
 // device poll the daemon runs finds nothing to store (ManagesTx refuses it
-// too). Reopening it gives back exactly what it had: an expired invite or an
-// ended attempt does not come back.
+// too), and a mailbox that waited for one says that it has to be authorized
+// again (store.EndAttemptsTx). Reopening it gives back exactly what it had:
+// an expired invite or an ended attempt does not come back.
 func (r *Repository) SetClosed(ctx context.Context, id string, closed bool) (changed bool, accounts []string, err error) {
 	now := r.now()
 	err = r.store.Write(ctx, func(tx *sql.Tx) error {
@@ -532,9 +533,11 @@ func SetClosedTx(ctx context.Context, tx *sql.Tx, id string, closed bool, now ti
 			WHERE workspace_id = ?2 AND used_at = 0 AND expires_at > ?1`, at, id); err != nil {
 			return false, nil, fmt.Errorf("workspace: expire the invites into the closed team: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_pending
-			WHERE account_id IN (SELECT id FROM accounts WHERE workspace_id = ?)`, id); err != nil {
-			return false, nil, fmt.Errorf("workspace: end the consent attempts of the closed team: %w", err)
+		// Its mailboxes say now, not once it reopens, that their
+		// authorization is over: nothing brings the attempt back, and that
+		// gives nobody anything, which is all a closed team refuses.
+		if _, err := store.EndAttemptsTx(ctx, tx, store.AttemptsOf{Workspace: id}, now); err != nil {
+			return false, nil, err
 		}
 		if err := store.EndLinksTx(ctx, tx, store.LinksOf{Into: id}); err != nil {
 			return false, nil, err

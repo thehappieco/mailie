@@ -154,13 +154,21 @@ var (
 // accessChanged records that read access may have changed for somebody. It
 // is called once the change has committed: an event decided before it is one
 // the caller could still read when it was decided.
+//
+// It also wakes whoever follows the journal: a change that took from somebody
+// what finishing a mailbox's authorization needs journaled, in its own
+// transaction, that the mailbox has to be authorized again
+// (store.EndAttemptsTx), and the repositories that wrote it publish nothing.
 func (s *Service) accessChanged() {
 	s.accessEpoch.Add(1)
 	s.accessMu.Lock()
-	defer s.accessMu.Unlock()
 	if s.accessCh != nil {
 		close(s.accessCh)
 		s.accessCh = nil
+	}
+	s.accessMu.Unlock()
+	if s.bus != nil {
+		s.bus.Wake()
 	}
 }
 

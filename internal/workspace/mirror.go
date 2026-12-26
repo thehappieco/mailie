@@ -324,12 +324,7 @@ func MirrorMemberTx(ctx context.Context, tx *sql.Tx, workspaceID, userID string,
 	if role == RoleMember && was != RoleMember {
 		// They managed the team's mailboxes by their role, and manage none
 		// of them now, nor link any into it.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_pending
-			WHERE owner_user_id = ? AND account_id IN (SELECT id FROM accounts WHERE workspace_id = ?)`,
-			userID, workspaceID); err != nil {
-			return false, fmt.Errorf("workspace: end the consent attempts of mailboxes no longer managed: %w", err)
-		}
-		if err := store.EndLinksTx(ctx, tx, store.LinksOf{StartedBy: userID, Into: workspaceID}); err != nil {
+		if err := endAuthorizationsTx(ctx, tx, workspaceID, userID, now); err != nil {
 			return false, err
 		}
 	}
@@ -402,12 +397,7 @@ func EndMembershipTx(ctx context.Context, tx *sql.Tx, workspaceID, userID string
 		if held != 0 {
 			return EndResult{Held: true, Kept: true}, nil
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_pending
-			WHERE owner_user_id = ? AND account_id IN (SELECT id FROM accounts WHERE workspace_id = ?)`,
-			userID, workspaceID); err != nil {
-			return EndResult{}, fmt.Errorf("workspace: end the consent attempts of a held membership: %w", err)
-		}
-		if err := store.EndLinksTx(ctx, tx, store.LinksOf{StartedBy: userID, Into: workspaceID}); err != nil {
+		if err := endAuthorizationsTx(ctx, tx, workspaceID, userID, now); err != nil {
 			return EndResult{}, err
 		}
 		if err := expireInvitesByTx(ctx, tx, workspaceID, userID, at); err != nil {
@@ -427,7 +417,7 @@ func EndMembershipTx(ctx context.Context, tx *sql.Tx, workspaceID, userID string
 	if err != nil {
 		return EndResult{}, err
 	}
-	if err := leaveTx(ctx, tx, workspaceID, userID); err != nil {
+	if err := leaveTx(ctx, tx, workspaceID, userID, now); err != nil {
 		return EndResult{}, err
 	}
 	if err := expireInvitesByTx(ctx, tx, workspaceID, userID, at); err != nil {

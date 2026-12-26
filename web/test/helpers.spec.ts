@@ -315,8 +315,17 @@ describe('failure text', () => {
     locale.value = 'pt'
     expect(describeFailure({ op: 'test-login-icloud', code: 'bad_request' })).toBe('O iCloud recusou o acesso. Confira o endereço e se você usou uma senha específica de app, e não a senha da sua Conta Apple.')
   })
+  it('names IMAP turned off where a password was refused, in every language: the code says no more than that', () => {
+    const says = { en: 'IMAP is turned on for this mailbox.', pt: 'o IMAP está ativado para esta caixa de email.', es: 'IMAP esté activado para este buzón.', fr: 'IMAP est activé pour cette boîte mail.', de: 'IMAP für dieses Postfach aktiviert ist.' }
+    for (const language of ['en', 'pt', 'es', 'fr', 'de'] as const) {
+      locale.value = language
+      for (const op of ['test-login', 'replace-password'] as const) expect(describeFailure({ op, code: 'bad_request' }), `${op} ${language}`).toContain(says[language])
+      // iCloud has no switch to turn on.
+      expect(describeFailure({ op: 'test-login-icloud', code: 'bad_request' }), language).not.toContain('IMAP')
+    }
+  })
   it('tells a new password the mail server refused from one that could not be checked, and from one that may have been saved', () => {
-    expect(describeFailure({ op: 'replace-password', code: 'bad_request' })).toBe('The mail server refused this password, so nothing was changed. Check it, and that it is an app password if your provider needs one.')
+    expect(describeFailure({ op: 'replace-password', code: 'bad_request' })).toBe('The mail server did not accept the sign-in with this password, so nothing was changed. Check the password, that it is an app password if your provider needs one, and that IMAP is turned on for this mailbox.')
     expect(describeFailure({ op: 'replace-password', code: 'internal', retryAfter: 30 })).toBe('Mailie could not check this password right now, so nothing was changed. Try again in a moment.')
     expect(describeFailure({ op: 'replace-password', code: 'password_too_long' })).toBe('This password is too long, so it was not checked and nothing was changed. Check what you pasted.')
     expect(describeFailure({ op: 'replace-password', code: 'rate_limited', retryAfter: 13 })).toBe('Too many attempts. Wait a minute and try again.')

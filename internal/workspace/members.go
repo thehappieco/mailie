@@ -3,7 +3,6 @@ package workspace
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -238,7 +237,8 @@ func (r *Repository) SetMember(ctx context.Context, workspaceID, userID string, 
 			return Member{}, err
 		}
 	}
-	now := r.now().Unix()
+	at := r.now()
+	now := at.Unix()
 	var out Member
 	err := r.store.Write(ctx, func(tx *sql.Tx) error {
 		w, err := GetTx(ctx, tx, workspaceID)
@@ -273,7 +273,7 @@ func (r *Repository) SetMember(ctx context.Context, workspaceID, userID string, 
 			if err := requireNotLastReaderInTx(ctx, tx, workspaceID, userID); err != nil {
 				return err
 			}
-			if err := leaveTx(ctx, tx, workspaceID, userID); err != nil {
+			if err := leaveTx(ctx, tx, workspaceID, userID, at); err != nil {
 				return err
 			}
 		}
@@ -281,12 +281,7 @@ func (r *Repository) SetMember(ctx context.Context, workspaceID, userID string, 
 			// They managed the team's mailboxes by their role, and manage
 			// none of them now: they hold no stored manage, which the role
 			// took away when they got it. Nor do they link mailboxes into it.
-			if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_pending
-				WHERE owner_user_id = ? AND account_id IN (SELECT id FROM accounts WHERE workspace_id = ?)`,
-				userID, workspaceID); err != nil {
-				return fmt.Errorf("workspace: end the consent attempts of mailboxes no longer managed: %w", err)
-			}
-			if err := store.EndLinksTx(ctx, tx, store.LinksOf{StartedBy: userID, Into: workspaceID}); err != nil {
+			if err := endAuthorizationsTx(ctx, tx, workspaceID, userID, at); err != nil {
 				return err
 			}
 		}
@@ -316,7 +311,8 @@ func (r *Repository) SetMember(ctx context.Context, workspaceID, userID string, 
 // active owner (ErrLastOwner) and the last reader of one of the team's
 // mailboxes (ErrLastReader).
 func (r *Repository) RemoveMember(ctx context.Context, workspaceID, userID string, check Check) error {
-	now := r.now().Unix()
+	at := r.now()
+	now := at.Unix()
 	return r.store.Write(ctx, func(tx *sql.Tx) error {
 		w, err := GetTx(ctx, tx, workspaceID)
 		if err != nil {
@@ -338,7 +334,7 @@ func (r *Repository) RemoveMember(ctx context.Context, workspaceID, userID strin
 		if err := requireNotLastReaderInTx(ctx, tx, workspaceID, userID); err != nil {
 			return err
 		}
-		if err := leaveTx(ctx, tx, workspaceID, userID); err != nil {
+		if err := leaveTx(ctx, tx, workspaceID, userID, at); err != nil {
 			return err
 		}
 		if err := expireInvitesByTx(ctx, tx, workspaceID, userID, now); err != nil {
@@ -373,16 +369,9 @@ func expireInvitesByTx(ctx context.Context, tx *sql.Tx, workspaceID, userID stri
 // attempts they started on its mailboxes and the links at the provider they
 // started into it, and the team's invites still waiting for their address.
 // The last-reader rule is the caller's to have checked.
-func leaveTx(ctx context.Context, tx *sql.Tx, workspaceID, userID string) error {
-	// Whatever consent attempt they started on a mailbox here ends: they
-	// manage none of them any more (dropAttemptsTx). So does every link
-	// they started into it: they link nothing into it any more.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_pending
-		WHERE owner_user_id = ? AND account_id IN (SELECT id FROM accounts WHERE workspace_id = ?)`,
-		userID, workspaceID); err != nil {
-		return fmt.Errorf("workspace: end the consent attempts of mailboxes no longer managed: %w", err)
-	}
-	if err := store.EndLinksTx(ctx, tx, store.LinksOf{StartedBy: userID, Into: workspaceID}); err != nil {
+func leaveTx(ctx context.Context, tx *sql.Tx, workspaceID, userID string, at time.Time) error {
+	// They manage no mailbox here any more, and link none into it.
+	if err := endAuthorizationsTx(ctx, tx, workspaceID, userID, at); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM mailbox_access WHERE workspace_id = ? AND user_id = ?`,
@@ -407,25 +396,31 @@ func leaveTx(ctx context.Context, tx *sql.Tx, workspaceID, userID string) error 
 	return nil
 }
 
-// dropAttemptsTx ends the consent attempts a person started on mailboxes they
-// no longer manage: the pending rows, so a redirect that comes back later is
-// refused and a listener or device poll the daemon runs for one finds nothing
-// to store. Storing a grant checks again, in its own transaction, that its
-// starter still manages the mailbox (ManagesTx), which also covers an attempt
-// already past this point.
-func dropAttemptsTx(ctx context.Context, tx *sql.Tx, userID string, accountIDs ...string) error {
-	if len(accountIDs) == 0 {
-		return nil
+// endAuthorizationsTx ends what a person started and may no longer finish in a
+// workspace: their consent attempts on its mailboxes, which they manage no
+// longer, and their links at the provider into it. Their pending rows go, so
+// a redirect that comes back later is refused and a listener or device poll
+// the daemon runs for one finds nothing to store, and a mailbox that waited
+// for one says that it has to be authorized again (store.EndAttemptsTx).
+// Storing a grant checks again, in its own transaction, that its starter
+// still manages the mailbox (ManagesTx), which also covers an attempt already
+// past this point.
+//
+// The events of the mailboxes it moves are in the journal once the caller's
+// transaction commits; whoever commits it wakes whoever follows the journal
+// (internal/service, accessChanged).
+func endAuthorizationsTx(ctx context.Context, tx *sql.Tx, workspaceID, userID string, at time.Time) error {
+	if _, err := store.EndAttemptsTx(ctx, tx, store.AttemptsOf{StartedBy: userID, Workspace: workspaceID}, at); err != nil {
+		return err
 	}
-	list, err := json.Marshal(accountIDs)
-	if err != nil {
-		return fmt.Errorf("workspace: encode ids: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_pending
-		WHERE owner_user_id = ? AND account_id IN (SELECT value FROM json_each(?))`, userID, string(list)); err != nil {
-		return fmt.Errorf("workspace: end the consent attempts of a mailbox no longer managed: %w", err)
-	}
-	return nil
+	return store.EndLinksTx(ctx, tx, store.LinksOf{StartedBy: userID, Into: workspaceID})
+}
+
+// endAttemptsOnTx is endAuthorizationsTx for one mailbox a person no longer
+// manages, whose workspace they are still a member of.
+func endAttemptsOnTx(ctx context.Context, tx *sql.Tx, userID, accountID string, at time.Time) error {
+	_, err := store.EndAttemptsTx(ctx, tx, store.AttemptsOf{StartedBy: userID, Mailbox: accountID}, at)
+	return err
 }
 
 // listIDs runs a query of one text column and returns its values.

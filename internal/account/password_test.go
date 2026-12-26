@@ -147,6 +147,47 @@ func TestARefusedPasswordStoresNothing(t *testing.T) {
 	}
 }
 
+func TestAPasswordGivenWhileIMAPIsTurnedOffIsNoRefusedPassword(t *testing.T) {
+	// The server says nothing of the password, which is given again as it is
+	// once IMAP is on: read as refused, a person would go and change it.
+	b := newPasswordBox(t)
+	off := providertest.NewScriptedIMAP(t, "* OK [CAPABILITY IMAP4rev1] scripted", func(tag, _ string) string {
+		return tag + " NO [ALERT] Your account is not enabled for IMAP use. (Failure)\r\n"
+	})
+	host, port, err := net.SplitHostPort(off.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	says := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, account.ErrIMAPOff) || !errors.Is(err, provider.ErrNotConnected) ||
+			errors.Is(err, account.ErrLoginRefused) || errors.Is(err, account.ErrUnreachable) {
+			t.Errorf("%s: %v, want ErrIMAPOff alone, with its cause", what, err)
+		}
+	}
+
+	_, _, err = b.registry.Add(t.Context(), account.AddRequest{
+		Email: "bea@mail.example", Provider: provider.KindIMAP, Password: "right",
+		IMAPHost: host, IMAPPort: at, SMTPHost: host, SMTPPort: at,
+	})
+	says("a first password", err)
+	if _, err := b.db.Writer().ExecContext(t.Context(),
+		`UPDATE accounts SET imap_host = ?, imap_port = ? WHERE id = ?`, host, at, b.id); err != nil {
+		t.Fatal(err)
+	}
+	says("a new password", b.registry.ReplacePassword(t.Context(), b.id, "right", nil))
+	if got := b.stored(); got != "old" {
+		t.Errorf("a password nobody proved was stored: %q", got)
+	}
+	if n := countOf(t, b.db, `SELECT count(*) FROM accounts`); n != 1 {
+		t.Errorf("%d mailboxes, want the one there was", n)
+	}
+}
+
 func TestAPasswordThatCouldNotBeCheckedStoresNothing(t *testing.T) {
 	t.Run("a server that is not there", func(t *testing.T) {
 		b := newPasswordBox(t)

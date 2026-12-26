@@ -480,8 +480,9 @@ the long form of this file.
   still holds a mailbox under it), which a purge of that mailbox deletes.
   Re-authorizing keeps the mailbox's scopes and `login_hint`. A password mailbox's new password
   (`Registry.ReplacePassword`) takes a new grant's path: one IMAP login proves it in the
-  interactive slot (a refusal is `ErrLoginRefused`, one that could not run `ErrUnreachable`, an
-  OAuth mailbox `ErrNotPassword`, none storing anything), then, under `grantMu`, `replacePassword`
+  interactive slot (a refusal is `ErrLoginRefused`, IMAP turned off for the account `ErrIMAPOff`, one
+  that could not run `ErrUnreachable`, an OAuth mailbox `ErrNotPassword`, none storing anything), then,
+  under `grantMu`, `replacePassword`
   stores it, the caller's check run first in that write, the mailbox built with the old one
   forgotten before and after it, and only then the waiting worker woken. A consent's grant that is its
   mailbox's first credential (read in the write that stores it, `saveGrant`) is told, once that
@@ -1019,13 +1020,26 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   waiting, unless a newer one was started since, open or finishing (`failAttempt`); one that cannot
   start leaves the open one as it was; and the start, before anything listens, ends the ones a stop
   cut off (`EndInterruptedAttempts`: once connected, `pending_auth`, no attempt open), as a recovery
-  does the one its removal did.
+  does the one its removal did. An attempt that goes with what its starter may do (a disable, a
+  suspension, a deletion, leaving the team, a demotion, `manage` taken, the team closing, a
+  directory's end or hold of a membership) goes through `store.EndAttemptsTx`, never a `DELETE` of its
+  own: in the caller's transaction it ends the attempt on each live mailbox that connected once and
+  has no other open (`error`, `ReasonExpired`, journaled), in a closed team too, and
+  `Service.accessChanged`, after the commit, wakes the bus (`events.Bus.Wake`), since
+  `internal/workspace` publishes nothing. A newer attempt dropped so hides no older one still
+  finishing (`Registry.newest` says whether this daemon took it). An attempt and its mailbox's
+  `pending_auth` are one write (`openFlow`), and what the daemon runs for one (a listener, a device
+  poll) is tied to it, never to the account: `open` takes the older one's out as it makes the new one
+  the newest, and `launch` registers nothing for one that is not the newest any more and ends it.
 - **A private account host is refused at dial time**, via `netguard.Control` on the IMAP and SMTP
   dialers, unless `MAIL_ACCOUNT_ALLOW_PRIVATE`. A password account logs in once before it is saved,
   and so does its new password (`PUT /v1/accounts/{id}/password`): whoever manages the mailbox gives
   it, with no step-up, the rule of authorizing one again; one refused and one that could not be
   checked are answered apart, and neither changes anything; past five refused (`refusedPasswords`,
-  a minute's too) the mailbox takes none for a while, `rate_limited`, its server asked nothing. An
+  a minute's too) the mailbox takes none for a while, `rate_limited`, its server asked nothing. A
+  server that says IMAP is turned off for the account (`provider.ErrNotConnected`) refused no
+  password: `account.ErrIMAPOff`, `bad_request` on both routes as a refusal is, in words of its own
+  and with the cause kept for `errors.Is`, never counted among the five. An
   `Account` says `password_refused`, and what the mailbox signs in as and where (`login`) only to
   whoever manages it.
 - **The console never shows the server's `message`**: it translates the `code`. The `state_reason`

@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/thehappieco/mailie/internal/events"
 	"github.com/thehappieco/mailie/internal/netguard"
 	"github.com/thehappieco/mailie/internal/provider"
 	imapprovider "github.com/thehappieco/mailie/internal/provider/imap"
@@ -86,13 +87,15 @@ type Registry struct {
 	// each account — a loopback listener or a device-code poll — so that
 	// removing the account or starting again can stop it. One per account:
 	// two would each hold a listener and each get a say in the account's
-	// state.
+	// state. It is the newest attempt's or there is none: open takes an
+	// older one's out as it makes another the newest, and launch puts in no
+	// other's.
 	waiting map[string]*waiter
-	// newest is the state of the last attempt started on each account since
-	// the daemon did, which alone may say how the account's authorization
-	// ended (fail). Written under attemptMu too, held from saving an attempt
-	// until it is the newest here. Taken before mu, never while holding it.
-	newest    map[string]string
+	// newest is the last attempt started on each account since the daemon
+	// did, which alone may say how the account's authorization ended (fail).
+	// Written under attemptMu too, held from saving an attempt until it is
+	// the newest here. Taken before mu, never while holding it.
+	newest    map[string]newestAttempt
 	attemptMu sync.Mutex
 
 	// ownerCheck is who may still have something stored for them; see
@@ -120,6 +123,16 @@ type Registry struct {
 	// proofWaits are the waits between a proof's tries: proofWaits, shorter
 	// only in the package's tests.
 	proofWaits []time.Duration
+}
+
+// newestAttempt is the last attempt started on an account.
+type newestAttempt struct {
+	// state is its OAuth state.
+	state string
+	// taken is whether this daemon took it, to finish it. One whose row is
+	// gone and was not taken here was dropped with whoever started it
+	// (store.EndAttemptsTx), and will never say how it ended.
+	taken bool
 }
 
 // waiter is one attempt the daemon is completing by itself.
@@ -214,7 +227,7 @@ func NewRegistry(ctx context.Context, repo *Repository, opts RegistryOptions) *R
 		mailboxes:       map[string]provider.Mailbox{},
 		sources:         map[string]*tokenSource{},
 		waiting:         map[string]*waiter{},
-		newest:          map[string]string{},
+		newest:          map[string]newestAttempt{},
 		linkTakeTimeout: LinkTakeTimeout,
 		proofWaits:      proofWaits,
 	}
@@ -393,6 +406,10 @@ func (r *Registry) Availability(kind provider.Kind) Availability {
 var (
 	// ErrLoginRefused is a mail server that refused the address and password.
 	ErrLoginRefused = errors.New("account: the mail server refused the login")
+	// ErrIMAPOff is a mail server that said the account may not be read over
+	// IMAP (provider.ErrNotConnected, which it wraps): nothing it says of the
+	// password, which is asked again as it is once IMAP is turned on.
+	ErrIMAPOff = errors.New("account: the mail server says IMAP is turned off for the account")
 	// ErrUnreachable is a mail server that could not be found or reached.
 	ErrUnreachable = errors.New("account: the mail server could not be reached")
 	// ErrPrivateHost is a host on a loopback, private or link-local network,
@@ -626,7 +643,7 @@ func (r *Registry) checkLogin(ctx context.Context, a Account, password, said str
 	}
 	session, err := mb.Open(ctx, provider.RoleInteractive)
 	if err != nil {
-		// The person sees only which of three answers it was; what the
+		// The person sees only which of the answers below it was; what the
 		// server said is for whoever has to explain it.
 		r.log.Warn(said,
 			"account", a.ID, "provider", a.ProviderName(), "class", provider.Class(err),
@@ -635,8 +652,9 @@ func (r *Registry) checkLogin(ctx context.Context, a Account, password, said str
 	switch {
 	case errors.Is(err, netguard.ErrPrivateAddress):
 		return "", fmt.Errorf("%w: %w", ErrPrivateHost, err)
-	case errors.Is(err, provider.ErrAuthFailed), errors.Is(err, provider.ErrNeedsReauth),
-		errors.Is(err, provider.ErrNotConnected):
+	case errors.Is(err, provider.ErrNotConnected):
+		return "", fmt.Errorf("%w: %w", ErrIMAPOff, err)
+	case errors.Is(err, provider.ErrAuthFailed), errors.Is(err, provider.ErrNeedsReauth):
 		return "", fmt.Errorf("%w: %w", ErrLoginRefused, err)
 	case err != nil:
 		return "", fmt.Errorf("%w: %w", ErrUnreachable, err)
@@ -650,8 +668,9 @@ func (r *Registry) checkLogin(ctx context.Context, a Account, password, said str
 // ReplacePassword gives a password mailbox a new password in the place of the
 // one it has, once a login with the new one worked: a password nobody proved
 // would stop a mailbox that works, or leave a refused one refused. A refused
-// login is ErrLoginRefused, and one that could not run, the wait for the
-// mailbox's interactive connection included, is ErrUnreachable; neither
+// login is ErrLoginRefused, one the server answered by saying that IMAP is
+// turned off for the account ErrIMAPOff, and one that could not run, the wait
+// for the mailbox's interactive connection included, ErrUnreachable; none
 // stores anything. check runs first in the write that stores the password,
 // under that write's own context.
 //
@@ -694,7 +713,8 @@ func (r *Registry) provePassword(ctx context.Context, a Account, password string
 		err = login(checkCtx)
 	}
 	switch {
-	case err == nil, errors.Is(err, ErrLoginRefused), errors.Is(err, ErrPrivateHost), errors.Is(err, ErrUnreachable):
+	case err == nil, errors.Is(err, ErrLoginRefused), errors.Is(err, ErrIMAPOff), errors.Is(err, ErrPrivateHost),
+		errors.Is(err, ErrUnreachable):
 		return err
 	default:
 		// The slot's own answer: the time ran out before the login's turn.
@@ -726,8 +746,10 @@ func (r *Registry) savePassword(ctx context.Context, accountID, password string,
 // A new attempt replaces whatever attempt the account had, once it is under
 // way: its listener or poll is stopped and its pending row dropped, so exactly
 // one flow at a time decides where the account stands, and one that could not
-// start leaves the other as it was. owner is who is starting it — empty for an
-// instance key — and is the only caller the redirect will be accepted from.
+// start leaves the other as it was. An account that failed or lost its grant
+// waits for the new one from the write that saves it (openFlow). owner is who
+// is starting it — empty for an instance key — and is the only caller the
+// redirect will be accepted from.
 func (r *Registry) StartAuth(ctx context.Context, accountID string, kind FlowKind, owner string) (*AuthFlow, error) {
 	a, err := r.repo.Get(ctx, accountID)
 	if err != nil {
@@ -759,12 +781,6 @@ func (r *Registry) StartAuth(ctx context.Context, accountID string, kind FlowKin
 	if err != nil {
 		return nil, err
 	}
-
-	// An account that failed or lost its grant is waiting on this attempt
-	// now, and says so; one that works keeps working while it runs.
-	if _, err := r.repo.Transition(ctx, accountID, []State{StateNeedsReauth, StateError}, StatePendingAuth, ""); err != nil {
-		return nil, err
-	}
 	return flow, nil
 }
 
@@ -794,9 +810,6 @@ func (r *Registry) startWebFlow(ctx context.Context, a Account, state, owner str
 	}); err != nil {
 		return nil, err
 	}
-	// Whatever the daemon was completing by itself is an attempt this one
-	// replaced.
-	r.stopWaiting(a.ID)
 	return flow, nil
 }
 
@@ -873,7 +886,7 @@ func (r *Registry) awaitLoopback(ctx context.Context, accountID, state string, l
 	// would cost the person their consent.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
-	pending, err := r.repo.TakeFlow(ctx, state)
+	pending, err := r.take(ctx, state)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		// Finished or replaced another way — a pasted redirect, a restart —
@@ -953,13 +966,13 @@ func (r *Registry) awaitDevice(ctx context.Context, accountID, state string, con
 	if err != nil {
 		// Declined, expired at the provider, or refused: the attempt is
 		// over either way, and its row goes with it.
-		if _, takeErr := r.repo.TakeFlow(ctx, state); errors.Is(takeErr, ErrNotFound) {
+		if _, takeErr := r.take(ctx, state); errors.Is(takeErr, ErrNotFound) {
 			return
 		}
 		r.fail(ctx, accountID, state, err)
 		return
 	}
-	pending, err := r.repo.TakeFlow(ctx, state)
+	pending, err := r.take(ctx, state)
 	if err != nil && !errors.Is(err, ErrFlowExpired) {
 		// Replaced or removed while the person was approving: this grant
 		// belongs to an attempt nobody is waiting for any more.
@@ -980,8 +993,13 @@ func (r *Registry) awaitDevice(ctx context.Context, accountID, state string, con
 }
 
 // launch runs an attempt the daemon completes by itself, on a context of the
-// daemon's that ends after wait, and registers it so it can be stopped. An
-// attempt the account already had is stopped: there is only ever one.
+// daemon's that ends after wait, and registers it so it can be stopped.
+//
+// An attempt that is no longer the account's newest — another was opened
+// since it was, or it ended with whoever started it — registers nothing: it is
+// run once with its context already over, which closes its listener, so that
+// the newer one's stays the only one. open stopped whatever the account had
+// before this one.
 //
 // wait is a span, not the instant the flow's row expires at: that instant is
 // on the registry's clock, which a test may hold still, and a deadline read
@@ -992,10 +1010,16 @@ func (r *Registry) launch(accountID, state string, wait time.Duration, run func(
 	w := &waiter{state: state, cancel: cancel, done: make(chan struct{})}
 
 	r.mu.Lock()
-	previous := r.waiting[accountID]
-	r.waiting[accountID] = w
+	newest := r.newest[accountID].state == state
+	if newest {
+		r.waiting[accountID] = w
+	}
 	r.mu.Unlock()
-	previous.stop()
+	if !newest {
+		cancel()
+		run(ctx)
+		return
+	}
 
 	go func() {
 		defer func() {
@@ -1013,17 +1037,33 @@ func (r *Registry) launch(accountID, state string, wait time.Duration, run func(
 
 // stopWaiting ends the attempt an account's daemon-side flow is running, and
 // waits for its listener to close, so that once an account is removed nothing
-// is left answering on its behalf.
+// is left answering on its behalf. Nor is anything started for an attempt
+// opened before the removal and not launched yet.
 func (r *Registry) stopWaiting(accountID string) {
 	r.mu.Lock()
+	delete(r.newest, accountID)
 	w := r.waiting[accountID]
 	delete(r.waiting, accountID)
 	r.mu.Unlock()
 	w.stop()
 }
 
-// stopAttempt is stopWaiting for one attempt: if the account has moved on to
-// a newer one meanwhile, that one is somebody else's and keeps running.
+// stopDropped stops what runs for attempts dropped with whoever started them,
+// one not launched yet included, and stops none started since.
+func (r *Registry) stopDropped(dropped []store.Attempt) {
+	for _, a := range dropped {
+		r.mu.Lock()
+		if r.newest[a.AccountID].state == a.State {
+			delete(r.newest, a.AccountID)
+		}
+		r.mu.Unlock()
+		r.stopAttempt(a.AccountID, a.State)
+	}
+}
+
+// stopAttempt stops what the daemon runs for one attempt: if the account has
+// moved on to a newer one meanwhile, that one is somebody else's and keeps
+// running.
 func (r *Registry) stopAttempt(accountID, state string) {
 	r.mu.Lock()
 	w := r.waiting[accountID]
@@ -1050,17 +1090,56 @@ func (w *waiter) stop() {
 }
 
 // open saves a new attempt in the place of any the account had, and from then
-// on only this one's failure is the account's (fail).
+// on only this one's failure is the account's (fail). What the daemon ran for
+// the one before is stopped: in the step that makes this one the newest, so
+// it is always an older attempt's, whoever else starts one at the same moment.
 func (r *Registry) open(ctx context.Context, f PendingFlow) error {
-	r.attemptMu.Lock()
-	defer r.attemptMu.Unlock()
-	if err := r.repo.SaveFlow(ctx, f); err != nil {
+	previous, evs, err := r.openNewest(ctx, f)
+	if err != nil {
 		return err
 	}
-	r.mu.Lock()
-	r.newest[f.AccountID] = f.State
-	r.mu.Unlock()
+	if len(evs) > 0 {
+		r.repo.committed(evs, f.AccountID)
+	}
+	previous.stop()
 	return nil
+}
+
+func (r *Registry) openNewest(ctx context.Context, f PendingFlow) (previous *waiter, evs []events.Event, err error) {
+	r.attemptMu.Lock()
+	defer r.attemptMu.Unlock()
+	if evs, err = r.repo.openFlow(ctx, f); err != nil {
+		return nil, nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.newest[f.AccountID] = newestAttempt{state: f.State}
+	previous = r.waiting[f.AccountID]
+	delete(r.waiting, f.AccountID)
+	return previous, evs, nil
+}
+
+// take takes an attempt to finish it, or to record how it ended
+// (Repository.TakeFlow), and notes that this daemon did.
+func (r *Registry) take(ctx context.Context, state string) (PendingFlow, error) {
+	return r.repo.takeFlow(ctx, state, nil, r.noteTaken)
+}
+
+// takeOwned is take for the caller who started the attempt
+// (Repository.TakeOwnedFlow).
+func (r *Registry) takeOwned(ctx context.Context, state, owner string) (PendingFlow, error) {
+	return r.repo.takeFlow(ctx, state, &owner, r.noteTaken)
+}
+
+// noteTaken notes, inside the write that takes an attempt, that it is this
+// daemon's to finish: from the commit on its row is gone, and only this says
+// that it will still say how it ended (fail).
+func (r *Registry) noteTaken(f PendingFlow) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.newest[f.AccountID].state == f.State {
+		r.newest[f.AccountID] = newestAttempt{state: f.State, taken: true}
+	}
 }
 
 // PendingFlow reads a flow for the caller completing it, without consuming
@@ -1070,7 +1149,7 @@ func (r *Registry) PendingFlow(ctx context.Context, state, owner string) (Pendin
 	pending, err := r.repo.OwnedFlow(ctx, state, owner)
 	if errors.Is(err, ErrFlowExpired) {
 		// Expired is final: take it, so the account says so.
-		if _, takeErr := r.repo.TakeOwnedFlow(ctx, state, owner); !errors.Is(takeErr, ErrNotFound) {
+		if _, takeErr := r.takeOwned(ctx, state, owner); !errors.Is(takeErr, ErrNotFound) {
 			r.fail(ctx, pending.AccountID, pending.State, err)
 		}
 	}
@@ -1090,7 +1169,7 @@ func (r *Registry) CompleteFlow(ctx context.Context, rd Redirect, owner string) 
 	if rd.State == "" {
 		return Account{}, fmt.Errorf("%w: it carries no state parameter; paste the whole address", ErrBadRedirect)
 	}
-	pending, err := r.repo.TakeOwnedFlow(ctx, rd.State, owner)
+	pending, err := r.takeOwned(ctx, rd.State, owner)
 	switch {
 	case errors.Is(err, ErrFlowExpired):
 		r.fail(ctx, pending.AccountID, pending.State, err)
@@ -1100,8 +1179,10 @@ func (r *Registry) CompleteFlow(ctx context.Context, rd Redirect, owner string) 
 	}
 	// A pasted flow also has a listener waiting in case the browser was on
 	// this machine after all. The row is gone, so it could do nothing now;
-	// stopping it just returns the port.
-	r.stopWaiting(pending.AccountID)
+	// stopping it just returns the port. Its own alone: another attempt may
+	// have started since the row was taken, and its listener is what will
+	// finish it.
+	r.stopAttempt(pending.AccountID, pending.State)
 
 	// Detached from the request: the consent has happened and the code is
 	// single-use, so a caller that stops waiting must not be able to throw
@@ -1316,7 +1397,7 @@ func (h *heldGrant) latest() *oauth2.Token {
 func (r *Registry) expire(accountID, state string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.baseCtx), persistTimeout)
 	defer cancel()
-	if _, err := r.repo.TakeFlow(ctx, state); errors.Is(err, ErrNotFound) {
+	if _, err := r.take(ctx, state); errors.Is(err, ErrNotFound) {
 		return
 	}
 	r.fail(ctx, accountID, state, fmt.Errorf("%w before consent was given", ErrFlowExpired))
@@ -1329,7 +1410,7 @@ func (r *Registry) SweepFlows(ctx context.Context) error {
 	expired, err := r.repo.sweepFlows(ctx)
 	if err == nil {
 		for _, a := range expired {
-			r.fail(ctx, a.accountID, a.state, ErrFlowExpired)
+			r.fail(ctx, a.AccountID, a.State, ErrFlowExpired)
 		}
 	}
 	return errors.Join(err, r.repo.sweepLinks(ctx))
@@ -1357,7 +1438,9 @@ func (r *Registry) EndInterruptedAttempts(ctx context.Context) error {
 // when a re-consent is declined, and one that already failed keeps its first
 // reason. Nor does one whose authorization somebody started again while this
 // attempt was finishing: the newer one, finishing too or still open, is the
-// one that says how it ended (Repository.failAttempt).
+// one that says how it ended (Repository.failAttempt). A newer one that went
+// with whoever started it says nothing, and hides nothing: this failure is
+// then the account's.
 // A cancellation is not a failure — the attempt was replaced or removed on
 // purpose — and is not recorded.
 func (r *Registry) fail(ctx context.Context, accountID, state string, cause error) {
@@ -1373,9 +1456,11 @@ func (r *Registry) fail(ctx context.Context, accountID, state string, cause erro
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		// With none known, the attempt is from before the daemon started, and
-		// nobody has started another since.
+		// nobody has started another since, or the newer one was dropped. One
+		// that is newer and was not taken here has no row either, which this
+		// write read: it was dropped too.
 		newest, known := r.newest[accountID]
-		return !known || newest == state
+		return !known || newest.state == state || !newest.taken
 	})
 	if err != nil {
 		r.log.Error("recording a failed authorization failed", "account", accountID, "err", err)
@@ -1685,9 +1770,7 @@ func (r *Registry) RemoveOwner(ctx context.Context, userID string, before, also 
 	if err != nil {
 		return 0, err
 	}
-	for _, a := range attempts {
-		r.stopAttempt(a.accountID, a.state)
-	}
+	r.stopDropped(attempts)
 	for _, id := range removed {
 		r.stopWaiting(id)
 		r.forget(id)
@@ -1702,17 +1785,16 @@ func (r *Registry) RemoveOwner(ctx context.Context, userID string, before, also 
 func (r *Registry) Scrub(ctx context.Context) error { return r.repo.store.Scrub(ctx) }
 
 // StopFlowsBy ends every consent attempt a person started: its row, so its
-// redirect is refused, and the listener or poll the daemon runs for it. Used
-// when the person is disabled, who must not finish connecting a mailbox
-// afterwards.
+// redirect is refused, what the mailbox that waited for it says
+// (store.EndAttemptsTx), and the listener or poll the daemon runs for it.
+// Used when the person is disabled or suspended, who must not finish
+// connecting a mailbox afterwards.
 func (r *Registry) StopFlowsBy(ctx context.Context, userID string) error {
 	attempts, err := r.repo.deleteFlowsBy(ctx, userID)
 	if err != nil {
 		return err
 	}
-	for _, a := range attempts {
-		r.stopAttempt(a.accountID, a.state)
-	}
+	r.stopDropped(attempts)
 	return nil
 }
 

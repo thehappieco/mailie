@@ -13,6 +13,7 @@ import (
 
 	"github.com/thehappieco/mailie/internal/account"
 	"github.com/thehappieco/mailie/internal/auth"
+	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/provider/providertest"
 	"github.com/thehappieco/mailie/internal/service"
 	"github.com/thehappieco/mailie/internal/workspace"
@@ -293,6 +294,73 @@ func TestAMailboxTakesOnlyAFewRefusedPasswordsAndThenWaits(t *testing.T) {
 	if err := gives(id, "hunter2"); err != nil {
 		t.Errorf("once the wait was over: %v", err)
 	}
+}
+
+// imapOff starts a mail server that answers every login by saying that IMAP
+// is turned off, and returns where it listens.
+func (f *fixture) imapOff(t *testing.T) (host string, port int) {
+	t.Helper()
+	srv := providertest.NewScriptedIMAP(t, "* OK [CAPABILITY IMAP4rev1] scripted", func(tag, _ string) string {
+		return tag + " NO [ALERT] IMAP access is disabled for your domain. (Failure)\r\n"
+	})
+	return splitHostPort(t, srv.Addr)
+}
+
+func TestAPasswordGivenWhileIMAPIsTurnedOffIsAnsweredByWhatToTurnOnAndNeverCounts(t *testing.T) {
+	f := newFixture(t)
+	id := f.mailbox(t, admin(), "ops@mail.example")
+	f.refusedTwice(t, id)
+	host, port := splitHostPort(t, f.mailServer(t).Addr)
+	offHost, offPort := f.imapOff(t)
+	// The code is a refusal's, since a conflict says "already connected" on
+	// one of the two routes; the cause tells it apart, for whoever answers it
+	// with a word of its own.
+	says := func(what string, err error, ends string) {
+		t.Helper()
+		wantCode(t, what, err, service.CodeBadRequest)
+		if m := service.MessageOf(err); !strings.Contains(m, "IMAP is turned off for this") ||
+			!strings.Contains(m, "turn it on") || !strings.HasSuffix(m, ends) || strings.Contains(m, "refused") {
+			t.Errorf("%s: it says %q", what, m)
+		}
+		var se *service.Error
+		if !errors.As(err, &se) || !errors.Is(se, account.ErrIMAPOff) || !errors.Is(se, provider.ErrNotConnected) ||
+			errors.Is(se, account.ErrLoginRefused) || service.RetryAfterOf(err) != 0 {
+			t.Errorf("%s: %v (retry %s), want the cause kept", what, err, service.RetryAfterOf(err))
+		}
+	}
+
+	req := f.passwordAccount(t, "desk@mail.example")
+	req.IMAPHost, req.IMAPPort = offHost, offPort
+	_, err := f.svc.AddAccount(t.Context(), admin(), req)
+	says("a first password", err, "then connect it again")
+	if n := f.count(t, `SELECT count(*) FROM accounts WHERE email = 'desk@mail.example'`); n != 0 {
+		t.Errorf("%d mailboxes stored for a password nobody proved", n)
+	}
+
+	f.exec(t, `UPDATE accounts SET imap_host = ?, imap_port = ? WHERE id = ?`, offHost, offPort, id)
+	// More than the five refusals a mailbox takes: a person who tries again
+	// after each change of the setting is no one guessing.
+	for i := range 7 {
+		_, err := f.svc.ReplacePassword(t.Context(), admin(), id, newPassword("hunter3"))
+		says(fmt.Sprintf("a new password, time %d", i+1), err, "nothing was changed")
+	}
+	if got := f.passwordOf(t, id); got != "hunter2" {
+		t.Errorf("the stored password is %q", got)
+	}
+	if a := accessOf(t, f, admin(), id); a.State != "active" || !a.PasswordRefused || a.LastError != "auth_failed" {
+		t.Errorf("the mailbox is %+v, want it as it was", a)
+	}
+
+	// IMAP turned on, the same password goes in at once.
+	f.exec(t, `UPDATE accounts SET imap_host = ?, imap_port = ? WHERE id = ?`, host, port, id)
+	f.mailServer(t).SetPassword("hunter3")
+	if _, err := f.svc.ReplacePassword(t.Context(), admin(), id, newPassword("hunter3")); err != nil {
+		t.Errorf("once IMAP was on: %v", err)
+	}
+	if got := f.passwordOf(t, id); got != "hunter3" {
+		t.Errorf("once IMAP was on, the stored password is %q", got)
+	}
+	f.warned(t, []string{"class=not_connected"}, "hunter3")
 }
 
 func TestATeamsNewPasswordAsksFreshnessOutsideTheWriteAndAuthorizesAgain(t *testing.T) {

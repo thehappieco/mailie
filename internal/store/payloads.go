@@ -11,6 +11,16 @@ import "github.com/thehappieco/mailie/internal/provider"
 // message_id in these payloads is the local row id (messages.id), the id the
 // API hands out, not the RFC 5322 Message-ID header.
 
+// AccountState is a mailbox moved from Previous to State: account.state.
+// Reason is the fixed, short state_reason — never a provider's own words,
+// never a credential. internal/account writes it too (account.StateChange).
+type AccountState struct {
+	AccountID string `json:"account_id"`
+	State     string `json:"state"`
+	Previous  string `json:"previous_state"`
+	Reason    string `json:"reason,omitempty"`
+}
+
 // Folder changes a FolderChanged event reports.
 const (
 	FolderAdded       = "added"        // a folder appeared in LIST

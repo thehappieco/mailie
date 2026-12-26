@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/secrets"
@@ -62,7 +61,7 @@ func TestADatabaseWhoseSendHashRootCannotBeOpenedRefusesToStart(t *testing.T) {
 	}
 
 	logs := &lockedBuffer{}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), daemonStart)
 	defer cancel()
 	refused := Run(ctx, cfg, obs.NewLoggerTo(logs, "info", "text"), Options{})
 	if !errors.Is(refused, store.ErrSendHashRoot) || !errors.Is(refused, secrets.ErrDecrypt) {

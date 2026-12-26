@@ -825,3 +825,27 @@ func TestAnAllowFunctionFiltersTheReplayAndTheLiveStream(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+func TestAWakeDeliversWhatWasJournaledFarFromWhoeverCommittedIt(t *testing.T) {
+	// The write that journals and the caller that commits it are often not
+	// the same code: the caller knows only that something may have been.
+	b, j, s := newBus(t)
+	sub, err := b.Subscribe(context.Background(), 0, events.Filter{})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	b.Wake() // for nothing: nothing is delivered
+	written := commit(t, s, j, nil, mustEvent(t, events.TypeAccountState, "acc_1", map[string]any{"state": "error"}))
+	b.Wake()
+	if got := drain(t, sub, 1); got[0].Seq != written[0].Seq || got[0].Type != events.TypeAccountState {
+		t.Errorf("woken, the subscriber got %+v, want %+v", got[0], written[0])
+	}
+	b.Wake()
+	select {
+	case ev := <-sub.Events():
+		t.Errorf("woken for nothing, the subscriber got %+v", ev)
+	case <-time.After(50 * time.Millisecond):
+	}
+}

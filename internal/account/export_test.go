@@ -141,3 +141,14 @@ func ListVisibleAndRemovedMeanwhileForTest(ctx context.Context, r *Repository, v
 func FinishForTest(ctx context.Context, r *Registry, pending PendingFlow, rd Redirect) (Account, error) {
 	return r.finish(ctx, pending, rd)
 }
+
+// ListenAndCloseForTest opens an attempt's listener and closes it at once, as
+// for an attempt that ended before anything ran for it, and returns the
+// address its browser would have come back to.
+func ListenAndCloseForTest(kind provider.Kind) (string, error) {
+	listener, err := listenLoopback(kind, "/oauth/callback", "state")
+	if err != nil {
+		return "", err
+	}
+	return listener.listener.Addr().String(), listener.Close()
+}

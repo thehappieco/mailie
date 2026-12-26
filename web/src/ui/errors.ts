@@ -91,12 +91,13 @@ function specific(failure: Failure): string | undefined {
       if (code === 'flow_unsupported') return t('This server offered a way to sign in that this page cannot finish.')
       return undefined
     case 'test-login':
-      if (code === 'bad_request') return t('The mail server refused the sign-in or could not be reached. Check the address, the password and the server names.')
+      // The server's message is not the console's to show, and its code is one for a refused password, a server not reached and IMAP turned off.
+      if (code === 'bad_request') return t('The mail server refused the sign-in or could not be reached. Check the address, the password and the server names, and that IMAP is turned on for this mailbox.')
       if (code === 'conflict') return t('This address is already connected in this workspace, or was removed from it and is still kept: an owner of the workspace can recover it, or delete it for good to connect it again.')
       if (code === 'not_authorized' || code === 'not_found') return specific({ op: 'add-account', code })
       return undefined
     case 'test-login-icloud':
-      // The usual cause by far: the Apple Account password, which iCloud refuses over IMAP.
+      // The usual cause by far: the Apple Account password, which iCloud refuses over IMAP. It has no switch for IMAP to name.
       if (code === 'bad_request') return t('iCloud refused the sign-in. Check the address and that you used an app-specific password, not your Apple Account password.')
       return specific({ op: 'test-login', code })
     case 'start-auth':
@@ -138,7 +139,8 @@ function specific(failure: Failure): string | undefined {
       if (code === 'conflict') return t('Nothing in this team can be changed while it is closed.')
       return undefined
     case 'replace-password':
-      if (code === 'bad_request') return t('The mail server refused this password, so nothing was changed. Check it, and that it is an app password if your provider needs one.')
+      // One code for a password the server refused and for IMAP turned off, which says nothing of the password.
+      if (code === 'bad_request') return t('The mail server did not accept the sign-in with this password, so nothing was changed. Check the password, that it is an app password if your provider needs one, and that IMAP is turned on for this mailbox.')
       // Not sent: longer than the server takes, which it would answer as it answers a refused one.
       if (code === 'password_too_long') return t('This password is too long, so it was not checked and nothing was changed. Check what you pasted.')
       // Its mail server refused several already: the server asks it nothing for a while.

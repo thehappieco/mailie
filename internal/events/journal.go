@@ -23,12 +23,19 @@ type Store interface {
 func NewJournal(s Store) *Journal { return &Journal{store: s} }
 
 // Append writes events inside a transaction the caller already owns and fills
-// in the sequence numbers the journal assigned.
+// in the sequence numbers the journal assigned. See AppendTx.
+func (j *Journal) Append(ctx context.Context, tx *sql.Tx, evs []Event) ([]Event, error) {
+	return AppendTx(ctx, tx, evs)
+}
+
+// AppendTx writes events inside a transaction the caller already owns and
+// fills in the sequence numbers the journal assigned: Append for whoever
+// holds a transaction and no journal.
 //
 // This is the only way events are created. Taking the transaction as an
 // argument is the point: the caller is in the middle of writing the messages
 // these events describe, and both must land together or not at all.
-func (j *Journal) Append(ctx context.Context, tx *sql.Tx, evs []Event) ([]Event, error) {
+func AppendTx(ctx context.Context, tx *sql.Tx, evs []Event) ([]Event, error) {
 	out := make([]Event, 0, len(evs))
 	for _, ev := range evs {
 		if !ev.Type.Valid() {

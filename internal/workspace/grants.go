@@ -359,7 +359,8 @@ func (r *Repository) SetGrantFor(ctx context.Context, c GrantChange) (Grant, boo
 			return Grant{}, false, err
 		}
 	}
-	now := r.now().Unix()
+	at := r.now()
+	now := at.Unix()
 	raisedAt := c.Request.Stamp(now)
 	var (
 		out     Grant
@@ -441,7 +442,7 @@ func (r *Repository) SetGrantFor(ctx context.Context, c GrantChange) (Grant, boo
 			}
 		}
 		if before.Manage && !flags.Manage {
-			if err := dropAttemptsTx(ctx, tx, userID, accountID); err != nil {
+			if err := endAttemptsOnTx(ctx, tx, userID, accountID, at); err != nil {
 				return err
 			}
 		}
@@ -492,7 +493,8 @@ func (r *Repository) RevokeFor(ctx context.Context, req *store.Request, accountI
 	if !drop.Any() {
 		drop = AllFlags()
 	}
-	now := r.now().Unix()
+	at := r.now()
+	now := at.Unix()
 	var (
 		out     Grant
 		changed bool
@@ -545,7 +547,7 @@ func (r *Repository) RevokeFor(ctx context.Context, req *store.Request, accountI
 			}
 		}
 		if before.Manage && !left.Manage {
-			if err := dropAttemptsTx(ctx, tx, userID, accountID); err != nil {
+			if err := endAttemptsOnTx(ctx, tx, userID, accountID, at); err != nil {
 				return err
 			}
 		}
