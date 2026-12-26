@@ -33,10 +33,6 @@ import (
 // database with a usable PKCE verifier in it.
 const flowTTL = 10 * time.Minute
 
-// loginCheckTimeout bounds proving a password account works before it is
-// stored: resolving its hosts, dialing and logging in.
-const loginCheckTimeout = 30 * time.Second
-
 // stopWait bounds how long removing an account or restarting its consent
 // waits for the previous attempt's listener to close.
 const stopWait = 5 * time.Second
@@ -78,11 +74,14 @@ type Registry struct {
 	// forgets counts the calls to forget, guarded by mu: a mailbox built
 	// while one ran is built again, never cached (Mailbox).
 	forgets uint64
-	// grantMu orders storing a new grant, or a new password, against
+	// grants orders storing a new grant, or a new password, against
 	// recording that the mail server refused the old grant, so a refusal
 	// noticed late cannot stop an account whose new grant was stored
-	// meanwhile. Taken before mu, never while holding it.
-	grantMu sync.Mutex
+	// meanwhile. A lock in a channel of one, held by whoever put a value in
+	// it, because it is held across a call to a key service: whoever waits
+	// behind another mailbox's must be able to leave (lockGrants). Taken
+	// before mu, never while holding it.
+	grants chan struct{}
 	// waiting is the consent attempt the daemon is completing by itself for
 	// each account — a loopback listener or a device-code poll — so that
 	// removing the account or starting again can stop it. One per account:
@@ -196,6 +195,8 @@ func NewRegistry(ctx context.Context, repo *Repository, opts RegistryOptions) *R
 	log := opts.Log
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
+	} else {
+		repo.logTo(log)
 	}
 	var redirect map[string]string
 	if len(opts.RedirectIMAP) > 0 {
@@ -226,6 +227,7 @@ func NewRegistry(ctx context.Context, repo *Repository, opts RegistryOptions) *R
 		baseCtx:         ctx,
 		mailboxes:       map[string]provider.Mailbox{},
 		sources:         map[string]*tokenSource{},
+		grants:          make(chan struct{}, 1),
 		waiting:         map[string]*waiter{},
 		newest:          map[string]newestAttempt{},
 		linkTakeTimeout: LinkTakeTimeout,
@@ -467,11 +469,18 @@ type AddRequest struct {
 	// and 12.11), written in the transaction that creates the mailbox, on
 	// the password and the OAuth paths alike; resuming a link's consent
 	// later carries none, the row carries it. Only with a LinkerID: an
-	// operator mailbox has no key (ErrOperatorKey). nil links the mailbox
-	// without a key, which a person who reads it keys later (section
-	// 12.14); whether a person's link must carry one is the service's to
-	// decide.
+	// operator mailbox has no key (ErrOperatorKey).
 	Key *workspace.LinkKey
+	// Keyless says that a person's link carries no key on purpose: the
+	// mailbox starts without one, which a person who reads it writes later
+	// (section 12.14). Without it a person's link with no Key is
+	// ErrNoLinkKey, so that a caller that forgot the key links nothing; with
+	// it, one with a Key is ErrKeyBesideKeyless. Which it is, is the
+	// service's to decide.
+	Keyless bool
+	// Beside is what an extension keeps of the mailbox beside it, written
+	// last in the transaction that creates it; nil keeps nothing.
+	Beside Beside
 	// InitialDays is the initial sync window; zero means the default.
 	InitialDays int
 	// SaveSentCopy overrides the provider default. Nil keeps it.
@@ -479,6 +488,39 @@ type AddRequest struct {
 	// ICloud makes the account iCloud Mail: generic IMAP, with a password,
 	// on Apple's servers. It names no servers of its own.
 	ICloud bool
+}
+
+// Added is a mailbox as the transaction that creates it leaves it, for what is
+// kept beside it.
+type Added struct {
+	AccountID string
+	// WorkspaceID is the workspace it went into, resolved: never empty,
+	// where the request left it to be the person's own.
+	WorkspaceID string
+	// At is when it was created, to the second.
+	At time.Time
+}
+
+// Beside makes what an extension keeps beside a mailbox that is being created,
+// from what only the transaction that creates it knows. It runs in that
+// transaction, last, with the database's one writer held: it only computes,
+// reads nothing and waits for nothing. The mailbox and what it answers commit
+// together or not at all: an error of its own, or a value out of the bounds of
+// an extension's state (store.ErrExtensionState), adds no mailbox.
+type Beside func(Added) ([]store.ExtensionPut, error)
+
+// checkLinkKey holds a person's link to what it says of the mailbox's key: it
+// carries one that is well formed, or says that it carries none.
+func checkLinkKey(key *workspace.LinkKey, keyless bool) error {
+	switch {
+	case key == nil && !keyless:
+		return ErrNoLinkKey
+	case key != nil && keyless:
+		return ErrKeyBesideKeyless
+	case key != nil:
+		return workspace.CheckLinkKey(*key)
+	}
+	return nil
 }
 
 // Add registers an account and, for OAuth providers, starts consent.
@@ -508,13 +550,12 @@ func (r *Registry) Add(ctx context.Context, req AddRequest) (Account, *AuthFlow,
 	profile := provider.ProfileFor(kind)
 	// Checked before anything is dialled: a link that could never be stored
 	// costs no login.
-	if req.Key != nil {
-		if req.LinkerID == "" {
-			return Account{}, nil, ErrOperatorKey
-		}
-		if err := workspace.CheckLinkKey(*req.Key); err != nil {
+	if req.LinkerID != "" {
+		if err := checkLinkKey(req.Key, req.Keyless); err != nil {
 			return Account{}, nil, err
 		}
+	} else if req.Key != nil {
+		return Account{}, nil, ErrOperatorKey
 	}
 
 	a := Account{
@@ -565,7 +606,10 @@ func (r *Registry) Add(ctx context.Context, req AddRequest) (Account, *AuthFlow,
 		return Account{}, nil, err
 	}
 
-	checkCtx, cancel := context.WithTimeout(ctx, loginCheckTimeout)
+	// Resolving its hosts, dialing and logging in together. The caller's own
+	// time is never all spent on a server that is slow to answer: what is
+	// left stores the mailbox once it did.
+	checkCtx, cancel := proofContext(ctx)
 	defer cancel()
 	// Only hosts somebody typed. The providers' own are constants, and
 	// resolving them here would make adding a Gmail account depend on DNS.
@@ -589,14 +633,14 @@ func (r *Registry) Add(ctx context.Context, req AddRequest) (Account, *AuthFlow,
 		// Sealed before anything is written, and written whole: a key
 		// service that cannot seal it leaves no account behind, which a retry
 		// would find a duplicate and nothing could give its password.
-		created, err := r.repo.createWithPassword(ctx, a, req.LinkerID, req.Key, check, req.Password)
+		created, err := r.repo.createWithPassword(ctx, a, req.LinkerID, req.Key, check, req.Password, req.Beside)
 		if err != nil {
 			return Account{}, nil, err
 		}
 		return created, nil, nil
 	}
 
-	created, err := r.repo.create(ctx, a, req.LinkerID, req.Key, check, nil)
+	created, err := r.repo.create(ctx, a, req.LinkerID, req.Key, check, nil, req.Beside)
 	if err != nil {
 		return Account{}, nil, err
 	}
@@ -644,10 +688,13 @@ func (r *Registry) checkLogin(ctx context.Context, a Account, password, said str
 	session, err := mb.Open(ctx, provider.RoleInteractive)
 	if err != nil {
 		// The person sees only which of the answers below it was; what the
-		// server said is for whoever has to explain it.
+		// server said is for whoever has to explain it, and of a password's
+		// login that is its status and a known code (provider.ServerReply).
+		// Never the error: its causes are a dial's and a certificate's,
+		// which name the server somebody typed.
 		r.log.Warn(said,
 			"account", a.ID, "provider", a.ProviderName(), "class", provider.Class(err),
-			"err", err, "server", provider.ServerReply(err))
+			"server", provider.ServerReply(err))
 	}
 	switch {
 	case errors.Is(err, netguard.ErrPrivateAddress):
@@ -722,15 +769,36 @@ func (r *Registry) provePassword(ctx context.Context, a Account, password string
 	}
 }
 
-// savePassword is ReplacePassword's write, under grantMu. The cached mailbox
+// lockGrants takes the lock on storing grants and passwords, waiting for
+// whoever holds it no longer than ctx lasts: an error is a lock not taken.
+// Whoever took it gives it back with a deferred unlockGrants, so that a panic
+// leaves it held for nobody.
+func (r *Registry) lockGrants(ctx context.Context) error {
+	// Asked first: with both ready, select would take either.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("account: wait to store a grant or a password: %w", err)
+	}
+	select {
+	case r.grants <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("account: wait to store a grant or a password: %w", ctx.Err())
+	}
+}
+
+func (r *Registry) unlockGrants() { <-r.grants }
+
+// savePassword is ReplacePassword's write, under lockGrants. The cached mailbox
 // holds the old password: it is dropped before the new one is written and
 // again after, as saveGrant does, and only then is anyone told — a worker
 // woken before that would log in with the old one again.
 func (r *Registry) savePassword(ctx context.Context, accountID, password string,
 	check func(context.Context, *sql.Tx) error,
 ) error {
-	r.grantMu.Lock()
-	defer r.grantMu.Unlock()
+	if err := r.lockGrants(ctx); err != nil {
+		return err
+	}
+	defer r.unlockGrants()
 	r.forget(accountID)
 	evs, err := r.repo.replacePassword(ctx, accountID, password, check)
 	if err != nil {
@@ -1248,7 +1316,8 @@ func (r *Registry) granted(ctx context.Context, a Account, client string) (Accou
 }
 
 // grantCheckTimeout bounds proving a new grant opens its mailbox: dialing,
-// authenticating, and one refresh and retry if the first token is refused.
+// authenticating, and one refresh and retry if the first token is refused. And
+// proving a password does: resolving its hosts, dialing and logging in once.
 const grantCheckTimeout = 30 * time.Second
 
 // finishTimeout bounds everything after a consent is answered, detached from
@@ -1492,11 +1561,13 @@ func (r *Registry) storeGrant(ctx context.Context, a Account, token *oauth2.Toke
 	return nil
 }
 
-// saveGrant is storeGrant's write, under grantMu: whether it stored the
+// saveGrant is storeGrant's write, under lockGrants: whether it stored the
 // mailbox's first credential.
 func (r *Registry) saveGrant(ctx context.Context, accountID string, token *oauth2.Token, client, owner string) (bool, error) {
-	r.grantMu.Lock()
-	defer r.grantMu.Unlock()
+	if err := r.lockGrants(ctx); err != nil {
+		return false, err
+	}
+	defer r.unlockGrants()
 	// The cached mailbox, if any, holds a token source built around the old
 	// token — and possibly the old client. It is dropped before the new
 	// grant is written, so a connection still opening with the old one
@@ -1628,8 +1699,11 @@ func (m *guardedMailbox) Open(ctx context.Context, role provider.Role) (provider
 // m; the refusal is about a grant that is no longer there.
 func (r *Registry) grantRefused(ctx context.Context, m *guardedMailbox, cause error) {
 	accountID := m.accountID
-	r.grantMu.Lock()
-	defer r.grantMu.Unlock()
+	// Waited for without the caller's context, as the write below is made
+	// without it: a refusal noticed is recorded whoever has left since, and
+	// only after whatever is being stored now was.
+	r.grants <- struct{}{}
+	defer r.unlockGrants()
 	r.mu.Lock()
 	current := r.mailboxes[accountID] == provider.Mailbox(m)
 	r.mu.Unlock()

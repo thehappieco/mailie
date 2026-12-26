@@ -204,17 +204,31 @@ func (s *Store) Writer() *sql.DB { return s.w }
 // Now is the store's clock.
 func (s *Store) Now() time.Time { return s.now() }
 
-// Write runs fn inside an immediate transaction and commits it.
+// Write runs fn inside an immediate transaction and commits it. It answers nil
+// only once the commit did.
 //
 // Every write goes through here so that the "read then write" shape, which is
 // what produces SQLITE_BUSY_SNAPSHOT, cannot be written by accident: the
 // transaction already holds the write lock before fn sees it.
+//
+// A panic in fn rolls the transaction back before it goes on. There is one
+// writer in the whole daemon: whoever recovers the panic above would otherwise
+// leave it held, and every other write waiting, for as long as ctx lives.
 func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin: %w", err)
 	}
-	if err := fn(tx); err != nil {
+	returned := false
+	defer func() {
+		if !returned {
+			//nolint:errcheck // the panic, which this must not hide, is what goes on
+			_ = tx.Rollback()
+		}
+	}()
+	err = fn(tx)
+	returned = true
+	if err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
 			return errors.Join(err, fmt.Errorf("store: rollback: %w", rbErr))
 		}

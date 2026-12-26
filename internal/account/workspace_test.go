@@ -203,7 +203,7 @@ func TestTheSameAddressInTwoWorkspacesIsTwoIndependentMailboxes(t *testing.T) {
 	add := func(owner, workspaceID string) (account.Account, error) {
 		a, _, err := registry.Add(t.Context(), account.AddRequest{
 			Email: address, Provider: provider.KindIMAP, ICloud: true, Password: password,
-			LinkerID: owner, WorkspaceID: workspaceID,
+			LinkerID: owner, WorkspaceID: workspaceID, Keyless: owner != "",
 		})
 		return a, err
 	}

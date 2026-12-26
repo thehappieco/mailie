@@ -1,10 +1,14 @@
 package account_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -215,5 +219,55 @@ func TestTheSyncEngineHearsAboutEveryAccountLifecycleChange(t *testing.T) {
 	}
 	if left != 0 {
 		t.Fatalf("%d events of removed accounts are left", left)
+	}
+}
+
+func TestAListenerThatPanicsAfterACommitFailsNoAct(t *testing.T) {
+	// The mailbox is stored by then. An act answered as failed would be done
+	// again, and one that never answered would hold its caller.
+	const quoted = "quartz-violin"
+	b := newPasswordBox(t)
+	b.registry.OnChange(func(string) { panic(errors.New("a listener's own mistake: " + quoted)) })
+	heard := &recorder{}
+	b.registry.OnChange(heard.note)
+	host, port, err := net.SplitHostPort(b.srv.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	added, _, err := b.registry.Add(t.Context(), account.AddRequest{
+		Email: "bea@mail.example", LoginUser: "ana@mail.example", Provider: provider.KindIMAP, Password: "old",
+		IMAPHost: host, IMAPPort: at, SMTPHost: host, SMTPPort: at,
+	})
+	if err != nil || added.State != account.StateActive {
+		t.Fatalf("the add: %+v, %v", added, err)
+	}
+	b.srv.SetPassword("new")
+	// Twice: the first gave back its turn at storing passwords.
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		err := b.registry.ReplacePassword(ctx, b.id, "new", nil)
+		cancel()
+		if err != nil {
+			t.Fatalf("the new password: %v", err)
+		}
+	}
+	if _, err := b.registry.Remove(t.Context(), added.ID, "cli", nil); err != nil {
+		t.Fatalf("the removal: %v", err)
+	}
+	if got := heard.take(); !slices.Equal(got, []string{added.ID, b.id, b.id, added.ID}) {
+		t.Errorf("the listener after it heard %v", got)
+	}
+	said := b.log.String()
+	if n := strings.Count(said, "a listener for changed accounts panicked"); n != 4 || !strings.Contains(said, "account="+added.ID) ||
+		!strings.Contains(said, "lifecycle_test.go") {
+		t.Errorf("the log has %d lines of it, or not whose and where:\n%s", n, said)
+	}
+	if strings.Contains(said, quoted) {
+		t.Errorf("the log quotes what the listener panicked with:\n%s", said)
 	}
 }

@@ -212,6 +212,29 @@ func TestAnAttributeNamedLikeACredentialIsDroppedWhole(t *testing.T) {
 	}
 }
 
+func TestATicketNeverReachesTheLogWhateverItLooksLike(t *testing.T) {
+	// One for a single use has no shape of its own in this server: only its
+	// name says what it is, on a line, on a logger or in a group, and as an
+	// error or bytes too.
+	const ticket = "LEAKED"
+	for _, format := range []string{"json", "text"} {
+		var buf bytes.Buffer
+		lg := obs.NewLoggerTo(&buf, "debug", format)
+		lg.Info("line", "ticket", ticket, "account", "acc_1")
+		lg.Warn("line", "enrol_ticket", ticket, "Ticket", errors.New(ticket), "tickets", []string{ticket})
+		lg.With("ticket", ticket).Error("line")
+		lg.WithGroup("ticket").Info("line", "value", ticket)
+		lg.Info("line", slog.Group("request", "ticket", ticket, "seq", 7))
+		out := buf.String()
+		if strings.Contains(out, ticket) || strings.Count(out, "[redacted]") != 7 {
+			t.Errorf("%s: a ticket reached the log, or one was not masked:\n%s", format, out)
+		}
+		if !strings.Contains(out, "acc_1") || !strings.Contains(out, `seq":7`) && !strings.Contains(out, "seq=7") {
+			t.Errorf("%s: what stands beside a ticket went with it:\n%s", format, out)
+		}
+	}
+}
+
 // errFromProvider is what a provider's refusal looks like on the way to a log
 // line: an error value, not a string, quoting the account it refused.
 var errFromProvider = errors.New("oauth: invalid_grant: AADSTS50020: User account 'alice.smith@contoso.com' " +

@@ -1,11 +1,14 @@
 package account_test
 
 import (
+	"context"
 	"errors"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 
@@ -70,6 +73,135 @@ func TestAServerThatRepeatsTheLoginPutsNoPasswordInTheLog(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// accountID is a mailbox's id in a log line.
+var accountID = regexp.MustCompile(`acc_[0-9A-Za-z]+`)
+
+func TestALoginThatFailsIsLoggedWithNothingTyped(t *testing.T) {
+	// The line says which mailbox, what kind of failure and the server's
+	// status; not the error, whose causes are a dial's and a certificate's,
+	// which name the server somebody typed.
+	const typedLogin = "bea.typed-login"
+	greeting := "* OK [CAPABILITY IMAP4rev1] scripted"
+	for _, c := range []struct {
+		name, class, server string
+		addr                func(t *testing.T) string
+	}{
+		{"refused", "auth_failed", `server="imap: NO"`, func(t *testing.T) string {
+			return providertest.NewScriptedIMAP(t, greeting, func(tag, _ string) string {
+				return tag + " NO not " + typedLogin + "\r\n"
+			}).Addr
+		}},
+		{"with IMAP turned off", "not_connected", `server="imap: NO [ALERT]"`, func(t *testing.T) string {
+			return providertest.NewScriptedIMAP(t, greeting, func(tag, _ string) string {
+				return tag + " NO [ALERT] Your account is not enabled for IMAP use. (Failure)\r\n"
+			}).Addr
+		}},
+		{"with nobody there", "connection_closed", `server=""`, func(t *testing.T) string {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = ln.Close()
+			return ln.Addr().String()
+		}},
+		{"never answered", "connection_closed", `server=""`, func(t *testing.T) string {
+			return providertest.NewScriptedIMAP(t, greeting, func(string, string) string { return "* BYE\r\n" }).Addr
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newPasswordBox(t)
+			_, port, err := net.SplitHostPort(c.addr(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			at, err := strconv.Atoi(port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := b.registry.Add(t.Context(), account.AddRequest{
+				Email: "bea@mail.example", LoginUser: typedLogin, Provider: provider.KindIMAP, Password: repeated,
+				IMAPHost: "localhost", IMAPPort: at, SMTPHost: "localhost", SMTPPort: at,
+			}); err == nil {
+				t.Fatal("the mailbox was added")
+			}
+			if _, err := b.db.Writer().ExecContext(t.Context(),
+				`UPDATE accounts SET imap_host = 'localhost', imap_port = ?, login_user = ? WHERE id = ?`, at, typedLogin, b.id); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.registry.ReplacePassword(t.Context(), b.id, repeated, nil); err == nil {
+				t.Fatal("the password was taken")
+			}
+			lines := strings.Split(strings.TrimSpace(b.log.String()), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("%d lines, want one for each act:\n%s", len(lines), b.log)
+			}
+			for _, line := range lines {
+				for _, want := range []string{"account=acc_", "provider=imap", "class=" + c.class, c.server} {
+					if !strings.Contains(line, want) {
+						t.Errorf("the line lacks %q:\n%s", want, line)
+					}
+				}
+				// An id may spell any of them.
+				rest := accountID.ReplaceAllString(line, "")
+				for _, typed := range []string{" err=", "localhost", port, "bea", "ana@", typedLogin} {
+					if strings.Contains(rest, typed) {
+						t.Errorf("the line holds %q:\n%s", typed, line)
+					}
+				}
+				if found := providertest.PartsOf(repeated, line); len(found) > 0 {
+					t.Errorf("the line holds %q of the password:\n%s", found, line)
+				}
+			}
+		})
+	}
+}
+
+func TestASlowServerOnAnAddLeavesTimeToStoreIt(t *testing.T) {
+	// A server that answers late, or never, spends its own part of the
+	// caller's time: what stores the mailbox, or the password, is always
+	// left, and a caller still waiting is told of the server and not that
+	// its time ran out.
+	b := newPasswordBox(t)
+	silent := providertest.NewScriptedIMAP(t, "* OK [CAPABILITY IMAP4rev1] scripted", func(string, string) string { return "" })
+	host, port, err := net.SplitHostPort(silent.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Writer().ExecContext(t.Context(), `UPDATE accounts SET imap_port = ? WHERE id = ?`, at, b.id); err != nil {
+		t.Fatal(err)
+	}
+	for name, act := range map[string]func(context.Context) error{
+		"an add": func(ctx context.Context) error {
+			_, _, err := b.registry.Add(ctx, account.AddRequest{
+				Email: "bea@mail.example", Provider: provider.KindIMAP, Password: "right",
+				IMAPHost: host, IMAPPort: at, SMTPHost: host, SMTPPort: at,
+			})
+			return err
+		},
+		"a new password": func(ctx context.Context) error { return b.registry.ReplacePassword(ctx, b.id, "right", nil) },
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), account.PersistTimeoutForTest+2*time.Second)
+		err := act(ctx)
+		deadline, _ := ctx.Deadline()
+		left := time.Until(deadline)
+		if !errors.Is(err, account.ErrUnreachable) || ctx.Err() != nil {
+			t.Errorf("%s: %v (its caller: %v), want ErrUnreachable alone", name, err, ctx.Err())
+		}
+		// Told apart for whoever counts the tries at a server.
+		if !errors.Is(err, provider.ErrLoginUnanswered) {
+			t.Errorf("%s: %v does not say that the login was never answered", name, err)
+		}
+		if left < account.PersistTimeoutForTest/2 {
+			t.Errorf("%s: %v are left to store it, want about %v", name, left, account.PersistTimeoutForTest)
+		}
+		cancel()
 	}
 }
 

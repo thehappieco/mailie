@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -133,6 +134,61 @@ func TestConcurrentWritersNeverSeeABusySnapshot(t *testing.T) {
 			t.Fatalf("SQLITE_BUSY on the writer pool: %v", err)
 		}
 		t.Fatalf("write failed: %v", err)
+	}
+}
+
+func TestAWriteThatPanicsGivesTheWriterBackAtOnce(t *testing.T) {
+	// There is one writer in the whole daemon. A panic somebody above
+	// recovers — an extension's call, a sync worker's connection — must not
+	// leave it held: every other write would wait for as long as the context
+	// of the one that panicked lives, which here is until the test ends.
+	for _, c := range []struct {
+		name string
+		ends func(*sql.Tx)
+		want any // what is recovered
+	}{
+		{"in the middle of it", func(*sql.Tx) { panic("made up") }, "made up"},
+		{"while it reads its own rows", func(tx *sql.Tx) {
+			//nolint:sqlclosecheck // left open on purpose
+			rows, err := tx.QueryContext(t.Context(), `SELECT key FROM meta`)
+			if err != nil || !rows.Next() || rows.Err() != nil {
+				t.Errorf("no row to leave open: %v", err)
+			}
+			panic("made up")
+		}, "made up"},
+		{"with its goroutine ended", func(*sql.Tx) { runtime.Goexit() }, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := storetest.New(t)
+			recovered := make(chan any, 1)
+			go func() {
+				defer func() { recovered <- recover() }()
+				err := s.Write(t.Context(), func(tx *sql.Tx) error {
+					if _, err := tx.ExecContext(t.Context(), `INSERT INTO meta(key, value) VALUES ('half', 'done')`); err != nil {
+						return err
+					}
+					c.ends(tx)
+					return nil
+				})
+				t.Errorf("the write came back: %v", err)
+			}()
+			select {
+			case got := <-recovered:
+				if got != c.want {
+					t.Errorf("what went on is %v, want %v", got, c.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the write that panicked never ended")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := s.SetMeta(ctx, "next", "one"); err != nil {
+				t.Fatalf("the next write: %v", err)
+			}
+			if half, err := s.Meta(ctx, "half"); err != nil || half != "" {
+				t.Errorf("the write that panicked left %q (%v)", half, err)
+			}
+		})
 	}
 }
 

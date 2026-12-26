@@ -1,14 +1,19 @@
 package imap_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -129,6 +134,192 @@ func TestARefusedPasswordLoginKeepsNoWordOfTheServers(t *testing.T) {
 				t.Errorf("the error holds %q of the password:\n%s", found, everythingIn(err))
 			}
 			srv.WaitClosed(t)
+		})
+	}
+}
+
+// rawServer is a server on loopback that does with each connection what serve
+// does, and nothing more: for what a scripted one cannot be told, which
+// always greets, and answers or stays. heard is everything it was sent.
+func rawServer(t *testing.T, serve func(conn net.Conn, r *bufio.Reader)) (addr string, heard *lockedBuffer) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	heard = &lockedBuffer{}
+	var serving sync.WaitGroup
+	serving.Go(func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			serving.Go(func() {
+				defer func() { _ = conn.Close() }()
+				_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+				serve(conn, bufio.NewReader(io.TeeReader(conn, heard)))
+			})
+		}
+	})
+	t.Cleanup(func() {
+		_ = ln.Close()
+		serving.Wait()
+	})
+	return ln.Addr().String(), heard
+}
+
+// leftUnseen is a context that says it ended once gone is set, and wakes
+// nobody who waits for it: a caller that left at a moment of the test's
+// choosing, noticed at the next question.
+type leftUnseen struct {
+	context.Context
+	gone atomic.Bool
+}
+
+func (c *leftUnseen) Err() error {
+	if c.gone.Load() {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+func TestALoginSentAndNeverAnsweredIsToldFromOneNeverSent(t *testing.T) {
+	// Whoever counts wrong passwords counts one that was sent and got no
+	// answer: a caller could otherwise leave right before each, or a server
+	// hang up on a wrong one, and nothing would be counted. A login the
+	// server answered, or never saw, is told from it.
+	silent := func(string, string) string { return "" }
+	deadline := func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return context.WithTimeout(ctx, time.Second)
+	}
+	patient := func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return context.WithTimeout(ctx, 20*time.Second)
+	}
+	scripted := func(answer func(tag, command string) string) func(*testing.T) (string, func() string) {
+		return func(t *testing.T) (string, func() string) {
+			srv := providertest.NewScriptedIMAP(t, scriptedGreeting, answer)
+			return srv.Addr, func() string { return strings.Join(srv.Commands(), "\n") }
+		}
+	}
+	raw := func(serve func(net.Conn, *bufio.Reader)) func(*testing.T) (string, func() string) {
+		return func(t *testing.T) (string, func() string) {
+			addr, heard := rawServer(t, serve)
+			return addr, heard.String
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		server func(*testing.T) (addr string, heard func() string)
+		// ends is the caller's context; leaves is a caller that goes once the
+		// server has heard the login, and early one that goes while it dials
+		// and is noticed once it has.
+		ends          func(context.Context) (context.Context, context.CancelFunc)
+		leaves, early bool
+		tls           bool
+		sent          bool // whether the server was sent the password
+		want          bool // whether it is ErrLoginUnanswered
+		is            error
+	}{
+		{name: "a server that never greets", ends: deadline, sent: true, want: true, is: provider.ErrConnClosed,
+			server: raw(func(_ net.Conn, r *bufio.Reader) { _, _ = io.Copy(io.Discard, r) })},
+		{name: "silent after the login", ends: deadline, sent: true, want: true, is: provider.ErrConnClosed,
+			server: scripted(silent)},
+		{name: "gone after the login", ends: patient, sent: true, want: true, is: provider.ErrServerEnded,
+			server: raw(func(conn net.Conn, r *bufio.Reader) {
+				_, _ = io.WriteString(conn, scriptedGreeting+"\r\n")
+				_, _ = r.ReadString('\n')
+			})},
+		{name: "gone after the login with a goodbye", ends: patient, sent: true, want: true, is: provider.ErrServerEnded,
+			server: scripted(func(string, string) string { return "* BYE no more\r\n" })},
+		{name: "answered with what is no IMAP", ends: patient, sent: true, want: true,
+			server: scripted(func(string, string) string { return "!!\r\n" })},
+		{name: "a caller that leaves", ends: patient, leaves: true, sent: true, want: true, is: context.Canceled,
+			server: scripted(silent)},
+		{name: "a tagged NO", ends: patient, sent: true, is: provider.ErrAuthFailed,
+			server: scripted(func(tag, _ string) string { return tag + " NO sorry\r\n" })},
+		{name: "a tagged NO and gone", ends: patient, sent: true, is: provider.ErrAuthFailed,
+			server: raw(func(conn net.Conn, r *bufio.Reader) {
+				_, _ = io.WriteString(conn, scriptedGreeting+"\r\n")
+				line, _ := r.ReadString('\n')
+				tag, _, _ := strings.Cut(line, " ")
+				_, _ = io.WriteString(conn, tag+" NO sorry\r\n")
+			})},
+		{name: "a tagged BAD", ends: patient, sent: true,
+			server: scripted(func(tag, _ string) string { return tag + " BAD what\r\n" })},
+		{name: "taken, and gone at the next command", ends: patient, sent: true, is: provider.ErrServerEnded,
+			server: scripted(func(tag, command string) string {
+				if strings.HasPrefix(command, "LOGIN") {
+					return tag + " OK in\r\n"
+				}
+				return "* BYE no more\r\n"
+			})},
+		{name: "a caller already gone", server: scripted(silent), is: context.Canceled,
+			ends: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(ctx)
+				cancel()
+				return ctx, cancel
+			}},
+		{name: "a caller gone before the login", server: scripted(silent), ends: patient, early: true, is: context.Canceled},
+		{name: "nobody there", ends: patient, is: provider.ErrConnClosed,
+			server: func(t *testing.T) (string, func() string) {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = ln.Close()
+				return ln.Addr().String(), func() string { return "" }
+			}},
+		{name: "a connection never secured", ends: patient, tls: true,
+			server: raw(func(_ net.Conn, r *bufio.Reader) { _, _ = r.ReadByte() })},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			addr, heard := c.server(t)
+			ctx, cancel := c.ends(t.Context())
+			defer cancel()
+			left := &leftUnseen{Context: ctx}
+			mb, err := imapprovider.New(provider.Config{
+				Kind: provider.KindIMAP, IMAPAddr: addr, SpoolDir: t.TempDir(), AllowInsecureAuth: !c.tls,
+				Credentials: provider.Credentials{User: "ana@mail.example", Password: awkward},
+				DialControl: func(string, string, syscall.RawConn) error {
+					left.gone.Store(c.early)
+					return nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := func() bool { return len(providertest.PartsOf(awkward, heard())) == 4 }
+			if c.leaves {
+				go func() {
+					for !sent() && ctx.Err() == nil {
+						time.Sleep(time.Millisecond)
+					}
+					cancel()
+				}()
+			}
+			sess, err := mb.Open(left, provider.RoleInteractive)
+			if err == nil {
+				_ = sess.Close()
+				t.Fatal("the login was taken")
+			}
+			if sent() != c.sent {
+				t.Fatalf("whether the server was sent the password: %v, want %v (%v)", sent(), c.sent, err)
+			}
+			if got := errors.Is(err, provider.ErrLoginUnanswered); got != c.want {
+				t.Errorf("%v (class %s) is a login never answered: %v, want %v", err, provider.Class(err), got, c.want)
+			}
+			if c.is != nil && !errors.Is(err, c.is) {
+				t.Errorf("%v (class %s) lost what the connection failed with, want %v", err, provider.Class(err), c.is)
+			}
+			// What a log line and a person's answer are made of is the
+			// connection's own failure, as before.
+			if class := provider.Class(err); c.want && (class == "other" || strings.Contains(err.Error(), "never answered")) {
+				t.Errorf("it is said as %q, class %s", err, class)
+			}
+			if found := providertest.PartsOf(awkward, provider.ServerReply(err)+everythingIn(err)); len(found) > 0 {
+				t.Errorf("the error holds %q of the password:\n%s", found, everythingIn(err))
+			}
 		})
 	}
 }

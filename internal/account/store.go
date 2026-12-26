@@ -17,6 +17,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -245,12 +247,24 @@ type Repository struct {
 	notifyMu sync.Mutex
 	bus      *events.Bus
 	onChange []func(accountID string)
+	// log says what a listener's panic was (tell); the registry's, which it
+	// hands over, or none.
+	log *slog.Logger
 }
 
 // NewRepository builds the repository. sealer seals and opens the
 // credentials, each bound to its account and field.
 func NewRepository(s *store.Store, sealer secrets.Sealer) *Repository {
-	return &Repository{store: s, sealer: sealer, now: s.Now, journal: events.NewJournal(s)}
+	return &Repository{
+		store: s, sealer: sealer, now: s.Now, journal: events.NewJournal(s), log: slog.New(slog.DiscardHandler),
+	}
+}
+
+// logTo has the repository say on log what it cannot return to anyone.
+func (r *Repository) logTo(log *slog.Logger) {
+	r.notifyMu.Lock()
+	defer r.notifyMu.Unlock()
+	r.log = log
 }
 
 // PublishTo sends the account.state events the repository journals to bus,
@@ -296,20 +310,38 @@ func (r *Repository) journalState(ctx context.Context, tx *sql.Tx, id string, fr
 }
 
 // committed publishes what a committed transaction journaled and tells every
-// OnChange listener about the accounts it touched.
+// OnChange listener about the accounts it touched. It always returns: what
+// the transaction did is done, and whoever asked for it is told so whatever a
+// listener makes of the news (tell).
 func (r *Repository) committed(evs []events.Event, ids ...string) {
 	r.notifyMu.Lock()
 	bus := r.bus
 	listeners := append([]func(string){}, r.onChange...)
+	log := r.log
 	r.notifyMu.Unlock()
 	if bus != nil && len(evs) > 0 {
 		bus.Publish(evs...)
 	}
 	for _, id := range ids {
 		for _, fn := range listeners {
-			fn(id)
+			tell(log, fn, id)
 		}
 	}
+}
+
+// tell tells one OnChange listener about an account. A panic of the
+// listener's is recovered and logged, and the listeners after it are still
+// told: let go on, it would answer a change that was committed as one that
+// failed, and a person would make it again. What it panicked with is only
+// named by its type, since nobody checked what it may quote.
+func tell(log *slog.Logger, fn func(accountID string), id string) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Error("a listener for changed accounts panicked; the change stands",
+				"account", id, "panic_type", fmt.Sprintf("%T", p), "stack", string(debug.Stack()))
+		}
+	}()
+	fn(id)
 }
 
 // currentStateTx reads an account's state inside tx.
@@ -463,7 +495,7 @@ func (v Visibility) clause() (string, []any) {
 // refused in the same transaction, a Gmail account's under every spelling
 // (duplicateOfTx).
 func (r *Repository) Create(ctx context.Context, a Account, linker string) (Account, error) {
-	return r.create(ctx, a, linker, nil, nil, nil)
+	return r.create(ctx, a, linker, nil, nil, nil, nil)
 }
 
 // createWithPassword is Create for a password account whose login has been
@@ -473,7 +505,7 @@ func (r *Repository) Create(ctx context.Context, a Account, linker string) (Acco
 // behind, and the same add can be tried again; a write that fails leaves no
 // account without its password, which no route could give it afterwards.
 func (r *Repository) createWithPassword(ctx context.Context, a Account, linker string, key *workspace.LinkKey,
-	also func(context.Context, *sql.Tx) error, password string,
+	also func(context.Context, *sql.Tx) error, password string, beside Beside,
 ) (Account, error) {
 	// Sealed outside the transaction: a call to a key service must not hold
 	// the database's one writer. The id is the account's before it exists.
@@ -492,7 +524,7 @@ func (r *Repository) createWithPassword(ctx context.Context, a Account, linker s
 			return nil, fmt.Errorf("account: set state: %w", err)
 		}
 		return r.journalState(ctx, tx, a.ID, StatePendingAuth, StateActive, "", at)
-	})
+	}, beside)
 }
 
 // create is Create with a check run first in its transaction, under ctx,
@@ -507,8 +539,12 @@ func (r *Repository) createWithPassword(ctx context.Context, a Account, linker s
 // 12.11): written after the insert and the linker's flags, before then, in
 // the same transaction (workspace.WriteLinkKeyTx). Only with a linker: a
 // mailbox nobody links is the operator's, which has no key (ErrOperatorKey).
+//
+// beside, when not nil, makes what is kept beside the mailbox, written last of
+// all in that transaction (Beside).
 func (r *Repository) create(ctx context.Context, a Account, linker string, key *workspace.LinkKey,
 	also func(context.Context, *sql.Tx) error, then func(tx *sql.Tx, at time.Time) ([]events.Event, error),
+	beside Beside,
 ) (Account, error) {
 	if key != nil && linker == "" {
 		return Account{}, ErrOperatorKey
@@ -594,16 +630,23 @@ func (r *Repository) create(ctx context.Context, a Account, linker string, key *
 				return err
 			}
 		}
-		if then == nil {
+		if then != nil {
+			if evs, err = then(tx, now); err != nil {
+				return err
+			}
+			if a.State, err = currentStateTx(ctx, tx, a.ID); err != nil {
+				return err
+			}
+			a.Connected = true
+		}
+		if beside == nil {
 			return nil
 		}
-		evs, err = then(tx, now)
+		puts, err := beside(Added{AccountID: a.ID, WorkspaceID: a.WorkspaceID, At: now})
 		if err != nil {
-			return err
+			return fmt.Errorf("account: make what is kept beside the mailbox: %w", err)
 		}
-		a.State, err = currentStateTx(ctx, tx, a.ID)
-		a.Connected = true
-		return err
+		return store.WriteExtensionPutsTx(ctx, tx, puts, now.Unix())
 	})
 	if err != nil {
 		return Account{}, err

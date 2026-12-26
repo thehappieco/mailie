@@ -117,6 +117,56 @@ func prefixEnd(prefix string) (string, bool) {
 	return "", false
 }
 
+// ExtensionPut is one value of an extension's state, for a write that also
+// does something else (WriteExtensionPutsTx): Key of Extension holds Value, a
+// nil one as an empty one.
+type ExtensionPut struct {
+	Extension, Key string
+	Value          []byte
+}
+
+// checkExtensionPuts holds every value to the bounds of an extension's state
+// (ErrExtensionState).
+func checkExtensionPuts(puts []ExtensionPut) error {
+	for _, p := range puts {
+		if err := checkExtensionName(p.Extension); err != nil {
+			return err
+		}
+		if err := checkExtensionKey(p.Key); err != nil {
+			return err
+		}
+		if len(p.Value) > MaxExtensionStateValue {
+			return fmt.Errorf("%w: a value holds a mebibyte at most", ErrExtensionState)
+		}
+	}
+	return nil
+}
+
+// WriteExtensionPutsTx writes values of extensions' states inside tx, in
+// their order, as written at now (Unix seconds): what an extension keeps
+// beside something the core writes, there exactly when that is. One name, key
+// or value out of bounds is ErrExtensionState with none of them written, and
+// a caller that lets the error end its write keeps nothing of either.
+func WriteExtensionPutsTx(ctx context.Context, tx *sql.Tx, puts []ExtensionPut, now int64) error {
+	if err := checkExtensionPuts(puts); err != nil {
+		return err
+	}
+	for _, p := range puts {
+		value := p.Value
+		if value == nil {
+			value = []byte{}
+		}
+		// coalesce: an empty value is still a value, never NULL.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO extension_state(extension, key, value, updated_at)
+			VALUES (?, ?, coalesce(?, x''), ?)
+			ON CONFLICT(extension, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+			p.Extension, p.Key, value, now); err != nil {
+			return fmt.Errorf("store: write the extension's state: %w", err)
+		}
+	}
+	return nil
+}
+
 // WriteExtensionState writes an extension's state in one transaction: every
 // key of put holds its value, a nil value as an empty one, and every key of
 // del holds none, the deletions first. Nothing is written when any name, key
@@ -130,17 +180,16 @@ func (s *Store) WriteExtensionState(ctx context.Context, ext string, put map[str
 			return err
 		}
 	}
-	keys := make([]string, 0, len(put))
+	puts := make([]ExtensionPut, 0, len(put))
 	for key, value := range put {
-		if err := checkExtensionKey(key); err != nil {
-			return err
-		}
-		if len(value) > MaxExtensionStateValue {
-			return fmt.Errorf("%w: a value holds a mebibyte at most", ErrExtensionState)
-		}
-		keys = append(keys, key)
+		puts = append(puts, ExtensionPut{Extension: ext, Key: key, Value: value})
 	}
-	sort.Strings(keys)
+	sort.Slice(puts, func(i, j int) bool { return puts[i].Key < puts[j].Key })
+	// Before the write is opened: what could never be written does not wait
+	// for the database's one writer.
+	if err := checkExtensionPuts(puts); err != nil {
+		return err
+	}
 	now := s.now().Unix()
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		for _, key := range del {
@@ -149,19 +198,6 @@ func (s *Store) WriteExtensionState(ctx context.Context, ext string, put map[str
 				return fmt.Errorf("store: write the extension's state: %w", err)
 			}
 		}
-		for _, key := range keys {
-			value := put[key]
-			if value == nil {
-				value = []byte{}
-			}
-			// coalesce: an empty value is still a value, never NULL.
-			if _, err := tx.ExecContext(ctx, `INSERT INTO extension_state(extension, key, value, updated_at)
-				VALUES (?, ?, coalesce(?, x''), ?)
-				ON CONFLICT(extension, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-				ext, key, value, now); err != nil {
-				return fmt.Errorf("store: write the extension's state: %w", err)
-			}
-		}
-		return nil
+		return WriteExtensionPutsTx(ctx, tx, puts, now)
 	})
 }

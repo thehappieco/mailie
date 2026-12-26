@@ -105,8 +105,11 @@ var (
 
 // secretKeys are attribute names whose value never reaches the log. Matched as
 // substrings, lowercased: "refresh_token", "smtp_password" and "authorization"
-// all land here without being listed one by one.
-var secretKeys = []string{"token", "password", "secret", "authorization", "credential", "passphrase", "code_verifier"}
+// all land here without being listed one by one. A ticket is a credential for
+// one use: whoever holds it before its owner used it is its owner.
+var secretKeys = []string{
+	"token", "ticket", "password", "secret", "authorization", "credential", "passphrase", "code_verifier",
+}
 
 const redacted = "[redacted]"
 

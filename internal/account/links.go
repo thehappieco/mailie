@@ -81,11 +81,16 @@ var (
 	// ErrTooManyLinks is a person with MaxLinksWaiting links waiting
 	// already. Its error is a *TooManyLinksError, which says until when.
 	ErrTooManyLinks = errors.New("account: too many links at the provider are waiting")
-	// ErrNoLinkKey is a link's return with a code and without the mailbox's
-	// key, which a person's link always carries (docs/key-scheme.md section
-	// 12.11): refused before the link is taken, which stays for a return
-	// that carries one.
-	ErrNoLinkKey = errors.New("account: a link's return carries the mailbox's key")
+	// ErrNoLinkKey is a person's link without the mailbox's key, which it
+	// carries (docs/key-scheme.md section 12.11) unless it says that it has
+	// none (Keyless): an add before anything is dialled, and a link's return
+	// with a code before the link is taken, which stays for a return that
+	// carries one.
+	ErrNoLinkKey = errors.New("account: a person's link carries the mailbox's key")
+	// ErrKeyBesideKeyless is a person's link that carries a key and says
+	// that it has none: one of the two is a mistake, and either way a
+	// mailbox would start as nobody meant it to.
+	ErrKeyBesideKeyless = errors.New("account: a link that says it has no key carries one")
 	// ErrLinkBusy is a link's return that could not take its link within
 	// LinkTakeTimeout.
 	ErrLinkBusy = errors.New("account: the link could not be taken in time")
@@ -180,9 +185,12 @@ type PendingLink struct {
 type LinkCompletion struct {
 	// Key is the mailbox's first key pair and the linker's grant at epoch 1,
 	// made by their browser at the return (docs/key-scheme.md sections 8
-	// and 12.11). Required with a code (ErrNoLinkKey); a return carrying an
-	// error needs none.
+	// and 12.11). Required with a code (ErrNoLinkKey), unless Keyless; a
+	// return carrying an error needs none.
 	Key *workspace.LinkKey
+	// Keyless says that the link has no key on purpose, as AddRequest's
+	// does: the mailbox starts without one.
+	Keyless bool
 	// Check runs first in the transaction that creates the mailbox, after
 	// the check that the person is still active, under that write's own
 	// context: where the service re-reads that its starter may still link
@@ -276,7 +284,8 @@ func (r *Registry) OwnedLink(ctx context.Context, state, owner string) (PendingL
 // The owner is matched in the same statement that takes the link, before
 // anything is exchanged: a return from a link somebody else started is not
 // found, and leaves it takeable by its starter. A return with a code needs
-// the mailbox's key (ErrNoLinkKey), checked before the take too. The take
+// the mailbox's key, or to say that it has none (ErrNoLinkKey), checked
+// before the take too. The take
 // waits for the writer LinkTakeTimeout at most: one that could not take the
 // link by then has taken nothing (ErrLinkBusy), and the same return may be
 // posted again. Once taken, everything runs detached from the request,
@@ -297,10 +306,7 @@ func (r *Registry) CompleteLink(ctx context.Context, rd Redirect, owner string, 
 		return Account{}, fmt.Errorf("%w: it carries no state parameter; paste the whole address", ErrBadRedirect)
 	}
 	if rd.Error == "" {
-		if c.Key == nil {
-			return Account{}, ErrNoLinkKey
-		}
-		if err := workspace.CheckLinkKey(*c.Key); err != nil {
+		if err := checkLinkKey(c.Key, c.Keyless); err != nil {
 			return Account{}, err
 		}
 	}
@@ -703,7 +709,7 @@ func (r *Repository) createLinked(ctx context.Context, a Account, link PendingLi
 			return nil, err
 		}
 		return evs, finishLinkTx(ctx, tx, link.ID, a.ID, at)
-	})
+	}, nil)
 }
 
 // finishLinkTx records, inside the transaction that created its mailbox, a

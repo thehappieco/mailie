@@ -560,6 +560,14 @@ var (
 	// It travels with the class of the refusal (ErrTerminal, ErrTooLarge,
 	// ErrTemporary, ErrRateLimited), never alone.
 	ErrAfterData = errors.New("provider: refused after the message was transmitted")
+	// ErrLoginUnanswered marks a password login that was sent and whose
+	// connection ended before the server's answer to it was read: the server
+	// hung up or said nothing in time, or the caller left. Whether the
+	// password was right is not known, and may be known to whoever watched
+	// how it ended, so whoever counts wrong passwords counts it as one. It
+	// travels with the connection's own failure (ErrConnClosed and the
+	// rest), never alone, and Class names that one.
+	ErrLoginUnanswered = errors.New("provider: the login was sent and never answered")
 )
 
 // RecipientError carries the addresses a server rejected. The message was not

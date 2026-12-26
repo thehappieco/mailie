@@ -9,14 +9,19 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/thehappieco/mailie/internal/account"
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/provider/providertest"
+	"github.com/thehappieco/mailie/internal/secrets"
 	"github.com/thehappieco/mailie/internal/store"
+	"github.com/thehappieco/mailie/internal/store/storetest"
 )
 
 // A mailbox's new password: proved by a login before it takes the place of the
@@ -388,5 +393,189 @@ func TestANewPasswordMovesNeitherTheStateNorTheFirstConnection(t *testing.T) {
 	}
 	if e, n, at := b.row("last_error"), b.row("consecutive_failures"), b.row("next_retry_at"); e != "" || n != "0" || at != "0" {
 		t.Errorf("the old password's failures stayed: %q, %s in a row, next at %s", e, n, at)
+	}
+}
+
+func TestSavingAPasswordStopsWaitingWhenItsCallerDoes(t *testing.T) {
+	// Storing a password waits for whatever is being stored for any other
+	// mailbox, which may itself wait for a key service. Whoever stops waiting
+	// is let go then, with nothing stored, and leaves the other's turn as it
+	// was.
+	b := newPasswordBox(t)
+	gmail := seed(t, b.repo, "ana@gmail.example", provider.KindGmail)
+	b.srv.SetPassword("new")
+	inside, over := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(over) })
+	defer release()
+	first := make(chan error, 1)
+	go func() {
+		first <- b.registry.ReplacePassword(t.Context(), b.id, "new", func(context.Context, *sql.Tx) error {
+			close(inside)
+			<-over
+			return nil
+		})
+	}()
+	<-inside
+
+	b.srv.SetPassword("newer")
+	proved := make(chan struct{}, 1)
+	b.srv.OnLogin(func() { proved <- struct{}{} })
+	asked := false
+	for name, act := range map[string]struct {
+		do     func(context.Context) error
+		proves bool
+	}{
+		"a password": {func(ctx context.Context) error {
+			return b.registry.ReplacePassword(ctx, b.id, "newer", func(context.Context, *sql.Tx) error {
+				asked = true
+				return nil
+			})
+		}, true},
+		"a grant": {func(ctx context.Context) error {
+			return account.StoreGrantForTest(ctx, b.registry, gmail, &oauth2.Token{AccessToken: "a", RefreshToken: "r"}, "")
+		}, false},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- act.do(ctx) }()
+		if act.proves {
+			<-proved
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("%s did not wait for its turn: %v", name, err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("%s nobody waits for any more: %v, want its caller's own end", name, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s waited on once its caller had left", name)
+		}
+	}
+	// The one who gave up took nobody's turn with it.
+	select {
+	case err := <-first:
+		t.Fatalf("the first ended early: %v", err)
+	default:
+	}
+	release()
+	if err := <-first; err != nil {
+		t.Fatalf("the first: %v", err)
+	}
+	if got := b.stored(); got != "new" || asked {
+		t.Errorf("the stored password is %q (the second's write began: %v)", got, asked)
+	}
+	if n := countOf(t, b.db, `SELECT count(*) FROM credentials WHERE account_id = ?`, gmail.ID); n != 0 {
+		t.Errorf("%d credentials stored for a consent nobody waited for", n)
+	}
+	if err := b.registry.ReplacePassword(t.Context(), b.id, "newer", nil); err != nil || b.stored() != "newer" {
+		t.Errorf("the next one, once the first is over: %v, %q stored", err, b.stored())
+	}
+}
+
+// waitingSealer is a key service that takes its time over the next thing it
+// is asked to seal once armed: it says so on asked, and answers once answer is
+// closed.
+type waitingSealer struct {
+	secrets.Sealer
+	armed         atomic.Bool
+	asked, answer chan struct{}
+}
+
+func (s *waitingSealer) Seal(ctx context.Context, b secrets.Binding, plaintext []byte) ([]byte, error) {
+	if s.armed.CompareAndSwap(true, false) {
+		close(s.asked)
+		<-s.answer
+	}
+	return s.Sealer.Seal(ctx, b, plaintext)
+}
+
+func TestALateRefusalStillWaitsForAGrantBeingStored(t *testing.T) {
+	// A refusal is noticed by whoever was opening a connection, who may leave
+	// before its turn comes. It is judged all the same, and only once what is
+	// being stored was: earlier, it would stop a mailbox whose new grant is
+	// on its way; dropped, a mailbox whose grant is dead would never say so.
+	for _, c := range []struct {
+		name string
+		same bool
+		want account.State
+	}{
+		{"its own mailbox's new one", true, account.StateActive},
+		{"another mailbox's", false, account.StateNeedsReauth},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			keyring, err := secrets.NewKeyring(1, map[uint8][]byte{1: bytesOf(0xA1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys := &waitingSealer{Sealer: keyring, asked: make(chan struct{}), answer: make(chan struct{})}
+			answers := sync.OnceFunc(func() { close(keys.answer) })
+			defer answers()
+			repo := account.NewRepository(storetest.New(t), keys)
+			refuses := providertest.NewScriptedIMAP(t, "* OK [CAPABILITY IMAP4rev1 AUTH=XOAUTH2 SASL-IR] scripted",
+				func(tag, _ string) string { return tag + " NO AUTHENTICATE failed.\r\n" })
+			registry := account.NewRegistry(t.Context(), repo, account.RegistryOptions{
+				GoogleWeb: account.OAuthClient{ClientID: "client", ClientSecret: "client-secret", Endpoint: newLinkIDP(t).endpoint()},
+				PublicURL: "https://mail.example", SpoolDir: t.TempDir(), AllowInsecureAuth: true, AllowPrivate: true,
+				RedirectIMAP: map[string]string{"imap.example.com:993": refuses.Addr},
+			})
+			t.Cleanup(func() { _ = registry.Close() })
+			refused := seed(t, repo, "ana@example.com", provider.KindGmail)
+			storing := refused
+			if !c.same {
+				storing = seed(t, repo, "bea@example.com", provider.KindGmail)
+			}
+			if err := repo.SaveGrant(t.Context(), refused.ID,
+				&oauth2.Token{AccessToken: "held", RefreshToken: "kept"}, account.ClientWeb); err != nil {
+				t.Fatal(err)
+			}
+			mb, err := registry.Mailbox(t.Context(), refused.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			keys.armed.Store(true)
+			stored := make(chan error, 1)
+			go func() {
+				stored <- account.StoreGrantForTest(t.Context(), registry, storing,
+					&oauth2.Token{AccessToken: "fresh", RefreshToken: "newest"}, "")
+			}()
+			<-keys.asked
+
+			// Refused twice, the second time with a token of a moment ago:
+			// its grant is dead, and its caller leaves.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			opened := make(chan error, 1)
+			go func() { opened <- login(ctx, mb) }()
+			deadline := time.Now().Add(10 * time.Second)
+			for len(refuses.Commands()) < 2 {
+				if time.Now().After(deadline) {
+					t.Fatalf("the server heard %q", refuses.Commands())
+				}
+				time.Sleep(time.Millisecond)
+			}
+			time.Sleep(100 * time.Millisecond)
+			cancel()
+			select {
+			case err := <-opened:
+				t.Fatalf("the refusal did not wait for its turn: %v", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			answers()
+			if err := <-stored; err != nil {
+				t.Fatalf("the grant being stored: %v", err)
+			}
+			if err := <-opened; !errors.Is(err, provider.ErrNeedsReauth) {
+				t.Errorf("the refused login: %v", err)
+			}
+			if got, err := repo.Get(t.Context(), refused.ID); err != nil || got.State != c.want {
+				t.Errorf("the refused mailbox is %s (%v), want %s", got.State, err, c.want)
+			}
+		})
 	}
 }

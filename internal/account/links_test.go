@@ -248,7 +248,7 @@ func (f *linkFixture) names(kind provider.Kind, email string) {
 // complete posts a link's return with a code, as owner, with a key.
 func (f *linkFixture) complete(flow *account.AuthFlow, owner string, c account.LinkCompletion) (account.Account, error) {
 	f.t.Helper()
-	if c.Key == nil {
+	if c.Key == nil && !c.Keyless {
 		key := authtest.LinkKey(f.t)
 		c.Key = &key
 	}

@@ -145,6 +145,16 @@ func FinishForTest(ctx context.Context, r *Registry, pending PendingFlow, rd Red
 	return r.finish(ctx, pending, rd)
 }
 
+// PersistTimeoutForTest is what proving a login leaves of its caller's time to
+// store what it proved.
+const PersistTimeoutForTest = persistTimeout
+
+// StoreGrantForTest stores what a consent of owner's produced for a, as a
+// flow's finish does once the grant was proved, under ctx itself.
+func StoreGrantForTest(ctx context.Context, r *Registry, a Account, token *oauth2.Token, owner string) error {
+	return r.storeGrant(ctx, a, token, ClientWeb, owner)
+}
+
 // ListenAndCloseForTest opens an attempt's listener and closes it at once, as
 // for an attempt that ended before anything ran for it, and returns the
 // address its browser would have come back to.
