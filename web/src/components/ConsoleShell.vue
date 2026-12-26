@@ -61,8 +61,9 @@ export interface ConsoleLinks {
 // always), which no workspace holds. When it goes away from under the
 // person, or they join a team, a line above the section says so; and above
 // every section, the person's notices (PersonNotices): a mailbox they read
-// that someone else removed, or whose sync they turned off. The panels' look
-// is ui/surface.css's, under the root's console-surface class.
+// that someone else removed, or whose sync they turned off; then the
+// edition's own, when it has any (Edition.notices). The panels' look is
+// ui/surface.css's, under the root's console-surface class.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { edition } from '../edition'
 import { accounts } from '../state/accounts'
@@ -112,6 +113,8 @@ const brandLabel = computed(() => rootLabel.value === 'Mailie' ? 'Mailie' : `Mai
 const navLabel = computed(() => edition().shell.navLabel())
 /** The edition's own brand and appearance control, drawn instead of the core's lockup and menu when it has them. */
 const { brand, appearance } = edition().look ?? {}
+/** The edition's own notices to the person, drawn after the core's. */
+const { notices } = edition()
 /** The section shown is the person's own, not the workspace's: their account, or one the edition says is theirs. */
 const personSection = computed(() => current.value.scope === 'person' || current.value.id === props.account)
 /** The workspace shown, named in the header once there is more than one to tell apart, on a section that is the workspace's. */
@@ -189,6 +192,7 @@ const { workspaceNotice, dismissWorkspaceNotice } = useConsoleFrame()
         <!-- Said by the live region (ui/announce.ts) as it appears. -->
         <p v-if="workspaceNotice" class="note workspace-notice"><AppIcon name="info" :size="17" /><span class="grow">{{ workspaceNotice }}</span><button class="icon-btn" type="button" :aria-label="t('Dismiss')" @click="dismissWorkspaceNotice"><AppIcon name="close" :size="16" /></button></p>
         <PersonNotices />
+        <component :is="notices" v-if="notices" />
         <template v-for="item in sections" :key="item.id">
           <component :is="item.component" v-if="visited.has(item.id)" v-show="section === item.id" />
         </template>

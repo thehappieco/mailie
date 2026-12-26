@@ -224,6 +224,14 @@ export interface Edition {
    */
   preferences?: PreferenceStore
   /**
+   * The edition's own notices to the person, which stay until they dismiss them: drawn by the core's
+   * frame (components/ConsoleShell.vue) with the person's notices (components/PersonNotices.vue),
+   * right after them, above every section and for as long as the frame is on screen. One root
+   * element, or none while there is nothing to say; no props. It reads, words and announces what it
+   * shows by itself. Unset: the core's alone.
+   */
+  notices?: Component
+  /**
    * Where passing notices are shown (ui/passing.ts, PassingNotices): every notice the core raises
    * through pass(), and any the edition raises the same way. Unset: the core's own stack, drawn by
    * AppOverlays. Installed by configureEdition before anything renders, as preferences is. Its
