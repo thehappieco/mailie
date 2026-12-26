@@ -1,6 +1,7 @@
 # Mailie's key scheme: threat model
 
-- Covers: [`key-scheme.md`](key-scheme.md), version 1 (phase 3), cited as "spec §n", and the kit
+- Covers: [`key-scheme.md`](key-scheme.md), version 2 (phase 3, and since version 2 an address
+  book's key at rest, spec §7.1, and the feed challenge, spec §10.1), cited as "spec §n", and the kit
   underneath it, whose own security considerations (kit SPEC §13) apply and are not repeated.
 - Status: written with the specification, before any server or console code that runs it, for the
   external review. It says what each party can and cannot do, and what remains possible; where a
@@ -33,6 +34,8 @@ serves the console's code.
 | The recovery code | written down by the person | everyone; the server sees only its proof |
 | The account private key | the browser (in memory, and in the vault); wrapped in the database | the server, the database, backups |
 | A mailbox private key | the browser (in memory); sealed in grants in the database | a copy of the database or a backup, people without a grant; not a party that writes the database (section 5.3) nor the server (section 5.2) |
+| An address book's private key, `sk_b` | the browser (in memory, and at rest under a key derived from the account key, spec §7.1); sealed at the platform | the server, the database, backups; not a server that serves a modified console (section 5.2) |
+| The contacts of an address book | sealed to the book's key at the platform; in clear in the page, and in the server while it fetches them (section 4.1) | a copy of the database or a backup; **not the server while it fetches them** |
 | `sk_p` and id.'s root | id.'s page and Mailie's page, in memory | the Mailie server; the id. server |
 | Who may read a mailbox | the "read" flag and a grant row | people without the right to give "read" |
 | The public keys (a person's, a mailbox's) | the database, written once | the server's own bugs; not substitution by the server or a database writer (sections 5.3, 5.4) |
@@ -70,7 +73,10 @@ whoever controls the hosted service's machine.
 - seal anyone a grant of a key of its choosing, and write the matching mailbox public key at a new
   epoch, since it controls its own schema (section 5.4);
 - give two addresses one salt; withhold, corrupt or replay wraps and grants; change a seal id or a
-  namespace. Each of these makes something fail to open: a denial of service.
+  namespace. Each of these makes something fail to open: a denial of service;
+- receive contacts in clear while it fetches them from the provider, before it seals them to a
+  person's address book, and put false ones into the book, once the person's browser answered its
+  feed challenge (spec §10.1).
 
 **Cannot,** as long as the console it serves is honest:
 
@@ -89,7 +95,13 @@ whoever controls the hosted service's machine.
 - make a grant open to a key other than the mailbox's **at the public key it serves for that
   epoch** (spec §9.2; `grant-go.json#mailie/grant-open/refuses/a-key-the-sealer-chose`);
 - present one person's grant as another's, one mailbox's as another's, one epoch's as another's,
-  or one product's envelope as Mailie's (spec §9.1, §10, §6.1).
+  or one product's envelope as Mailie's (spec §9.1, §10, §6.1);
+- open anything of a person's address book, the snapshots it sealed itself included: they are sealed
+  to the book's public key, and the book's private key is never sent to it (spec §7.1). A server that
+  serves a modified console gets that key, as every key (section 5.2);
+- give a person's browser a book key of its choosing: only the holder of the account key can make
+  the bytes the browser keeps (spec §7.1), and they open for one person, sub and book
+  (`v2/address-book-key-go.json#mailie/address-book-key/open/refuses/*`).
 
 ### 4.2 id., the platform's identity provider (hosted service)
 
@@ -101,7 +113,9 @@ as it likes, receive `sk_p`: the id. page seals `sk_p` to the `akd_pub` it reads
 descriptor, which nothing authenticates to that page and which it checks only for shape, so a
 server that swaps it gets `sk_p` back, for any product and any epoch, in one flow (the platform's
 review, residual R2); with `sk_p` **and** a copy of Mailie's database, open the person's platform
-wrap, their account key, their grants and their mailbox keys.
+wrap, their account key, their grants and their mailbox keys. id. stores the grant of a person's
+address book, the book's key sealed under the product key, beside the key delivery: an id. that
+swaps the delivery key, or serves a changed page, gets the book too, as it would the account key.
 
 **Cannot:** open anything of Mailie's with `sk_p` alone (the wraps are in Mailie's database); read
 `sk_p` from what id. keeps at rest: the delivery blob is sealed to the `akd_pub` the page was given
@@ -160,7 +174,8 @@ days (less on the hosted service).
 that includes reading their mailboxes through the server, and acting and sending as their flags
 allow; ask for their grants, which open nothing without their account key. The platform wrap is
 answered only to a sign-in through id., with an access token of its own, never to a session (spec
-§12.8), and opens nothing without `sk_p` either. Where the person owns or administers a workspace,
+§12.8), and opens nothing without `sk_p` either. It can ask for a feed challenge (spec §10.1), turn
+off the contacts of a mailbox, and read an address book's sealed bytes. Where the person owns or administers a workspace,
 create an API key in it, which outlives the session: revoking it stops it, and so do the person's
 recovery and a reset (spec §12.4 and §12.6), which stop every key the person created; a password
 change and signing out everywhere end sessions only.
@@ -171,7 +186,9 @@ of the right shape, and write a mailbox key, the first key of a mailbox that has
 key it chose, which a team mailbox keeps for good, spec §12.12 and §12.14). On the hosted service
 the 10 minutes are counted from id.'s `auth_time`, so a silent sign-in opens none (section 5.12).
 
-**Cannot:** obtain the password wrap (it is answered only to an auth key verified in the same
+**Cannot:** answer a feed challenge, which only the person's account key opens, so it starts no feed
+into their address book, nor open the sealed bytes it reads, which take the book's key; obtain the
+password wrap (it is answered only to an auth key verified in the same
 request, spec §5.7) or the recovery wrap; change the password or replace the recovery code, even
 within those 10 minutes (each needs the current auth key in its own request, spec §12.3 and
 §12.5: a recovery code a session could set would be a password it could set, through a recovery,
@@ -197,7 +214,10 @@ A browser profile, unlocked, or a copy of its files.
 the vault holds. Non-extractable means that no script reads the vault's AES key out of the
 browser; it does not mean the key is absent from the profile's files, and whether a copy of those
 files carries a usable key depends on the browser and the operating system. The scheme assumes it
-does: **a copied profile of a signed-in person holds their account key.**
+does: **a copied profile of a signed-in person holds their account key**, and with it their address
+book's key, where the browser keeps one (spec §7.1). Stopping the app's use of the book erases the
+record in the browser but does not change the book's key, so a copy taken before opens what a copy
+of the sealed book holds.
 
 **After the session ends,** it depends on the edition (spec §7):
 
@@ -278,7 +298,8 @@ Wappie runs the same kit with its own profile. A Wappie envelope fails at its ma
 platform wrap at its labels and its product key, and no label is shared
 (`grant-go.json#mailie/grant-open/refuses/a-wappie-device-grant-of-the-same-binding`,
 `platform-wrap-go.json#mailie/platform-wrap/open/refuses/the-same-persons-wappie-wrap`,
-`TestNoLabelOrHeaderIsAnotherProfiles`).
+`TestNoLabelOrHeaderIsAnotherProfiles`). Another product's feed challenge fails at its magic too
+(`feed-challenge-go.json#mailie/feed-challenge-open/refuses/wappies-magic`).
 
 ### 4.10 An API key or an MCP client
 
@@ -380,6 +401,9 @@ Taking "read" deletes the person's grants (spec §12.13), but a browser that ope
 the mailbox key, and a copy of it opens anything sealed to that epoch. Phase 3 seals nothing to it.
 Only a personal mailbox is re-keyed (spec §12.12); a team mailbox keeps its key, and phase 4 decides
 whether taking "read" re-keys it and seals again for the others (Wappie has not built that either).
+
+The same holds of an address book: stopping the app's use of it takes back no contact already seen
+or exported, nor the book's key where it was copied (section 4.6).
 
 ### 5.8 A person who loses everything
 
@@ -512,6 +536,9 @@ stranded, and it is removed and linked again (spec §12.12).
 | No grant to a low-order key; the server stores none | `grant-go.json#mailie/grant-seal/refuses/low-order-recipient/*`, `grant-go.json#mailie/public-key-check/refuses/*` | `TestAGrantIsNeverSealedToALowOrderKey` |
 | The server's shape checks | `account-go.json#mailie/account-wrap-shape/*`, `grant-go.json#mailie/grant-shape/*` | |
 | The vault binds the person and the key, and one code refuses a record that does not open | `browser-vault-go.json#mailie/browser-vault/aad/*` | `TestTheBrowserVaultBindsTheSealIDNotTheAddress`, `web/test/keyscheme.spec.ts` |
+| An address book's key at rest opens for its person, sub, book and account key only, and is never another envelope of theirs | `v2/address-book-key-go.json#mailie/address-book-key/open/refuses/*` | `web/test/keyscheme.spec.ts`, `TestNoLabelOrHeaderIsAnotherProfiles` |
+| The account key derives an address book's storage key alone, which no function returns, and is zeroed before it does | | `web/test/account.spec.ts` |
+| A feed challenge opens for its person, challenge, sub and book only, never as a grant, nor a grant as one | the kit's `feed-challenge-go.json#mailie/feed-challenge-open/refuses/*`, `feed-challenge-go.json#mailie/feed-challenge/refuses/*` | `TestTheKitsFeedChallengeVectorsRunUnderThisProfile`, `web/test/keyscheme.spec.ts` |
 | One spelling of an address, in Go and the browser | `account-go.json#mailie/normalise-address/*` | `TestTheSaltIsOfTheAddressAsTheServerStoresIt`, `web/test/keyscheme.spec.ts` |
 | Salts tell nothing outside the windows of section 5.9 | `account-go.json#mailie/decoy-salt/*` | `TestTheSaltIsOfTheAddressAsTheServerStoresIt` |
 

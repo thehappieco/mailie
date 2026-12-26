@@ -29,9 +29,13 @@ func TestTheKindsAreAProfileTheKitAccepts(t *testing.T) {
 	if keyscheme.KindMailboxGrant != seal.KindGrant || keyscheme.KindContentKey != seal.KindContentKey || keyscheme.KindUserWrap != seal.KindUserWrap {
 		t.Fatal("a core kind has moved")
 	}
+	// Version 2's kind: the byte and the name are wire format.
+	if keyscheme.KindFeedChallenge != 0x10 || keyscheme.KindFeedChallenge.String() != "feed_challenge" {
+		t.Fatalf("the feed challenge is %#x, %q", byte(keyscheme.KindFeedChallenge), keyscheme.KindFeedChallenge)
+	}
 	// A byte without a name is spelled as the kit requires. Only 0x00 is
 	// pinned by a vector: the others may be named by a later version.
-	for k, want := range map[keyscheme.Kind]string{0x00: "kind(0x0)", 0x0b: "kind(0xb)", 0xff: "kind(0xff)"} {
+	for k, want := range map[keyscheme.Kind]string{0x00: "kind(0x0)", 0x0b: "kind(0xb)", 0x0f: "kind(0xf)", 0x11: "kind(0x11)", 0xff: "kind(0xff)"} {
 		if got := k.String(); got != want {
 			t.Errorf("%d is %q, want %q", byte(k), got, want)
 		}
@@ -40,18 +44,19 @@ func TestTheKindsAreAProfileTheKitAccepts(t *testing.T) {
 
 // Every label of the profile is distinct from the kit's other profiles'
 // (its SPEC section 3.3), and the first bytes of the three envelopes of an
-// account key, and of a grant, differ, so a blob in the wrong column fails at
-// its first byte.
+// account key, of an address book's key at rest and of a grant differ, so a
+// blob in the wrong place fails at its first byte.
 func TestNoLabelOrHeaderIsAnotherProfiles(t *testing.T) {
 	ours := []string{
 		keyscheme.PasswordAuthLabel, keyscheme.PasswordWrapLabel, keyscheme.RecoveryWrapLabel, keyscheme.RecoveryAuthLabel,
 		keyscheme.AccountWrapTag, keyscheme.SaltLabel, keyscheme.SealLabel, keyscheme.BrowserVaultTag,
-		mailie.PlatformWrapLabel, mailie.PlatformWrapSalt,
+		mailie.PlatformWrapLabel, mailie.PlatformWrapSalt, bookKeyLabel, bookKeySalt,
 	}
 	theirs := []string{
 		wappie.Account().AuthLabel, wappie.Account().WrapLabel, wappie.Account().RecoveryKeyLabel, wappie.Account().RecoveryProofLabel,
 		wappie.SealDomain().Label, "wappie/browser-account-key", wappie.PlatformWrapLabel, wappie.PlatformWrapSalt,
 		platform.Account().AuthLabel, platform.Account().WrapLabel, platform.Account().RecoveryKeyLabel, platform.Account().RecoveryProofLabel,
+		platform.BookLabel,
 	}
 	seen := map[string]bool{}
 	for _, l := range ours {
@@ -68,8 +73,8 @@ func TestNoLabelOrHeaderIsAnotherProfiles(t *testing.T) {
 	if keyscheme.SealMagic == wappie.SealDomain().Magic {
 		t.Error("the seal magic is Wappie's")
 	}
-	first := map[byte]string{keyscheme.AccountWrapHeader: "account wrap", platformwrap.Header: "platform wrap", keyscheme.SealMagic[0]: "grant"}
-	if len(first) != 3 {
+	first := map[byte]string{keyscheme.AccountWrapHeader: "account wrap", platformwrap.Header: "platform wrap", bookKeyHeader: "address book's key at rest", keyscheme.SealMagic[0]: "grant"}
+	if len(first) != 4 {
 		t.Errorf("two envelopes of the scheme start with the same byte: %v", first)
 	}
 }

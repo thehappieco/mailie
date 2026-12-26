@@ -1,7 +1,7 @@
 // Mailie's key scheme, held to the golden vectors the Go side writes
 // (internal/keyscheme/testdata, `go test ./internal/keyscheme -run
-// TestTheVectorsAreWhatTheProfileWrites -update`): every case marked for
-// TypeScript, or for every language, is computed, opened, replayed or refused
+// TestTheVectorsAreWhatTheProfileWrites -update`; version 1's files there are
+// frozen, version 2's are under v2): every case marked for TypeScript, or for every language, is computed, opened, replayed or refused
 // here by src/crypto/mailie.ts, which is how the browser will do it. The
 // files are the Go side's to write: a missing one is a failure, never
 // something to create from here. docs/key-scheme.md is the specification.
@@ -17,10 +17,11 @@ import { KIND_CONTENT_KEY, KIND_GRANT, KIND_USER_WRAP } from '@thehappieco/kit/s
 import {
   ACCOUNT_WRAP_HEADER, ACCOUNT_WRAP_LEN, ACCOUNT_WRAP_TAG, ACCOUNT_WRAP_VERSION, AccountError, BROWSER_VAULT_TAG, BROWSER_VAULT_VERSION,
   DEFAULT_KDF, GRANT_LEN, Kind, MailieError, MAX_EPOCH, MIN_EPOCH, PASSWORD_AUTH_LABEL, PASSWORD_WRAP_LABEL,
-  RECOVERY_AUTH_LABEL, RECOVERY_WRAP_LABEL, SALT_LEN, SEAL_LABEL, SEAL_MAGIC, SealError, accountWrapAAD, browserVaultAAD,
+  RECOVERY_AUTH_LABEL, RECOVERY_WRAP_LABEL, SALT_LEN, SEAL_LABEL, SEAL_MAGIC, SealError, accountWrapAAD, addressBookKeyAAD,
+  addressBookStorageInfo, ADDRESS_BOOK_KEY_HEADER, ADDRESS_BOOK_KEY_LABEL, ADDRESS_BOOK_KEY_LEN, ADDRESS_BOOK_KEY_SALT, ADDRESS_BOOK_KEY_VERSION, browserVaultAAD,
   checkAccountWrapShape, checkGrantShape, checkKDF, grantAAD, grantInfo, grantRow, isNamespace, isSealID, kindName, mailieAccount,
-  mailieBrowserVault, mailiePlatformWrap, mailieSeal, newNamespace, normaliseAddress, openAccountWrap, openBrowserVault, openGrant,
-  openBrowserVaultKey, openMailiePlatformWrap, platformWrapBinding, prepareNewPassword, sealAccountWrap, sealBrowserVault, sealGrant,
+  mailieBrowserVault, mailiePlatformWrap, mailieSeal, newNamespace, normaliseAddress, openAccountWrap, openAddressBookEnvelope, openBrowserVault, openFeedChallenge, openGrant,
+  openBrowserVaultKey, openMailiePlatformWrap, platformWrapBinding, prepareNewPassword, sealAccountWrap, sealAddressBookEnvelope, sealBrowserVault, sealFeedChallenge, sealGrant,
   sealMailiePlatformWrap,
 } from '../src/crypto/mailie'
 
@@ -115,6 +116,25 @@ async function withNonce<T>(nonce: Uint8Array, f: () => Promise<T>): Promise<T> 
   } finally {
     spy.mockRestore()
   }
+}
+
+/** withDerivedKeys runs f and answers it with every key crypto.subtle.deriveKey gave meanwhile: the one way a spec sees K_ab, which no function hands out. */
+async function withDerivedKeys<T>(f: () => Promise<T>): Promise<{ result: T; derived: CryptoKey[] }> {
+  const original = crypto.subtle.deriveKey.bind(crypto.subtle)
+  const derived: CryptoKey[] = []
+  const spy = vi.spyOn(crypto.subtle, 'deriveKey').mockImplementation(async (...args: Parameters<SubtleCrypto['deriveKey']>) => {
+    const key = await original(...args)
+    derived.push(key)
+    return key
+  })
+  try { return { result: await f(), derived } } finally { spy.mockRestore() }
+}
+
+/** spent runs f over the case's raw account key, which f must have zeroed when it ends, whatever came of it. */
+async function spent<T>(input: Input, f: (accountKey: Bytes) => Promise<T>): Promise<T> {
+  const accountKey = input.bytes('account_key_b64')
+  try { return await f(accountKey) }
+  finally { if (accountKey.some(byte => byte !== 0)) throw new Error(`${input.c.id}: the account key was not zeroed`) }
 }
 
 function errorOf(err: unknown): { code: string; reason?: string } {
@@ -263,6 +283,31 @@ const ops: Record<string, Op> = {
   // The browser vault.
   'mailie.browser_vault_profile': async () => ({ tag: mailieBrowserVault.tag, version: mailieBrowserVault.version }),
   'mailie.browser_vault_aad': async input => ({ aad_b64: b64(browserVaultAAD(input.str('seal_id'), input.bytes('account_public_key_b64'))) }),
+
+  // An address book's key at rest.
+  'mailie.book_key_profile': async () => ({
+    label: ADDRESS_BOOK_KEY_LABEL, salt: ADDRESS_BOOK_KEY_SALT, version: ADDRESS_BOOK_KEY_VERSION,
+    header_b64: b64(new Uint8Array([ADDRESS_BOOK_KEY_HEADER])), len: ADDRESS_BOOK_KEY_LEN,
+  }),
+  'mailie.book_key_info': async input => ({ info_b64: b64(addressBookStorageInfo(input.str('seal_id'), input.bytes('account_public_key_b64'))) }),
+  'mailie.book_key_aad': async input => ({ aad_b64: b64(addressBookKeyAAD(input.str('seal_id'), bookOf(input))) }),
+  'mailie.book_key_seal': async (input, _, c) => {
+    const seal = () => spent(input, accountKey => sealAddressBookEnvelope(accountKey, input.bytes('account_public_key_b64'), input.str('seal_id'), bookOf(input), input.bytes('book_key_b64')))
+    if (c.error) { await seal(); return {} }
+    const { result, derived } = await withDerivedKeys(() => withNonce(input.bytes('nonce_b64'), seal))
+    // One key derived, the recorded K_ab, and the page cannot read it out nor derive with it.
+    const kab = fromBase64(c.out!.k_ab_b64 as string)
+    if (derived.length !== 1 || !(await sameAESKey(derived[0]!, kab))) throw new Error('another storage key')
+    if (derived[0]!.extractable || [...derived[0]!.usages].sort().join() !== 'decrypt,encrypt') throw new Error('a storage key with another use')
+    return { k_ab_b64: b64(kab), kept_b64: b64(result) }
+  },
+  'mailie.book_key_open': async input => ({
+    book_key_b64: b64(await spent(input, accountKey => openAddressBookEnvelope(accountKey, input.bytes('account_public_key_b64'), input.str('seal_id'), bookOf(input), input.bytes('kept_b64')))),
+  }),
+}
+
+function bookOf(input: Input) {
+  return { sub: input.str('sub'), bookID: input.str('book_id') }
 }
 
 function wrapBinding(input: Input) {
@@ -320,6 +365,20 @@ describe('the key scheme against the Go side’s vectors', () => {
     expect(failures).toEqual([])
     expect(ran).toBe(6)
   })
+
+  it('opens every key of an address book Go kept, and refuses every refusal', async () => {
+    const file = vectors('v2/address-book-key-go.json')
+    const { ran, failures } = await runFile('v2/address-book-key-go.json')
+    expect(failures).toEqual([])
+    // Every case: none is Go's alone.
+    expect(ran).toBe(file.cases.length)
+    // What section 14 of the specification says must fail is there to refuse.
+    const refused = file.cases.filter(c => c.op === 'mailie.book_key_open' && c.error === 'vault').map(c => c.id.replace('mailie/address-book-key/open/refuses/', ''))
+    expect(refused).toEqual(expect.arrayContaining([
+      'another-persons-key', 'another-seal-id', 'another-account-public-key', 'another-sub', 'another-book',
+      'header-0x02-an-account-wraps', 'header-0x03-the-platform-wraps', 'truncated-to-60-bytes', 'flipped-nonce', 'flipped-ciphertext', 'flipped-tag',
+    ]))
+  }, 60_000)
 })
 
 describe('the key scheme in the browser', () => {
@@ -385,10 +444,67 @@ describe('the key scheme in the browser', () => {
       expect(isSealID(bad)).toBe(false)
   })
 
+  it('opens a feed challenge only for the person, sub, book and challenge it was sealed for, never as a grant, nor a grant as one', async () => {
+    const account = crypto.getRandomValues(new Uint8Array(32)) as Bytes
+    const accountPub = await publicFromPrivate(account)
+    const person = await importPrivateKey(account)
+    const at = { sealId: sealID, challengeId: newNamespace(), sub: '019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607', bookId: '019b0c3d-4e5f-7061-92a3-b4c5d6e7f801' }
+    const challenge = crypto.getRandomValues(new Uint8Array(32)) as Bytes
+    const sealed = await sealFeedChallenge(accountPub, at, challenge)
+    expect(sealed.length).toBe(GRANT_LEN) // The length tells them apart from nothing; the kind does.
+    expect(await openFeedChallenge(person, at, sealed)).toEqual(challenge)
+    for (const other of [
+      { ...at, sealId: newNamespace() }, { ...at, challengeId: newNamespace() },
+      { ...at, sub: '019a8b2c-3d4e-7f60-8a71-b2c3d4e5f609' }, { ...at, bookId: '019b0c3d-4e5f-7061-92a3-b4c5d6e7f802' },
+    ]) {
+      await expect(openFeedChallenge(person, other, sealed)).rejects.toMatchObject({ code: 'authentication' })
+    }
+    const stranger = await importPrivateKey(crypto.getRandomValues(new Uint8Array(32)) as Bytes)
+    await expect(openFeedChallenge(stranger, at, sealed)).rejects.toMatchObject({ code: 'authentication' })
+    // A mailbox's grant at epoch 1, and the challenge, each as the other.
+    const mailboxKey = crypto.getRandomValues(new Uint8Array(32)) as Bytes
+    const grant = await sealGrant(accountPub, sealID, sealID, 1, mailboxKey)
+    await expect(openFeedChallenge(person, at, grant)).rejects.toMatchObject({ code: 'authentication' })
+    await expect(openGrant(person, sealID, sealID, 1, await publicFromPrivate(mailboxKey), sealed)).rejects.toMatchObject({ code: 'authentication' })
+  })
+
+  it('keeps an address book’s key under a fresh nonce each time, for one person, one key and one book', async () => {
+    const accountKey = crypto.getRandomValues(new Uint8Array(32)) as Bytes
+    const pub = await publicFromPrivate(accountKey)
+    const bookKey = crypto.getRandomValues(new Uint8Array(32)) as Bytes
+    const book = { sub: '019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607', bookID: '019b0c3d-4e5f-7061-92a3-b4c5d6e7f801' }
+    const kept = await sealAddressBookEnvelope(accountKey.slice(), pub, sealID, book, bookKey)
+    const again = await sealAddressBookEnvelope(accountKey.slice(), pub, sealID, book, bookKey)
+    expect([kept.length, kept[0]]).toEqual([61, 0x04])
+    expect(kept.subarray(1, 13)).not.toEqual(again.subarray(1, 13))
+    expect(await openAddressBookEnvelope(accountKey.slice(), pub, sealID, book, kept)).toEqual(bookKey)
+    // A refusal is the kit's own class, which the caller erases its record on.
+    const other = openAddressBookEnvelope(accountKey.slice(), pub, sealID, { ...book, bookID: '019b0c3d-4e5f-7061-92a3-b4c5d6e7f802' }, kept)
+    await expect(other).rejects.toBeInstanceOf(MailieError)
+    await expect(other).rejects.toMatchObject({ code: 'vault' })
+  })
+
+  it('never takes an engine that cannot derive for kept bytes that do not open, and zeroes the account key all the same', async () => {
+    const accountKey = crypto.getRandomValues(new Uint8Array(32)) as Bytes
+    const pub = await publicFromPrivate(accountKey)
+    const book = { sub: '019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607', bookID: '019b0c3d-4e5f-7061-92a3-b4c5d6e7f801' }
+    const kept = await sealAddressBookEnvelope(accountKey.slice(), pub, sealID, book, new Uint8Array(32).fill(7))
+    for (const step of ['importKey', 'deriveKey'] as const) {
+      const failing = vi.spyOn(crypto.subtle, step).mockRejectedValue(new DOMException('no HKDF here', 'NotSupportedError') as never)
+      const copy = accountKey.slice()
+      const caught = await openAddressBookEnvelope(copy, pub, sealID, book, kept).then(() => null, (error: unknown) => error)
+      failing.mockRestore()
+      expect(caught, step).toBeInstanceOf(DOMException)
+      expect(copy.every(byte => byte === 0), step).toBe(true)
+    }
+  })
+
   it('names its profile as the specification does', () => {
     expect([PASSWORD_AUTH_LABEL, PASSWORD_WRAP_LABEL, RECOVERY_WRAP_LABEL, RECOVERY_AUTH_LABEL]).toEqual([
       'mailie/v1/password/auth', 'mailie/v1/password/wrap', 'mailie/v1/recovery/wrap', 'mailie/v1/recovery/auth'])
     expect([Kind.ContentKey, Kind.MailboxGrant, Kind.UserWrap]).toEqual([KIND_CONTENT_KEY, KIND_GRANT, KIND_USER_WRAP])
+    // Version 2's kind (docs/key-scheme.md section 10.1).
+    expect([Kind.FeedChallenge, kindName(Kind.FeedChallenge)]).toEqual([0x10, 'feed_challenge'])
     expect(String.fromCharCode(...SEAL_MAGIC)).toBe('ML')
     expect(SEAL_LABEL).toBe('mlv1')
     expect([BROWSER_VAULT_TAG, BROWSER_VAULT_VERSION]).toEqual(['mailie/browser-account-key', 1])

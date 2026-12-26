@@ -9,16 +9,18 @@
 // person the server says is signed in: a record of anyone else is wiped,
 // never opened. It is never sent anywhere. What opens the person's grants
 // takes it as the kit's non-extractable private key (accountPrivateKeyOf).
-// Three paths read the raw 32 bytes back out (accountKeyOf), each zeroing
+// Four paths read the raw 32 bytes back out (accountKeyOf), each zeroing
 // them once done: a session restored on a page load, to find whether this
 // browser holds the key at all (holdsAccountKey, state/session.ts); a
 // password change, which checks the key kept here is the one the server's
-// wrap holds (state/account.ts changePassword); and a new recovery code,
-// which wraps it again (replaceRecoveryCode). This page also keeps the newest
-// record it wrote in its own memory, and asks that copy first: a browser that
-// refuses IndexedDB (a private window), or opens it and then refuses the
-// write (its storage full), keeps the key for this page only, and a reload
-// forgets it.
+// wrap holds (state/account.ts changePassword); a new recovery code, which
+// wraps it again (replaceRecoveryCode); and an address book's key kept under
+// it, sealed or opened (sealAddressBookKey, openAddressBookKey, section 7.1),
+// which derives one key from it, for that alone, and zeroes it before the
+// derivation. This page also keeps the newest record it wrote in its own
+// memory, and asks that copy first: a browser that refuses IndexedDB (a
+// private window), or opens it and then refuses the write (its storage full),
+// keeps the key for this page only, and a reload forgets it.
 //
 // This browser no longer remembers which addresses it saw enrol. That
 // memory was the upgrade's defence (section 12.7): an address it held never
@@ -30,8 +32,11 @@
 // still wipes the key at sign-out; what the store holds (addresses) is
 // cleared the first time a page of this release opens the database.
 
-import { toBase64URL, type Bytes } from '@thehappieco/kit/bytes'
-import { isMailieError, openBrowserVault, openBrowserVaultKey, sealBrowserVault, type BrowserKeyEnvelope, type PrivateKey } from '../crypto/mailie'
+import { fromBase64URL, toBase64URL, type Bytes } from '@thehappieco/kit/bytes'
+import {
+  isMailieError, openAddressBookEnvelope, openBrowserVault, openBrowserVaultKey, sealAddressBookEnvelope, sealBrowserVault,
+  type AddressBookBinding, type BrowserKeyEnvelope, type PrivateKey,
+} from '../crypto/mailie'
 
 interface VaultRecord {
   version: 1
@@ -183,9 +188,10 @@ async function openRecord<T>(sealID: string, publicKey: string, open: (envelope:
 /**
  * accountKeyOf returns the raw account key of the person named, which the
  * caller zeroes, or null (openRecord): how the console reads the raw key back
- * out of the vault, for three callers only (the header above): whether this
- * browser holds it (holdsAccountKey), a password change's check of it, and a
- * new recovery code, which wraps it again (docs/key-scheme.md section 12.5).
+ * out of the vault, for four callers only (the header above): whether this
+ * browser holds it (holdsAccountKey), a password change's check of it, a new
+ * recovery code, which wraps it again (docs/key-scheme.md section 12.5), and
+ * an address book's key at rest (section 7.1).
  */
 export async function accountKeyOf(sealID: string, publicKey: string): Promise<Bytes | null> {
   return openRecord(sealID, publicKey, envelope => openBrowserVaultKey(envelope, sealID))
@@ -210,6 +216,39 @@ export async function holdsAccountKey(sealID: string, publicKey: string): Promis
   const key = await accountKeyOf(sealID, publicKey)
   key?.fill(0)
   return key !== null
+}
+
+/**
+ * sealAddressBookKey keeps the 32-byte private key of the person's address
+ * book under a key derived from their account key (docs/key-scheme.md section
+ * 7.1), as the 61 bytes the caller stores in this browser and sends nowhere,
+ * or answers null when this browser holds no account key of theirs. It is
+ * bound to the book and to their sub, which the page takes from what it holds
+ * itself. It takes no label and no use, and never returns what it derives: the
+ * account key serves nothing else through it. The raw account key is zeroed
+ * before the derivation, and what was sealed is opened before it is returned.
+ * An input outside its spelling is MailieError binding. The book's key is the
+ * caller's to zero.
+ */
+export async function sealAddressBookKey(sealID: string, publicKey: string, book: AddressBookBinding, key: Uint8Array): Promise<Bytes | null> {
+  const accountKey = await accountKeyOf(sealID, publicKey)
+  if (accountKey === null) return null
+  try { return await sealAddressBookEnvelope(accountKey, fromBase64URL(publicKey, 32), sealID, book, key) }
+  finally { accountKey.fill(0) }
+}
+
+/**
+ * openAddressBookKey opens what sealAddressBookKey kept for the same person
+ * and book: the book's private key, which the caller zeroes, or null when this
+ * browser holds no account key of theirs. Bytes that do not open are
+ * MailieError vault, on which the caller erases its record; the account key
+ * stays, since nothing is wrong with it.
+ */
+export async function openAddressBookKey(sealID: string, publicKey: string, book: AddressBookBinding, kept: Uint8Array): Promise<Bytes | null> {
+  const accountKey = await accountKeyOf(sealID, publicKey)
+  if (accountKey === null) return null
+  try { return await openAddressBookEnvelope(accountKey, fromBase64URL(publicKey, 32), sealID, book, kept) }
+  finally { accountKey.fill(0) }
 }
 
 /** wipeAccountKey forgets the account key this browser kept, in every tab: sign-out, and a session that is no longer valid (section 7). */

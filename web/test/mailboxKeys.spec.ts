@@ -172,7 +172,7 @@ describe('the account key that opens grants', () => {
         readers.add(declared?.[1] ?? '(top level)')
       }
     }
-    expect([...readers].sort()).toEqual(['changePassword', 'holdsAccountKey', 'replaceRecoveryCode'])
+    expect([...readers].sort()).toEqual(['changePassword', 'holdsAccountKey', 'openAddressBookKey', 'replaceRecoveryCode', 'sealAddressBookKey'])
     const vault = readFileSync(join(src, 'state', 'accountVault.ts'), 'utf8')
     const header = vault.slice(0, vault.indexOf('\nimport '))
     for (const reader of readers) expect(header, reader).toContain(reader)

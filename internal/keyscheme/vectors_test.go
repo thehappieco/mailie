@@ -7,6 +7,10 @@ package keyscheme_test
 //
 //	go test ./internal/keyscheme -run TestTheVectorsAreWhatTheProfileWrites -update
 //
+// writes the files of testdata/v2, the scheme's version 2 (addressbook_test.go);
+// version 1's four, directly in testdata/, are published and frozen, and
+// nothing writes them again.
+//
 // Nothing in them is random: every key, salt, root and nonce is SHA-256 of a
 // fixed label, and every seal that draws randomness (an account wrap's nonce,
 // a grant's ephemeral key) runs under testing/cryptotest.SetGlobalRandom with
@@ -57,13 +61,16 @@ import (
 	"github.com/thehappieco/mailie/internal/keyscheme"
 )
 
-var update = flag.Bool("update", false, "rewrite internal/keyscheme/testdata from what the profile writes")
+var update = flag.Bool("update", false, "rewrite internal/keyscheme/testdata/v2 from what the profile writes; version 1's files are never written again")
 
 const (
 	vectorFormat = "thehappieco-kit-vectors/1"
 	vectorSource = "github.com/thehappieco/mailie internal/keyscheme"
 	vectorWriter = "internal/keyscheme/vectors_test.go (go test ./internal/keyscheme -run TestTheVectorsAreWhatTheProfileWrites -update)"
 	testdata     = "testdata"
+	// anyToolchain is the toolchain of a file with nothing seeded in it,
+	// which every toolchain writes to the same bytes.
+	anyToolchain = "any: nothing in the file is random"
 )
 
 type vectorFile struct {
@@ -905,6 +912,8 @@ func files(t *testing.T) map[string]*vectorFile {
 		"grant-go.json":         grant,
 		"platform-wrap-go.json": buildPlatformWrap(t),
 		"browser-vault-go.json": buildBrowserVault(t),
+
+		"v2/address-book-key-go.json": buildAddressBookKey(t),
 	}
 }
 
@@ -945,16 +954,17 @@ func decode(t *testing.T, name string, data []byte) *vectorFile {
 }
 
 // TestTheVectorsAreWhatTheProfileWrites builds every file again and, with
-// -update, runs every case through the dispatcher and writes the file only
-// if all of them pass; otherwise, on the toolchain the committed file names,
-// it compares the file byte for byte (TestTheGoSideOpensEveryVector runs the
-// committed cases on any toolchain).
+// -update, runs every case of a file of testdata/v2 through the dispatcher
+// and writes the file only if all of them pass; otherwise, on the toolchain
+// the committed file names, it compares the file byte for byte
+// (TestTheGoSideOpensEveryVector runs the committed cases on any toolchain).
+// Version 1's files are only ever compared: the kit froze them.
 func TestTheVectorsAreWhatTheProfileWrites(t *testing.T) {
 	built := files(t)
 	for name, f := range built {
 		data := encode(t, f)
 		path := filepath.Join(testdata, name)
-		if *update {
+		if *update && !slices.Contains(vectorFiles, name) {
 			back := decode(t, name, data)
 			for _, c := range back.Cases {
 				if c.forGo() {
@@ -963,6 +973,9 @@ func TestTheVectorsAreWhatTheProfileWrites(t *testing.T) {
 			}
 			if t.Failed() {
 				t.Fatalf("%s: not written: a case failed", name)
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
 			}
 			if err := os.WriteFile(path, data, 0o644); err != nil {
 				t.Fatal(err)
@@ -973,7 +986,7 @@ func TestTheVectorsAreWhatTheProfileWrites(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s is missing: run go test ./internal/keyscheme -run TestTheVectorsAreWhatTheProfileWrites -update", path)
 		}
-		if toolchain := decode(t, name, committed).GeneratedBy.Toolchain; toolchain != runtime.Version() {
+		if toolchain := decode(t, name, committed).GeneratedBy.Toolchain; toolchain != anyToolchain && toolchain != runtime.Version() {
 			t.Logf("%s was written by %s, not %s: its seeded seals are opened, not replayed", name, toolchain, runtime.Version())
 			continue
 		}
@@ -983,9 +996,13 @@ func TestTheVectorsAreWhatTheProfileWrites(t *testing.T) {
 	}
 }
 
-// vectorFiles are the files of testdata/, which the kit freezes under
-// kitVectors.
+// vectorFiles are version 1's files, directly in testdata/, which the kit
+// freezes under kitVectors.
 var vectorFiles = []string{"account-go.json", "grant-go.json", "platform-wrap-go.json", "browser-vault-go.json"}
+
+// vectorFilesV2 are what version 2 adds, in testdata/v2. They stay the core's
+// until a later release of the kit freezes them.
+var vectorFilesV2 = []string{"v2/address-book-key-go.json"}
 
 // kitVectors is where the kit's vectors.FS holds Mailie's frozen vectors.
 const kitVectors = "mailie/key-scheme-v1"
@@ -1036,9 +1053,23 @@ func TestTheProfilesSentinelsAreTheKits(t *testing.T) {
 }
 
 // TestTheGoSideOpensEveryVector runs every committed case Go handles: what it
-// computes, opens or refuses, whatever the toolchain.
+// computes, opens or refuses, whatever the toolchain. No file is left out: a
+// file nobody lists would be opened by nobody.
 func TestTheGoSideOpensEveryVector(t *testing.T) {
-	for _, name := range vectorFiles {
+	all := slices.Concat(vectorFiles, vectorFilesV2)
+	var there []string
+	if err := fs.WalkDir(os.DirFS(testdata), ".", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			there = append(there, path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if listed := slices.Sorted(slices.Values(all)); !slices.Equal(listed, slices.Sorted(slices.Values(there))) {
+		t.Fatalf("testdata holds %v, the tests open %v", there, listed)
+	}
+	for _, name := range all {
 		data, err := os.ReadFile(filepath.Join(testdata, name))
 		if err != nil {
 			t.Fatal(err)
@@ -1134,6 +1165,8 @@ func errorCode(err error) (code, reason string) {
 		return "shape", ""
 	case errors.Is(err, keyscheme.ErrPublicKey):
 		return "public_key", ""
+	case errors.Is(err, errVault):
+		return "vault", ""
 	case errors.Is(err, platformwrap.ErrPlatformWrap):
 		return "platform_wrap", ""
 	case errors.Is(err, platform.ErrRecoveryCode):
@@ -1199,6 +1232,12 @@ func roundTrip(t *testing.T, v any) any {
 }
 
 func dispatch(a args, op string) (map[string]any, error) {
+	switch {
+	case strings.HasPrefix(op, "mailie.book_key_"):
+		return addressBookKey(a, op)
+	case strings.HasPrefix(op, "mailie.feed_challenge_"):
+		return feedChallenge(a, op)
+	}
 	p := keyscheme.Account()
 	switch op {
 	case "mailie.account_profile":

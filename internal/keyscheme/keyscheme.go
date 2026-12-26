@@ -4,7 +4,10 @@
 // in a browser. docs/key-scheme.md is the specification it implements and
 // docs/key-scheme-threat-model.md what it defends against; every byte is
 // pinned by the vectors in testdata/, which this package writes and opens and
-// web/test/keyscheme.spec.ts opens with web/src/crypto/mailie.ts.
+// web/test/keyscheme.spec.ts opens with web/src/crypto/mailie.ts. What version
+// 2 keeps in the browser under a key derived from the account key (section
+// 7.1) is written out in Go in the tests alone (addressbook_test.go): nothing
+// that ships here derives a key from an account key.
 //
 // The profile itself is the kit's profiles/mailie (its SPEC Appendix D),
 // which the kit's v0.7.0 took from this specification, frozen by these
@@ -197,8 +200,9 @@ var SealMagic = mailie.SealMagic
 func SealDomain() seal.Domain { return mailie.SealDomain() }
 
 // Kind identifies what a sealed value is; its byte and its name are wire
-// format. Phase 3 seals only KindMailboxGrant; the bytes named for phase 4
-// are reserved, and a byte with no name is unassigned.
+// format. Phase 3 seals only KindMailboxGrant, and version 2 of the scheme
+// adds KindFeedChallenge; the bytes named for phase 4 are reserved, and a
+// byte with no name is unassigned.
 type Kind = mailie.Kind
 
 const (
@@ -212,6 +216,7 @@ const (
 	KindUserWrap      = mailie.KindUserWrap      // the core reserved byte (seal.KindUserWrap), never sealed
 	KindFolderName    = mailie.KindFolderName    // reserved for phase 4: a folder's name
 	KindDraft         = mailie.KindDraft         // reserved for phase 4: a draft written in the browser
+	KindFeedChallenge = mailie.KindFeedChallenge // a challenge an address book's feed answers (section 10.1); nothing in the core seals one
 )
 
 // Mailbox key epochs, and a grant's length.

@@ -1,0 +1,999 @@
+{
+  "format": "thehappieco-kit-vectors/1",
+  "module": "book_key",
+  "profile": "mailie",
+  "generated_by": {
+    "lang": "go",
+    "source": "github.com/thehappieco/mailie internal/keyscheme",
+    "toolchain": "any: nothing in the file is random",
+    "randomness": "none: every nonce is in its case",
+    "generator": "internal/keyscheme/vectors_test.go (go test ./internal/keyscheme -run TestTheVectorsAreWhatTheProfileWrites -update)"
+  },
+  "note": "An address book's private key at rest in the browser (docs/key-scheme.md section 7.1, version 2): the key it is kept under, derived from the account key, its HKDF info and additional data, and the 61 kept bytes, each under the nonce its case names. Bytes that do not open are vault, TypeScript's MailieError; an input outside its spelling is binding.",
+  "cases": [
+    {
+      "id": "mailie/address-book-key/profile",
+      "op": "mailie.book_key_profile",
+      "in": {},
+      "out": {
+        "header_b64": "BA==",
+        "label": "mailie/browser-address-book",
+        "len": 61,
+        "salt": "mailie/browser-address-book/v1",
+        "version": 1
+      }
+    },
+    {
+      "id": "mailie/address-book-key/info/alice",
+      "op": "mailie.book_key_info",
+      "in": {
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4"
+      },
+      "out": {
+        "info_b64": "WyJtYWlsaWUvYnJvd3Nlci1hZGRyZXNzLWJvb2siLDEsImI4Y2JjOGE4LTBjOTAtNDhhYy05MjMzLWZiZGFjZTlkN2JmNCIsIjN1XzdJOUVVVHJISlc1bVlGcFBHcS1BSVRJems2dzZNVll0RXVDM1BRUk0iXQ=="
+      }
+    },
+    {
+      "id": "mailie/address-book-key/info/bob",
+      "op": "mailie.book_key_info",
+      "in": {
+        "account_public_key_b64": "TTFz6AmlE6kyI5HhCrDYKggERNNVV8qAhCIbIscFADU=",
+        "seal_id": "cb367f92-78d1-498c-8b09-449c709eb52a"
+      },
+      "out": {
+        "info_b64": "WyJtYWlsaWUvYnJvd3Nlci1hZGRyZXNzLWJvb2siLDEsImNiMzY3ZjkyLTc4ZDEtNDk4Yy04YjA5LTQ0OWM3MDllYjUyYSIsIlRURno2QW1sRTZreUk1SGhDckRZS2dnRVJOTlZWOHFBaENJYklzY0ZBRFUiXQ=="
+      }
+    },
+    {
+      "id": "mailie/address-book-key/info/refuses/seal-id-in-upper-case",
+      "op": "mailie.book_key_info",
+      "in": {
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "seal_id": "B8CBC8A8-0C90-48AC-9233-FBDACE9D7BF4"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/info/refuses/seal-id-a-uuidv7",
+      "op": "mailie.book_key_info",
+      "in": {
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "seal_id": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f608"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/info/refuses/public-key-of-31-bytes",
+      "op": "mailie.book_key_info",
+      "in": {
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/alice",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "out": {
+        "aad_b64": "WyJtYWlsaWUvYnJvd3Nlci1hZGRyZXNzLWJvb2siLDEsImI4Y2JjOGE4LTBjOTAtNDhhYy05MjMzLWZiZGFjZTlkN2JmNCIsIjAxOWE4YjJjLTNkNGUtN2Y2MC04YTcxLWIyYzNkNGU1ZjYwNyIsIjAxOWIwYzNkLTRlNWYtNzA2MS05MmEzLWI0YzVkNmU3ZjgwMSJd"
+      }
+    },
+    {
+      "id": "mailie/address-book-key/aad/alice/another-book",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f802",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "out": {
+        "aad_b64": "WyJtYWlsaWUvYnJvd3Nlci1hZGRyZXNzLWJvb2siLDEsImI4Y2JjOGE4LTBjOTAtNDhhYy05MjMzLWZiZGFjZTlkN2JmNCIsIjAxOWE4YjJjLTNkNGUtN2Y2MC04YTcxLWIyYzNkNGU1ZjYwNyIsIjAxOWIwYzNkLTRlNWYtNzA2MS05MmEzLWI0YzVkNmU3ZjgwMiJd"
+      }
+    },
+    {
+      "id": "mailie/address-book-key/aad/alice/a-uuidv4-sub",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "09dd3919-8222-451d-83a5-39690f059faf"
+      },
+      "out": {
+        "aad_b64": "WyJtYWlsaWUvYnJvd3Nlci1hZGRyZXNzLWJvb2siLDEsImI4Y2JjOGE4LTBjOTAtNDhhYy05MjMzLWZiZGFjZTlkN2JmNCIsIjA5ZGQzOTE5LTgyMjItNDUxZC04M2E1LTM5NjkwZjA1OWZhZiIsIjAxOWIwYzNkLTRlNWYtNzA2MS05MmEzLWI0YzVkNmU3ZjgwMSJd"
+      }
+    },
+    {
+      "id": "mailie/address-book-key/aad/bob",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f802",
+        "seal_id": "cb367f92-78d1-498c-8b09-449c709eb52a",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f609"
+      },
+      "out": {
+        "aad_b64": "WyJtYWlsaWUvYnJvd3Nlci1hZGRyZXNzLWJvb2siLDEsImNiMzY3ZjkyLTc4ZDEtNDk4Yy04YjA5LTQ0OWM3MDllYjUyYSIsIjAxOWE4YjJjLTNkNGUtN2Y2MC04YTcxLWIyYzNkNGU1ZjYwOSIsIjAxOWIwYzNkLTRlNWYtNzA2MS05MmEzLWI0YzVkNmU3ZjgwMiJd"
+      }
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/seal-id-in-upper-case",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "seal_id": "B8CBC8A8-0C90-48AC-9233-FBDACE9D7BF4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/seal-id-a-uuidv7",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "seal_id": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f608",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/seal-id-the-nil-uuid",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "seal_id": "00000000-0000-0000-0000-000000000000",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/sub-in-upper-case",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019A8B2C-3D4E-7F60-8A71-B2C3D4E5F607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/sub-without-hyphens",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c3d4e7f608a71b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/sub-an-address",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "ana@example.com"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/sub-empty",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": ""
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/book-id-in-upper-case",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019B0C3D-4E5F-7061-92A3-B4C5D6E7F801",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/book-id-a-uuidv4",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "9d035f2b-81d0-420e-90e2-bb16e950497b",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/book-id-of-another-variant",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "019b0c3d-4e5f-7061-c2a3-b4c5d6e7f801",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/aad/refuses/book-id-empty",
+      "op": "mailie.book_key_aad",
+      "in": {
+        "book_id": "",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/alice",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "nonce_b64": "2YIYPeC4ABMarUFX",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "out": {
+        "k_ab_b64": "froNB9I/WXFfh1gU9ds4CdYIZKJEWbQDfQgibb4fYbg=",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ=="
+      }
+    },
+    {
+      "id": "mailie/address-book-key/open/alice",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "out": {
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4="
+      }
+    },
+    {
+      "id": "mailie/address-book-key/seal/alice/another-book",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f802",
+        "book_key_b64": "lFPO+aoRrDwcIoJ+YtzAhUU3OextG2xTFSLV1vKfj8c=",
+        "nonce_b64": "oeqASthl5sjvIvGE",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "out": {
+        "k_ab_b64": "froNB9I/WXFfh1gU9ds4CdYIZKJEWbQDfQgibb4fYbg=",
+        "kept_b64": "BKHqgErYZebI7yLxhP56JytQeILmFzX24V9IHB2WEVG6NfB8Jli1j9q9c+o84EeCGoDnSHkzd94tuLxnnw=="
+      }
+    },
+    {
+      "id": "mailie/address-book-key/open/alice/another-book",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f802",
+        "kept_b64": "BKHqgErYZebI7yLxhP56JytQeILmFzX24V9IHB2WEVG6NfB8Jli1j9q9c+o84EeCGoDnSHkzd94tuLxnnw==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "out": {
+        "book_key_b64": "lFPO+aoRrDwcIoJ+YtzAhUU3OextG2xTFSLV1vKfj8c="
+      }
+    },
+    {
+      "id": "mailie/address-book-key/seal/bob",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "1MbRDdR5qE79S2GkwVmbnqhvR+p0iv0w9rgUKqPPpS8=",
+        "account_public_key_b64": "TTFz6AmlE6kyI5HhCrDYKggERNNVV8qAhCIbIscFADU=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "nonce_b64": "j6NpVKI2Ks4cSr0e",
+        "seal_id": "cb367f92-78d1-498c-8b09-449c709eb52a",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f609"
+      },
+      "out": {
+        "k_ab_b64": "2w+pGzJ4GBR5PvtDkzdVRb40H6BwTu0cSCuD51VuTgE=",
+        "kept_b64": "BI+jaVSiNirOHEq9HnDbYx4a6hMnvezWGxR7DwvPRM6EKCralKG4oZ/4nBiZRtDjKnEb9iLei1LGFGCBvw=="
+      }
+    },
+    {
+      "id": "mailie/address-book-key/open/bob",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "1MbRDdR5qE79S2GkwVmbnqhvR+p0iv0w9rgUKqPPpS8=",
+        "account_public_key_b64": "TTFz6AmlE6kyI5HhCrDYKggERNNVV8qAhCIbIscFADU=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BI+jaVSiNirOHEq9HnDbYx4a6hMnvezWGxR7DwvPRM6EKCralKG4oZ/4nBiZRtDjKnEb9iLei1LGFGCBvw==",
+        "seal_id": "cb367f92-78d1-498c-8b09-449c709eb52a",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f609"
+      },
+      "out": {
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4="
+      }
+    },
+    {
+      "id": "mailie/address-book-key/seal/account-key-with-a-zero-first-byte",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "ABCtY4WIFk+p7djEoN+rm7k5k0wEqVa3gguxlO9BTjY=",
+        "account_public_key_b64": "TSfA3Yymi0BuiisYw+AMoi3z4rO0Hr8xhGG2l3743k8=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "nonce_b64": "fy3VIybgBkwO79wv",
+        "seal_id": "cb367f92-78d1-498c-8b09-449c709eb52a",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "out": {
+        "k_ab_b64": "mY6Ca4J9clhaUkHTv9J0zLP1OIrHnJ80G+ywodl0d7I=",
+        "kept_b64": "BH8t1SMm4AZMDu/cLy7GAihhdiGaYLKDgL/tlhy9yvw4maC3EQJj+8xf/QNK7zYA3FgNnuL8jmz7dgb5Dg=="
+      }
+    },
+    {
+      "id": "mailie/address-book-key/open/account-key-with-a-zero-first-byte",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "ABCtY4WIFk+p7djEoN+rm7k5k0wEqVa3gguxlO9BTjY=",
+        "account_public_key_b64": "TSfA3Yymi0BuiisYw+AMoi3z4rO0Hr8xhGG2l3743k8=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BH8t1SMm4AZMDu/cLy7GAihhdiGaYLKDgL/tlhy9yvw4maC3EQJj+8xf/QNK7zYA3FgNnuL8jmz7dgb5Dg==",
+        "seal_id": "cb367f92-78d1-498c-8b09-449c709eb52a",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "out": {
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4="
+      }
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/account-key-of-31-bytes",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQA==",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/account-public-key-of-31-bytes",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQQ==",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/book-key-of-31-bytes",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91A==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/book-key-of-33-bytes",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4A",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/seal-id-in-upper-case",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "B8CBC8A8-0C90-48AC-9233-FBDACE9D7BF4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/seal-id-a-uuidv7",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f608",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/seal-id-the-nil-uuid",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "00000000-0000-0000-0000-000000000000",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/sub-in-upper-case",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019A8B2C-3D4E-7F60-8A71-B2C3D4E5F607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/sub-without-hyphens",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c3d4e7f608a71b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/sub-an-address",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "ana@example.com"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/sub-empty",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": ""
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/book-id-in-upper-case",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019B0C3D-4E5F-7061-92A3-B4C5D6E7F801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/book-id-a-uuidv4",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "9d035f2b-81d0-420e-90e2-bb16e950497b",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/book-id-of-another-variant",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-c2a3-b4c5d6e7f801",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/seal/refuses/book-id-empty",
+      "op": "mailie.book_key_seal",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "",
+        "book_key_b64": "7Piv6+lZ6L+3h6229xPEITf9cHhuVyaszc/YszA91L4=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/another-persons-key",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "1MbRDdR5qE79S2GkwVmbnqhvR+p0iv0w9rgUKqPPpS8=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/another-persons-key-and-public-key",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "1MbRDdR5qE79S2GkwVmbnqhvR+p0iv0w9rgUKqPPpS8=",
+        "account_public_key_b64": "TTFz6AmlE6kyI5HhCrDYKggERNNVV8qAhCIbIscFADU=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/bobs-bytes-as-alices",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BI+jaVSiNirOHEq9HnDbYx4a6hMnvezWGxR7DwvPRM6EKCralKG4oZ/4nBiZRtDjKnEb9iLei1LGFGCBvw==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/another-seal-id",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "cb367f92-78d1-498c-8b09-449c709eb52a",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/another-account-public-key",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "TTFz6AmlE6kyI5HhCrDYKggERNNVV8qAhCIbIscFADU=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/another-sub",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f609"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/another-book",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f802",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/another-books-bytes",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BKHqgErYZebI7yLxhP56JytQeILmFzX24V9IHB2WEVG6NfB8Jli1j9q9c+o84EeCGoDnSHkzd94tuLxnnw==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/header-0x02-an-account-wraps",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "AtmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/header-0x03-the-platform-wraps",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "A9mCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/header-0x05",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BdmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/flipped-nonce",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNiCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/flipped-ciphertext",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/LHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/flipped-tag",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvA==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/truncated-to-60-bytes",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/Vv",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/truncated-to-the-header",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BA==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/extended-to-62-bytes",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQA=",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/empty",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/under-the-clamped-account-key",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BPfz9mpqxkNxwBcvGmOKgWzEg6jk6grwGsbWg4TUrjKXi3Cz2Aj2a1Qu8NpTSIGICqA0EpqGb63+/psVTA==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/under-an-empty-salt",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BPfz9mpqxkNxwBcvGvy9XV2VJJdJ5rzjO1UR0XfmAkVki+2QIVWDyfYUCgFLmxpHKZja9DEujbboPiEqQQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/over-the-info-as-additional-data",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BPfz9mpqxkNxwBcvGj9OhKWlIS0Wg0b7xzl++PWxFD1tpjzGqOpEfRYCJ8CyblB/miGULAAtyxS4GHAMyg==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/over-no-additional-data",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BPfz9mpqxkNxwBcvGj9OhKWlIS0Wg0b7xzl++PWxFD1tpjzGqOpEfRYCJ8CyMH8UtYLnBP1VwiL8CDyDag==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "vault"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/account-key-of-31-bytes",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQA==",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/seal-id-in-upper-case",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "B8CBC8A8-0C90-48AC-9233-FBDACE9D7BF4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/seal-id-a-uuidv7",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f608",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/seal-id-the-nil-uuid",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "00000000-0000-0000-0000-000000000000",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/sub-in-upper-case",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019A8B2C-3D4E-7F60-8A71-B2C3D4E5F607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/sub-without-hyphens",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c3d4e7f608a71b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/sub-an-address",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "ana@example.com"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/sub-empty",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-92a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": ""
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/book-id-in-upper-case",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019B0C3D-4E5F-7061-92A3-B4C5D6E7F801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/book-id-a-uuidv4",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "9d035f2b-81d0-420e-90e2-bb16e950497b",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/book-id-of-another-variant",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "019b0c3d-4e5f-7061-c2a3-b4c5d6e7f801",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    },
+    {
+      "id": "mailie/address-book-key/open/refuses/book-id-empty",
+      "op": "mailie.book_key_open",
+      "in": {
+        "account_key_b64": "WgAtSLNROfrE2EV8MMORgKzyBY7q9gYLWv92TqQuQBE=",
+        "account_public_key_b64": "3u/7I9EUTrHJW5mYFpPGq+AITIzk6w6MVYtEuC3PQRM=",
+        "book_id": "",
+        "kept_b64": "BNmCGD3guAATGq1BV/PHThOKY5csrkxOUE7FZUZnlUbrsZy0JIAzSh23nTRIGuX4xaotPvyvIHam6/VvvQ==",
+        "seal_id": "b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4",
+        "sub": "019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607"
+      },
+      "error": "binding"
+    }
+  ]
+}

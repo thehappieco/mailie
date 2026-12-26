@@ -3,12 +3,13 @@
 // with the real derivation (Argon2id at the platform's floor), the real
 // account wraps and the real browser vault: what is sent, what is never sent,
 // and what this browser keeps.
+import { readdirSync, readFileSync } from 'node:fs'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toBase64URL } from '@thehappieco/kit/bytes'
 import { generateAccountKeys } from '@thehappieco/kit/account'
 import { IDBObjectStore } from 'fake-indexeddb'
 import { deriveKeys, enrol, openWrap, recoveryKeys, type Enrolled } from '../src/crypto/account'
-import { sealBrowserVault } from '../src/crypto/mailie'
+import { isMailieError, sealBrowserVault } from '../src/crypto/mailie'
 import { accountServer, DEFAULT_KDF, saltOf, targetOf, type Stored } from './accountServer'
 import { failure, freshModules, json, now, reply, serve, settle, stubPage } from './support'
 
@@ -50,6 +51,13 @@ const same = (a: Uint8Array | null, b: Uint8Array) => a !== null && a.length ===
 const sentPassword = (server: ReturnType<typeof accountServer>, password = PASSWORD) => server.calls.some(call => JSON.stringify(call.body).includes(password))
 /** Ana as a person who signed up before the key scheme and never enrolled: no account key, nothing that signs her in. */
 const notEnrolledAna = (): Stored => ({ ...stored(atTarget, ''), publicKey: undefined, authKey: '', passwordWrap: '', recoveryWrap: '', recoveryProof: '' })
+
+/** Every TypeScript and Vue source under a folder beside this spec's, by its path there. */
+function sources(folder: string): [path: string, text: string][] {
+  const root = new URL(`${folder}/`, import.meta.url)
+  return readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(path => /\.(ts|vue)$/.test(path)).sort()
+    .map(path => [path, readFileSync(new URL(path, root), 'utf8')])
+}
 
 /** Opens this browser's vault database at whatever version it has, for a spec to look inside. */
 function openVaultDatabase(): Promise<IDBDatabase> {
@@ -994,5 +1002,131 @@ describe('the browser vault', () => {
     const other = await generateAccountKeys()
     expect(await s.vault.accountKeyOf(ANA_SEAL, toBase64URL(other.publicKey))).toBeNull()
     expect(await s.vault.accountKeyOf(ANA_SEAL, pair.publicText)).toBeNull()
+  })
+
+  // An address book's key at rest (docs/key-scheme.md section 7.1), whose bytes are keyscheme.spec.ts's.
+  const BOOK = { sub: '019a8b2c-3d4e-7f60-8a71-b2c3d4e5f607', bookID: '019b0c3d-4e5f-7061-92a3-b4c5d6e7f801' }
+  const bookKey = () => new Uint8Array(32).map((_, i) => i + 1)
+
+  it('keeps an address book’s key for the person and the book, and answers nothing where it holds no account key', async () => {
+    const s = await load()
+    const pair = await kept(s)
+    const mine = bookKey()
+    const record = await s.vault.sealAddressBookKey(ANA_SEAL, pair.publicText, BOOK, mine)
+    expect([record?.length, record?.[0]]).toEqual([61, 0x04])
+    expect(same(mine, bookKey())).toBe(true) // The caller's own, still.
+    // In another page of this browser, which opens the account key from what it stored.
+    const reloaded = await load()
+    expect(same(await reloaded.vault.openAddressBookKey(ANA_SEAL, pair.publicText, BOOK, record!), mine)).toBe(true)
+    // Nobody's account key here, once it is wiped: neither function has anything to derive from.
+    await reloaded.vault.wipeAccountKey()
+    expect(await reloaded.vault.openAddressBookKey(ANA_SEAL, pair.publicText, BOOK, record!)).toBeNull()
+    expect(await reloaded.vault.sealAddressBookKey(ANA_SEAL, pair.publicText, BOOK, mine)).toBeNull()
+  })
+
+  it('refuses a book’s key that does not open as the vault’s refusal, and keeps the account key', async () => {
+    const s = await load()
+    const pair = await kept(s)
+    const record = (await s.vault.sealAddressBookKey(ANA_SEAL, pair.publicText, BOOK, bookKey()))!
+    const changed = record.slice()
+    changed[20]! ^= 1
+    for (const [book, bytes] of [
+      [{ ...BOOK, sub: '019a8b2c-3d4e-7f60-8a71-b2c3d4e5f609' }, record], [{ ...BOOK, bookID: '019b0c3d-4e5f-7061-92a3-b4c5d6e7f802' }, record],
+      [BOOK, changed], [BOOK, record.slice(0, 60)], [BOOK, new Uint8Array()],
+    ] as const) {
+      const refused = await s.vault.openAddressBookKey(ANA_SEAL, pair.publicText, book, bytes).then(() => null, (error: unknown) => error)
+      expect(isMailieError(refused, 'vault')).toBe(true)
+    }
+    const outside = await s.vault.sealAddressBookKey(ANA_SEAL, pair.publicText, { ...BOOK, bookID: ANA_SEAL }, bookKey()).then(() => null, (error: unknown) => error)
+    expect(isMailieError(outside, 'binding')).toBe(true)
+    // Nothing is wrong with the account key: the grants still open, and so does the book.
+    expect(same(await s.vault.accountKeyOf(ANA_SEAL, pair.publicText), pair.privateKey)).toBe(true)
+    expect(same(await s.vault.openAddressBookKey(ANA_SEAL, pair.publicText, BOOK, record), bookKey())).toBe(true)
+  })
+
+  it('derives nothing for a caller but an address book’s key, and never hands the derived key out', async () => {
+    // One derivation in the whole core, in one function nothing exports.
+    const deriving = sources('../src').filter(([, text]) => /\bderive(Key|Bits)\s*\(|['"`]HKDF['"`]/.test(text))
+    expect(deriving.map(([path]) => path)).toEqual(['crypto/mailie.ts'])
+    const [, text] = deriving[0]!
+    expect(text.match(/\bderiveKey\s*\(/g)).toHaveLength(1)
+    expect(text).not.toMatch(/\bderiveBits\s*\(/)
+    const [before, after] = text.split('async function addressBookStorageKey(')
+    expect(before!.endsWith('\n')).toBe(true) // Not "export async function".
+    expect(after!.slice(0, after!.indexOf('\n}\n'))).toMatch(/\bderiveKey\s*\(/)
+
+    const s = await load()
+    const pair = await kept(s)
+    const derivations: unknown[][] = []
+    const derived: CryptoKey[] = []
+    const original = crypto.subtle.deriveKey.bind(crypto.subtle)
+    vi.spyOn(crypto.subtle, 'deriveKey').mockImplementation(async (...args: Parameters<SubtleCrypto['deriveKey']>) => {
+      derivations.push(args)
+      derived.push(await original(...args))
+      return derived.at(-1)!
+    })
+    // A caller that names a label, a use or an info of its own changes nothing: neither function reads one.
+    const asking = { ...BOOK, label: 'another/use', use: 'sign', info: 'another', salt: 'another' }
+    const record = (await s.vault.sealAddressBookKey(ANA_SEAL, pair.publicText, asking, bookKey()))!
+    const opened = (await s.vault.openAddressBookKey(ANA_SEAL, pair.publicText, BOOK, record))!
+    expect(same(opened, bookKey())).toBe(true)
+    expect([s.vault.sealAddressBookKey.length, s.vault.openAddressBookKey.length]).toEqual([4, 4])
+    expect(derivations).toHaveLength(2)
+    for (const [algorithm, ikm, target, extractable, usages] of derivations) {
+      const { salt, info, ...rest } = algorithm as HkdfParams
+      expect(rest).toEqual({ name: 'HKDF', hash: 'SHA-256' })
+      expect(new TextDecoder().decode(salt)).toBe('mailie/browser-address-book/v1')
+      expect(JSON.parse(new TextDecoder().decode(info))).toEqual(['mailie/browser-address-book', 1, ANA_SEAL, pair.publicText])
+      expect((ikm as CryptoKey).extractable).toBe(false)
+      expect([target, extractable, usages]).toEqual([{ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']])
+    }
+    // What comes back is bytes alone, never a key nor anything that carries one.
+    for (const [answer, length] of [[record, 61], [opened, 32]] as const) {
+      expect(Object.prototype.toString.call(answer)).toBe('[object Uint8Array]')
+      expect([answer.length, answer.buffer.byteLength]).toEqual([length, length])
+    }
+    expect(derived).toHaveLength(2)
+    for (const key of derived) await expect(crypto.subtle.exportKey('raw', key)).rejects.toThrow()
+  })
+
+  it('zeroes the account key once the book’s storage key is derived', async () => {
+    const s = await load()
+    const pair = await kept(s)
+    const record = (await s.vault.sealAddressBookKey(ANA_SEAL, pair.publicText, BOOK, bookKey()))!
+
+    // Every buffer that ever held the account key: what the vault decrypted, and what was imported to derive.
+    const holding: Uint8Array[] = []
+    const seen = (bytes: Uint8Array) => { if (same(bytes, pair.privateKey)) holding.push(bytes) }
+    const { decrypt, importKey, deriveKey } = crypto.subtle
+    vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...args: Parameters<SubtleCrypto['decrypt']>) => {
+      const plain = await decrypt.apply(crypto.subtle, args)
+      seen(new Uint8Array(plain))
+      return plain
+    })
+    let imported = 0
+    vi.spyOn(crypto.subtle, 'importKey').mockImplementation((async (...args: Parameters<SubtleCrypto['importKey']>) => {
+      if (args[2] === 'HKDF') { imported++; seen(args[1] as unknown as Uint8Array) }
+      return importKey.apply(crypto.subtle, args)
+    }) as SubtleCrypto['importKey'])
+    const left: number[] = []
+    vi.spyOn(crypto.subtle, 'deriveKey').mockImplementation(async (...args: Parameters<SubtleCrypto['deriveKey']>) => {
+      left.push(holding.filter(bytes => bytes.some(byte => byte !== 0)).length)
+      return deriveKey.apply(crypto.subtle, args)
+    })
+    const ways: [string, () => Promise<unknown>][] = [
+      ['sealed', () => s.vault.sealAddressBookKey(ANA_SEAL, pair.publicText, BOOK, bookKey())],
+      ['opened', () => s.vault.openAddressBookKey(ANA_SEAL, pair.publicText, BOOK, record)],
+      ['refused', () => s.vault.openAddressBookKey(ANA_SEAL, pair.publicText, { ...BOOK, sub: ANA_SEAL }, record)],
+      ['never derived', () => s.vault.openAddressBookKey(ANA_SEAL, pair.publicText, BOOK, record.slice(0, 60))],
+      ['outside its spelling', () => s.vault.sealAddressBookKey(ANA_SEAL, pair.publicText, { ...BOOK, bookID: '' }, bookKey())],
+    ]
+    for (const [way, act] of ways) {
+      holding.length = 0
+      await act().catch(() => {})
+      expect(holding.length, way).toBeGreaterThan(0)
+      expect(holding.every(bytes => bytes.every(byte => byte === 0)), way).toBe(true)
+    }
+    // Zeroed before the derivation, not only once it was over.
+    expect([imported, left]).toEqual([3, [0, 0, 0]])
   })
 })

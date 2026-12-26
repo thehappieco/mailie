@@ -1,6 +1,8 @@
 # Mailie's key scheme: specification
 
-- Spec version: 1 (phase 3, written before any server or console code that uses it).
+- Spec version: **2**. Version 1's bytes are unchanged, and its vectors keep passing. Version 2
+  adds a kind (section 10.1) and a key at rest in the browser (section 7.1). Version 1 is phase 3,
+  written before any server or console code that uses it.
 - Status: **normative.** Sections 3 to 11, 13 and 14 fix every byte: they change only with a new
   version byte, a new label or a new kind, never in place, and the vectors of a published version
   keep passing. Section 12 is normative for what each side sends, checks and stores; the route
@@ -13,16 +15,18 @@
   decision 0065), and the hosted service signs people in through id. (section 6), refusing the
   password routes; the rest of the scheme is the same wherever people exist (Appendix C,
   2026-11-25).
-- Built on: The Happie Co's kit, `github.com/thehappieco/kit` v0.7.0 in Go and
-  `@thehappieco/kit` 0.7.0 in TypeScript. Its `SPEC.md` is cited as "kit §n". This document is
+- Built on: The Happie Co's kit, `github.com/thehappieco/kit` v0.14.0 in Go and
+  `@thehappieco/kit` 0.14.0 in TypeScript. Its `SPEC.md` is cited as "kit §n". This document is
   Mailie's profile of it (kit §3): labels, headers, magic, kinds and additional data, and the
-  rules around them. **It adds no cryptographic construction of its own.** Since v0.7.0 the kit
-  publishes this profile itself (Go `profiles/mailie`, TypeScript
-  `@thehappieco/kit/profiles/mailie`, kit Appendix D), frozen by this document's vectors, which it
-  carries as `vectors/mailie/key-scheme-v1`; the core uses it, and keeps only what the kit leaves
+  rules around them. **It adds one derivation of its own, section 7.1's**, in the form of the kit's
+  platform wrap; everything else is the kit's. Since v0.7.0 the kit publishes this profile itself
+  (Go `profiles/mailie`, TypeScript `@thehappieco/kit/profiles/mailie`, kit Appendix D), frozen by
+  this document's vectors, which it carries as `vectors/mailie/key-scheme-v1`, and since v0.14.0
+  the feed challenge of section 10.1 with it; the core uses it, and keeps only what the kit leaves
   to Mailie (section 16).
-- Vectors: `internal/keyscheme/testdata/*.json`, cited as `file#case-id`: 248 cases, 150 of which
-  must fail (section 14).
+- Vectors: `internal/keyscheme/testdata/*.json`, cited as `file#case-id`: version 1's 248 cases,
+  150 of which must fail; and version 2's, 78 cases in `internal/keyscheme/testdata/v2/`, 63 of
+  which must fail, and 130 in the kit, 107 of which must fail (section 14).
 - Code: Go [`internal/keyscheme`](../internal/keyscheme), TypeScript
   [`web/src/crypto/mailie.ts`](../web/src/crypto/mailie.ts) (section 16).
 - Threat model: [`key-scheme-threat-model.md`](key-scheme-threat-model.md).
@@ -40,6 +44,8 @@ key. This document fixes:
   (section 7);
 - the mailbox key pairs and their epochs (section 8), the grants (section 9), the envelope domain
   and kinds they are sealed under (section 10);
+- since version 2, an address book's key at rest in the browser (section 7.1) and the challenge an
+  address book's feed answers (section 10.1);
 - the step-up that giving access and writing keys ask for (section 11), and the ceremonies
   (section 12): signing up, signing in, recovery, the reset, the upgrade of existing accounts
   (served in one release, history since), linking a mailbox, giving and taking "read", mailboxes
@@ -60,7 +66,9 @@ What each construction is, in the kit:
 | Recovery code | 150 bits, Crockford's alphabet; the platform's canonical form | §6.7, §11.6 |
 | Wrap under the product key | the platform wrap under the kit's Mailie profile | §6.8, Appendix D |
 | Browser vault | a key at rest in the browser | §8 |
+| An address book's key at rest | Mailie's own derivation (section 7.1), in the form of the platform wrap | the form, §6.8 |
 | Grants | the sealed envelope in direct mode, kind `0x07`, at `GrantRow` | §4, §5 |
+| Feed challenge | the sealed envelope in direct mode, kind `0x10` (section 10.1) | §4, Appendix D |
 | Additional data | the restricted JSON AAD; the browser vault's is the kit's JSON AAD | §2, §8, §10, §11.1 |
 | Public keys the server accepts | the platform's check of a product public key | §11.4 |
 
@@ -77,6 +85,10 @@ AES-GCM is AES-256-GCM with a 12-byte nonce and a 16-byte tag. In addition:
   `account-go.json#mailie/account-wrap-aad/refuses/seal-id-with-a-urn-prefix`,
   `account-go.json#mailie/account-wrap-aad/refuses/seal-id-a-uuidv7`,
   `grant-go.json#mailie/grant-row/refuses/namespace-the-nil-uuid`).
+- **A `sub` and a `book_id`** (sections 7.1 and 10.1) have one spelling too: 36 characters of
+  lowercase hyphenated text, a UUID of any version for the identity provider's `sub`, and a UUID of
+  version 7 and the RFC 9562 variant for an address book's id. Any other is refused, never
+  normalised (`v2/address-book-key-go.json#mailie/address-book-key/aad/refuses/*`).
 - **An address** is compared, looked up and derived from only as the server stores it,
   `normalise(a)`: white space trimmed at both ends as Go's `strings.TrimSpace` trims it (Unicode
   white space, U+0085 included and U+FEFF not), then every code point lowered by Unicode's simple
@@ -548,6 +560,38 @@ profile.
   them carries a usable key, and that a wiped record may stay in them until the browser compacts
   its storage (section 4.6). It does not stop script running in the page (threat model, section
   5.2).
+- Section 7.1's derivation reads the raw key too, and zeroes it once it is imported as the key it
+  derives from, before it derives.
+
+### 7.1 An address book's key at rest
+
+On the hosted service a person may allow Mailie to open their address book, which the platform keeps
+sealed under a key pair of the book's own. The book's private key, `sk_b`, comes with a sign-in,
+sealed under the product key. The browser keeps it between page loads under a key derived from the
+account key:
+
+```
+K_ab = HKDF-SHA256(IKM = account private key, salt = UTF-8("mailie/browser-address-book/v1"),
+                   info = JSON AAD ["mailie/browser-address-book",1,seal_id,base64url(account public key)], L = 32)
+aad  = JSON AAD ["mailie/browser-address-book",1,seal_id,sub,book_id]
+kept = 0x04 || nonce(12) || AES-256-GCM(K_ab, nonce, sk_b, aad)          61 bytes
+```
+
+The JSON AAD is the restricted one of section 2. The account private key is its 32 bytes as the vault
+holds them, not clamped. HPKE uses the same key only through a Diffie-Hellman result, never as HKDF
+input, so the two uses share no value.
+
+- **It serves this key alone.** The label has one meaning. The console's functions take no label and
+  no use, and never return `K_ab`. Another use of the account key is another label and another version
+  of this document.
+- **It is never sealed to the account's public key.** Whoever can write to a public key can seal to
+  it, and could give the person a book of their choosing. Only the holder of the account key can make
+  these bytes.
+- **It goes with the account key.** The record is erased whenever the account key is wiped (this
+  section's list above), when the person stops the app's use of the book, when the book is replaced,
+  and when it does not open. It is kept past an expiry exactly while the account key is.
+- **It is never sent anywhere**, and neither is `sk_b`.
+- A record that does not open is `vault` (section 13).
 
 ## 8. Mailbox keys
 
@@ -677,7 +721,7 @@ Mailie's envelope domain (kit §3.1, §4.1, §4.2):
 - **Magic.** Two ASCII letters naming the product, as Wappie's do. A blob of the other product
   fails at its magic, before anything is derived (`grant-go.json#mailie/grant-open/refuses/a-wappie-device-grant-of-the-same-binding`).
   Its first byte, `M`, differs from `0x02` and `0x03`, the first bytes of the account and platform
-  wraps (section 5.5).
+  wraps (section 5.5), and from `0x04`, an address book's key at rest (section 7.1).
 - **Label.** `mlv1`: the product and the format's version, as Wappie's `wsv1`. The label opens the
   AAD and the HPKE info, so two products' envelopes never authenticate as each other's even under
   one key and one binding (kit §4.2: two AADs are equal only if their labels are). It is distinct
@@ -700,15 +744,46 @@ are wire format (kit §4.8). The core kinds mean what they mean in every profile
 | `0x09` | `folder_name` | 4, reserved | a folder's name |
 | `0x0A` | `draft` | 4, reserved | a draft written in the browser |
 | `0x0B`-`0x0F` | (none) | 4, reserved | unnamed, kept for phase 4 |
-| `0x10`-`0xFF` | (none) | | unassigned |
+| `0x10` | `feed_challenge` | contacts (version 2) | a challenge an address book's feed answers (section 10.1) |
+| `0x11`-`0xFF` | (none) | | unassigned |
 
 An unnamed byte's name is `kind(0x..)`, without leading zeros (`grant-go.json#seal/kind-name/0x0`:
-`0x00` is never named). The vectors pin the names of `0x00` and of the named kinds only: a reserved
-or unassigned byte may be named by a later version, so its name today is no promise
-(`TestTheKindsAreAProfileTheKitAccepts` checks the spelling). Phase 3 seals only `mailbox_grant`.
+`0x00` is never named). The vectors pin the names of `0x00` and of the named kinds only
+(`feed-challenge-go.json#mailie/feed-challenge/kind-name`): a reserved or unassigned byte may be named by a later
+version, so its name today is no promise (`TestTheKindsAreAProfileTheKitAccepts` checks the
+spelling). Phase 3 seals only `mailbox_grant`, and version 2 adds `feed_challenge`.
 The phase 4 kinds are named now so that no byte is ever given two meanings; nothing is sealed under
 them in phase 3, and phase 4 defines their plaintexts and rows. A name never changes once a value
 has been sealed under it in direct mode.
+
+### 10.1 The feed challenge
+
+The server may add contacts to a person's address book only once their browser proved that the person
+holds the book's key (the address book's protocol, section 5). The server sends a challenge that only
+this person's account key opens. It is a direct envelope:
+
+```
+plaintext  32 random bytes
+kind       0x10 feed_challenge
+tenant     seal_id
+row        UUIDv5(seal_id, challenge_id (16) || sub (16) || book_id (16))
+epoch      1
+info       "mlv1/feed_challenge/" || seal_id || "/1"
+length     88 bytes
+```
+
+The additional data and the header are section 9.1's with these values: `UTF-8("mlv1") || 0x10 ||
+seal_id (16) || row (16) || header (8)`, 45 bytes (`feed-challenge-go.json#mailie/feed-challenge-aad/alice`).
+
+- `challenge_id` is a random UUIDv4. The server keeps it, with the 32 bytes, in memory, for the one
+  session that asked, for ten minutes and for one use.
+- The browser takes the seal id, the sub and the book id from what it holds itself, never from the
+  answer that carries the challenge. A challenge made for another person, sub or book does not open.
+- The answer is the protocol's HMAC over the book's public key and the feed key. Mailie defines only
+  the envelope.
+- A feed challenge is as long as a grant (section 9), and its header is the same. The length and the
+  header do not tell them apart. The kind, bound in the AAD and the info, does: neither opens as the
+  other. The server never stores one, so no grant row can hold it.
 
 ## 11. Step-up
 
@@ -1155,10 +1230,10 @@ are unchanged: nothing is sealed yet. Phase 4 decides both with service identiti
 | `wrap` | `truncated`, `wrong_key`, `bad_key` | an account wrap that does not open (section 5.5); `bad_key` is a wrap key that is not 32 bytes, Go only | `account.ErrTruncated`, `ErrWrongKey`, `ErrBadKey` | `AccountError` |
 | `recovery_code` | | not a recovery code (section 5.6) | `platform.ErrRecoveryCode` | `PlatformError` `recovery_code` |
 | `platform_wrap` | | a platform wrap that cannot be sealed or opened (section 6) | `platformwrap.ErrPlatformWrap` | `PlatformWrapError` |
-| `short`, `magic`, `version`, `suite`, `mode` | | a grant's header (section 9.2) | `seal.ErrShort` and the rest | `SealError` |
-| `authentication` | | a grant that does not open as this person's grant of this mailbox's key at this epoch | `seal.ErrAuthentication` | `SealError` |
+| `short`, `magic`, `version`, `suite`, `mode` | | a grant's header (section 9.2), or a feed challenge's (section 10.1) | `seal.ErrShort` and the rest | `SealError` |
+| `authentication` | | a grant that does not open as this person's grant of this mailbox's key at this epoch; a feed challenge that does not open as this person's, for this challenge, sub and book (section 10.1) | `seal.ErrAuthentication` | `SealError` |
 | `invalid_key` | | sealing to a missing or low-order public key | `seal.ErrInvalidKey` | `SealError` |
-| `vault` | | a browser vault record that does not open for the person named (section 7): another seal id, another public key, not a record; the console wipes it | | `MailieError` `vault` (`openBrowserVault`, `openBrowserVaultKey`) |
+| `vault` | | a browser vault record that does not open for the person named (section 7): another seal id, another public key, not a record; the console wipes it. An address book's key at rest that does not open (section 7.1): the console erases that record, and the account key stays | | `MailieError` `vault` (`openBrowserVault`, `openBrowserVaultKey`, `openAddressBookEnvelope`) |
 
 Codes, never messages, cross the boundary; the console translates them (as it does every server
 code), and no message repeats a key, a password, a code or an address. The server's answers to the
@@ -1180,11 +1255,27 @@ it. Ops shared with the kit keep its names and members (`account.derive`,
 | `platform-wrap-go.json` | platformwrap | 31 | 18 | product keys, Mailie's binding, wraps under it, Wappie's wraps refused |
 | `browser-vault-go.json` | browser_account | 6 | 3 | the vault's AAD |
 
-**Who writes, who reads.** Go writes every file (`internal/keyscheme/vectors_test.go`):
+Version 1's four files are unchanged. Version 2 has two more:
+
+| File | What | Must fail |
+|---|---|---|
+| the kit's `vectors/mailie/golden/feed-challenge-go.json` | rows, infos, AADs, challenges sealed by Go | opened as a grant; a grant opened as a challenge; another seal id, sub, book, challenge id; epoch 2; a plaintext of 31 or 33 bytes; one bit changed |
+| `internal/keyscheme/testdata/v2/address-book-key-go.json` | `K_ab`, the aad, kept bytes with a named nonce | another person's key; another seal id, public key, sub, book; a header of `0x02` and `0x03`; truncated; one bit changed |
+
+The second file is written by the core's Go code (`-update`, below) and opened by TypeScript. It
+stays in the core until a later kit release freezes it. It also refuses what a wrong reading of
+section 7.1 would make: a key derived from the clamped account key, without the salt, or bytes
+sealed over other additional data (`v2/address-book-key-go.json#mailie/address-book-key/open/refuses/under-the-clamped-account-key`
+and the cases after it).
+
+**Who writes, who reads.** Go writes every file (`internal/keyscheme/vectors_test.go`), but the
+kit's own:
 
 ```sh
 go test ./internal/keyscheme -run TestTheVectorsAreWhatTheProfileWrites -update
 ```
+
+which writes `testdata/v2` alone: version 1's files are published, and nothing writes them again.
 
 Nothing in them is random: keys, salts, roots and nonces are SHA-256 of fixed labels, and every
 seal that draws randomness runs under `testing/cryptotest.SetGlobalRandom` with the seed its case
@@ -1194,7 +1285,10 @@ builds them again and compares byte for byte; on any toolchain it computes, open
 case again (`TestTheGoSideOpensEveryVector`). TypeScript (`web/test/keyscheme.spec.ts`) runs every
 case marked for it with `web/src/crypto/mailie.ts`: it computes, replays the account wraps and
 platform wraps byte for byte by injecting the recorded nonce, opens Go's grants (and seals and
-opens its own), and refuses every refusal with its code.
+opens its own), replays an address book's kept bytes under the nonce their case names and checks the
+key they were derived under, which no function of the console returns, and refuses every refusal with
+its code. Go runs the kit's feed challenges whole through this profile's domain and kind
+(`TestTheKitsFeedChallengeVectorsRunUnderThisProfile`).
 
 **Reused, not repeated.** The kit's vectors already pin the constructions Mailie only
 parameterises: its `mailie/golden/platform-wrap-go.json` (run by Go through this profile, section
@@ -1224,6 +1318,9 @@ recovery code or id. secret to open; every key a person or a mailbox will need i
 is bound to the right people as far as the public keys the server serves are theirs (threat model,
 section 5.3), and is fixed by this document.
 
+The server reads contacts in clear while it seals them, and a server that serves a modified console
+gets the book's key, as every key (threat model, 5.2).
+
 **Phase 4** seals the index to each mailbox's public key (batch envelopes under content keys,
 kind `0x06` at `ContentKeyRow(namespace, namespace, id)`, and the reserved kinds of section 10),
 moves search into the browser, asks a new consent to sync, decides service identities for API keys
@@ -1240,7 +1337,9 @@ kit's values the core's names (type aliases, the kit's constants and sentinels, 
 and TypeScript [`web/src/crypto/mailie.ts`](../web/src/crypto/mailie.ts) re-exports the kit's
 module whole. Neither restates what the kit publishes; what the kit leaves to Mailie (the salt the
 server hands out, the address as it stores it, drawing seal ids and namespaces) stays beside it:
-Go `internal/keyscheme/server.go` and, in `mailie.ts`, the console's helpers.
+Go `internal/keyscheme/server.go` and, in `mailie.ts`, the console's helpers and section 7.1's
+derivation. No Go that ships derives a key from an account key: the Go side of section 7.1 is a
+reference for its vectors, test only (`internal/keyscheme/addressbook_test.go`).
 
 | What | Go (`internal/keyscheme`) | TypeScript (`web/src/crypto/mailie.ts`) |
 |---|---|---|
@@ -1251,9 +1350,11 @@ Go `internal/keyscheme/server.go` and, in `mailie.ts`, the console's helpers.
 | Domain, kinds, grants | `SealDomain`, `Kind`, `GrantRow`, `GrantInfo`, `GrantAAD`, `SealGrant`, `OpenGrant`, `CheckGrantShape` (the kit's) | `mailieSeal`, `Kind`, `kindName`, `grantRow`, `grantInfo`, `grantAAD`, `sealGrant`, `openGrant`, `checkGrantShape` (the kit's) |
 | Platform wrap | `PlatformWrap`, `PlatformWrapBinding`, `CheckPlatformWrapShape`, `ValidProductKeyID`, `ErrPlatformWrap` (the kit's) | `mailiePlatformWrap`, `platformWrapBinding`, `sealMailiePlatformWrap`, `openMailiePlatformWrap` (the kit's) |
 | Browser vault | `BrowserVaultAAD`, the vectors' reference (the kit's) | `mailieBrowserVault`, `browserVaultAAD`, `sealBrowserVault`, `openBrowserVault` (the kit's); `openBrowserVaultKey` (the console's) |
+| An address book's key at rest (section 7.1) | `addressbook_test.go`, the vectors' reference, test only (the core's) | `addressBookStorageInfo`, `addressBookKeyAAD`, `sealAddressBookEnvelope`, `openAddressBookEnvelope` (the console's), called through `web/src/state/accountVault.ts` `sealAddressBookKey`, `openAddressBookKey` |
+| Feed challenge (section 10.1) | `KindFeedChallenge`; an extension that seals one calls the kit's `mailie.SealFeedChallenge` | `openFeedChallenge`, `checkFeedChallengeShape` (the kit's) |
 | Errors (section 13) | `ErrBinding`, `ErrShape`, `ErrPublicKey` (the kit's sentinels) | `MailieError`, `isMailieError` (the kit's) |
-| Vectors | `vectors_test.go`, `testdata/`; `TestTheVectorsAreTheKitsFrozenOnes` holds `testdata/` to the kit's `vectors/mailie/key-scheme-v1`, byte for byte | `web/test/keyscheme.spec.ts` |
-| Guarantees | `keyscheme_test.go` | `web/test/keyscheme.spec.ts` |
+| Vectors | `vectors_test.go`, `testdata/`; `TestTheVectorsAreTheKitsFrozenOnes` holds `testdata/` to the kit's `vectors/mailie/key-scheme-v1`, byte for byte; `testdata/v2/`, version 2's | `web/test/keyscheme.spec.ts` |
+| Guarantees | `keyscheme_test.go`, `addressbook_test.go` | `web/test/keyscheme.spec.ts`, `web/test/account.spec.ts` |
 
 The kit modules underneath: Go `account`, `seal`, `hpke`, `platformwrap`, `profiles/mailie`,
 `profiles/platform`, `jcs`, `vectors`; TypeScript `@thehappieco/kit/account`, `/seal`, `/hpke`,
@@ -1266,7 +1367,10 @@ ceremonies), `internal/service/users.go` and `internal/api/users.go` (the routes
 `mailserver user password --bootstrap` called until it went, and nothing calls now).
 The console's half is `web/src/crypto/account.ts` (the derivations and wraps of each ceremony),
 `web/src/state/account.ts` (its requests, in order), `web/src/state/accountVault.ts` (the browser
-vault, section 7) and the sign-in screens
+vault, section 7, and section 7.1's two functions, `sealAddressBookKey` and `openAddressBookKey`: each
+reads the raw account key from the vault, zeroes it before it derives, answers nothing where this
+browser holds none of the person's, takes no label and no use, and returns bytes alone, never `K_ab`)
+and the sign-in screens
 (`web/src/components/SignInView.vue`, `RecoveryCodeDialog.vue`, `StepUpDialog.vue`), held by
 `web/test/account.spec.ts`. The server's half of the mailbox keys and the grants (sections 8, 9 and
 12.11 to 12.15) is migration 0014 (`internal/store/migrations/0014_mailbox_keys.sql`), the one
@@ -1349,10 +1453,12 @@ depends on it. Those settled on 2026-10-09 say so.
 | Account wrap | header `0x02`, 61 bytes, no legacy form; AAD `["mailie/account-wrap",1,kind,seal_id,base64url(public key)]`, kind `password` or `recovery` |
 | Platform wrap | the kit's Mailie profile (kit Appendix D): header `0x03`, 61 bytes; salt `mailie/platform-wrap/v1`; label `mailie/platform-wrap`; `product_key_id` `mailie:<epoch>`; `user_id` the seal id, never the sub (a departure from kit §6.8) |
 | Browser vault | the kit's JSON AAD (kit §8), not the restricted one: `["mailie/browser-account-key",1,seal_id,base64(public key)]` |
+| An address book's key at rest | header `0x04`, 61 bytes; `K_ab` by HKDF from the 32-byte account private key, salt `mailie/browser-address-book/v1`, info `["mailie/browser-address-book",1,seal_id,base64url(public key)]`; AAD `["mailie/browser-address-book",1,seal_id,sub,book_id]` (section 7.1) |
 | Seal domain | magic `0x4d 0x4c` ("ML"), label `mlv1` |
-| Kinds | section 10; grant `0x07` `mailbox_grant` |
+| Kinds | section 10; grant `0x07` `mailbox_grant`; feed challenge `0x10` `feed_challenge` |
 | Grant | `GrantRow(namespace, namespace, seal_id, epoch)`; 88 bytes; epochs 1 to 65535 |
-| Identities | seal id and namespace: lowercase UUIDv4 |
+| Feed challenge | tenant `seal_id`, row `UUIDv5(seal_id, challenge_id \|\| sub \|\| book_id)`, epoch 1; 32 random bytes sealed in 88 (section 10.1) |
+| Identities | seal id, namespace and challenge id: lowercase UUIDv4; `sub`: a lowercase UUID of any version; book id: lowercase UUIDv7 |
 | Step-up | 10 minutes; self-hosted, from a verified sign-in or step-up on the server's clock; hosted, id.'s `auth_time` |
 
 ## Appendix B. Differences from Wappie's scheme
@@ -1833,3 +1939,14 @@ one rule of the kit itself, the platform wrap's `user_id` (section 6.1):
   - **Not yet.** Taking the password half out of the scheme is a new version of this document,
     under the external review (platform decision 0034), with `auth/kdf-salt-key` dropped from the
     purposes a key service's policy allows; migration 0013 and the frozen vectors stay.
+- Version 2: the kind `0x10` and section 7.1. No byte of version 1 changed. (2026-12-26.) Both
+  additions join the external review: one HKDF use of the account key, one kind. What the code had
+  to choose, recorded here:
+  - **`K_ab` stays in one function.** `web/src/crypto/mailie.ts` derives it in a function it does not
+    export, so no other module can ask for it; the vectors check it from the key the browser's
+    WebCrypto was asked for, which cannot be exported, and its info apart.
+  - **The raw key goes first.** The console zeroes the account key's 32 bytes as soon as WebCrypto
+    holds them, before it derives, and again on every way out, a refusal included.
+  - **An engine that cannot derive is not `vault`.** Its error passes through as it is, since it says
+    nothing of the kept bytes, so the console does not erase a record for it.
+  - **Version 1's vectors are written by nothing.** `-update` writes `testdata/v2` alone.
