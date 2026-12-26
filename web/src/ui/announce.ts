@@ -23,6 +23,9 @@ export const announcement = ref('')
 /** The text of every assertive live region: an error, said at once. Read by LiveRegion.vue; written only by announce(). */
 export const alertAnnouncement = ref('')
 
+/** How long a polite text is added to by one said `beside` it, rather than replaced: a screen reader may not have begun it. */
+export const BESIDE_MS = 2_000
+
 /** How long the assertive region keeps an error once written: a screen reader took it long before. */
 export const ALERT_HOLD_MS = 7_000
 
@@ -31,14 +34,27 @@ let epoch = 0
 /** Moves on at each error written: only the latest one's hold empties the region. */
 let alertWrites = 0
 let alertTimer: ReturnType<typeof setTimeout> | undefined
+/** What the polite region was last given, written yet or not, and when its first text was. */
+let polite = { text: '', at: 0 }
 
 /**
  * announce says text, politely unless assertive (an error). It clears the
  * region first and writes on the next tick, so the same sentence twice in a
  * row is still read twice. An error leaves its region ALERT_HOLD_MS later.
+ *
+ * A polite text replaces the one before, which is over by then or was of
+ * something that changed since: how many suggestions there are, say. News that
+ * is said only once (a person's notice) and may come with other such news asks
+ * to be said `beside` it: added to what the region was given less than
+ * BESIDE_MS before, so that neither is lost, and else as any other.
  */
-export function announce(text: string, options: { readonly assertive?: boolean } = {}): void {
+export function announce(text: string, options: { readonly assertive?: boolean; readonly beside?: boolean } = {}): void {
   const assertive = options.assertive === true
+  if (!assertive) {
+    if (options.beside && polite.text && Date.now() - polite.at < BESIDE_MS) text = `${polite.text} ${text}`
+    else polite.at = Date.now()
+    polite.text = text
+  }
   const region: Ref<string> = assertive ? alertAnnouncement : announcement
   const at = epoch
   region.value = ''
@@ -56,6 +72,7 @@ export function announce(text: string, options: { readonly assertive?: boolean }
 export function clearAnnouncements(): void {
   epoch++
   clearTimeout(alertTimer)
+  polite.text = ''
   announcement.value = ''
   alertAnnouncement.value = ''
 }

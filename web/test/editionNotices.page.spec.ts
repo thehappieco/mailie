@@ -12,6 +12,7 @@ import ConsoleShell from '../src/components/ConsoleShell.vue'
 import { configureEdition, type Edition } from '../src/edition'
 import { testEdition, testSections } from './edition'
 import { adoptSession, signOut } from '../src/state/session'
+import { announce, announcement } from '../src/ui/announce'
 import { failure, json, reply, serve, stubPage } from './support'
 
 /** What the server holds for the person: someone removed a mailbox they read. */
@@ -106,6 +107,18 @@ describe('an edition’s own notices', () => {
     saying.value = ''
     await flush()
     expect(order()).toEqual(['console-section-intro', 'person-notices', 'test-section'])
+  })
+
+  it('are said beside the person’s, which are read as the page opens too: neither takes the other’s place', async () => {
+    const Saying = defineComponent({
+      name: 'SayingNotices',
+      setup() {
+        onMounted(() => announce('The edition says something.', { beside: true }))
+        return () => null
+      },
+    })
+    await drawn({ notices: Saying })
+    expect(announcement.value).toBe(`The edition says something. ${words(find('.person-notice-text')!)}`)
   })
 
   it('are nothing where an edition has none: the person’s alone, and the sections', async () => {

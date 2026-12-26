@@ -83,12 +83,12 @@ export function noticesChanged(): void {
   if (notices.loaded || notices.loading || notices.failure) void loadNotices()
 }
 
-/** Says, once, the notices not said yet: one by its own words, several by how many. */
+/** Says, once, the notices not said yet: one by its own words, several by how many. Beside an edition's own, read as the page opens too. */
 function tell(list: PersonNotice[]): void {
   const fresh = list.filter(notice => !said.has(notice.id))
   for (const notice of fresh) said.add(notice.id)
-  if (fresh.length === 1) announce(personNoticeText(fresh[0]!))
-  else if (fresh.length > 1) announce(t('{count} notices about mailboxes you read.', { count: count(fresh.length) }))
+  if (fresh.length === 1) announce(personNoticeText(fresh[0]!), { beside: true })
+  else if (fresh.length > 1) announce(t('{count} notices about mailboxes you read.', { count: count(fresh.length) }), { beside: true })
 }
 
 /** Dismisses a notice for good. One the server no longer has is gone all the same. */
