@@ -437,9 +437,11 @@ the long form of this file.
 - `internal/provider` — the `Mailbox`/`Session`/`Sender` interfaces plus a `Profile` per provider;
   `providertest.FakeMailbox` (a stateful fake) is the seam of the sync tests.
   `internal/provider/imap` is the only implementation and the only package that imports
-  `imapclient` and `go-mail`. A login that was sent and never answered is `ErrLoginUnanswered`, told
-  from one never sent; it is sent without waiting for the greeting, so a server that never greets is
-  one that never answered.
+  `imapclient` and `go-mail`. An IMAP login sends a password only once the server greeted: one that
+  never greets, hangs up or speaks something else was sent nothing, and is a connection that closed.
+  Once sent, a login with no tagged answer is `ErrLoginUnanswered`, told from one never sent, and a
+  tagged `NO` is a refused password whatever its words (`refusesPassword`), unless they say IMAP is
+  off, too many connections, throttling or a failure that will pass.
 - `internal/mime` — a lenient parser over go-message; parts ↔ IMAP sections.
 - `internal/account` — accounts, their encrypted credentials, OAuth flows and the registry of
   token sources. Removing a mailbox keeps it 30 days (`removal.go`; `removed_at`, `purge_after`),
@@ -694,19 +696,26 @@ the long form of this file.
   `KindPerson` without its own proof is refused): ten minutes at most, asked with 45 s to spare
   before the slow part and with none in the write, with `workspace.HeldTx` beside it
   (`ErrMembershipHeld`: refused for now, never as somebody who left). Everything that needs no mail
-  server is asked before one is dialled. The mailbox added is `Keyless`, its linker with an account
-  key (`ErrNoAccountKey`), and what the extension keeps beside it commits with it (`Beside`). Nil is
-  committed, whatever follows a commit does (`afterLink`), and an error wrote nothing:
-  `*SignedInRefused`, one word of `SignedInRefusals`, which `RefusalOf` never reads, printing the
-  word alone; once an act began (`Started`), no refusal says "ask again as it is". `SignedInStands`
-  says whether they may still be told how an act went, and `MailboxesHeld` (`directory.go`) which
-  mailboxes still have a row here. `logintries.go`: what mail servers may refuse, one set of buckets
-  for a session's acts and an extension's: five new passwords per mailbox, ten logins per person
-  (adds and new passwords, any server), and five adds by a person per server and login name
-  (hashed), each a minute's too; a try spent before the login and given back unless the server
-  refused it or was sent it and never answered (`provider.ErrLoginUnanswered`). `refusals.go`:
-  `RefusalOf`, one word of a closed list for an act's refusal, read from the sentinel its `*Error`
-  carries (`ErrActorInactive` and `ErrFreshUnconfirmed` are also what the freshness hook carries).
+  server is asked before one is dialled, a refused sync text said only once their place allows the
+  link (a session hears of it first). One value serves one act, whatever came of it: a second call
+  is `ErrNeedsOwnSession`, reading nothing. An act whose context leaves less than 13 s, for the
+  login and what stores it, is not begun and spends no try (`account.TimeToProve`, `ErrNoTime`:
+  `try_again`, a `Retry` of 5 s; for a session `internal`, never "upstream"). The mailbox added is
+  `Keyless`, its linker with an account key (`ErrNoAccountKey`), and what the extension keeps beside
+  it commits with it (`Beside`). Nil is committed, whatever follows a commit does (`afterLink`), and
+  an error wrote nothing: `*SignedInRefused`, one word of `SignedInRefusals`, which `RefusalOf`
+  never reads, printing the word alone; once an act began (`Started`), no refusal says "ask again as
+  it is". `SignedInStands` says whether they may still be told how an act went, and `MailboxesHeld`
+  and `PeopleHeld` (`directory.go`) which mailboxes, and which people, still have a row here.
+  `logintries.go`: what mail servers may
+  refuse, one set of buckets for a session's acts and an extension's: five new passwords per
+  mailbox, ten logins per person (adds and new passwords, any server), and five adds by a person per
+  server and login name (hashed; case and a trailing dot aside, and at Apple's server a name is one
+  with any of iCloud's domains or none), each a minute's too; a try spent before the login and given
+  back unless the server refused it or was sent it and never answered
+  (`provider.ErrLoginUnanswered`). `refusals.go`: `RefusalOf`, one word of a closed list for an
+  act's refusal, read from the sentinel its `*Error` carries (`ErrActorInactive` and
+  `ErrFreshUnconfirmed` are also what the freshness hook carries).
   `GrantRequest.From`: a grant change drawn from what someone held, refused (`conflict`) unless the
   grant holds exactly that in the write. `correspondents.go`: whom a mailbox wrote to
   (`GET /v1/accounts/{id}/correspondents`), for suggesting them while a message is addressed: a
@@ -1090,12 +1099,15 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   (`refusedPasswords`) or ten for the person, adds included (`refusedLogins`; a minute's too), none
   is taken for a while, `rate_limited`, the server asked nothing. A person's add is held to the same
   ten and to five per server and login name, which a new password never spends, so that nobody's
-  guesses through adds keep an owner from giving theirs; the operator's adds to none. A login sent
-  and never answered counts as a refusal; a server that says IMAP is turned off for the account
-  (`provider.ErrNotConnected`) refused no password: `account.ErrIMAPOff`, `bad_request` on both
-  routes as a refusal is, in words of its own and with the cause kept for `errors.Is`, never
-  counted. An `Account` says `password_refused`, and what the mailbox signs in as and where
-  (`login`) only to whoever manages it.
+  guesses through adds keep an owner from giving theirs; the operator's adds to none. A tagged `NO`
+  refuses the password whatever its words, unless they say something else is wrong, and a login sent
+  and never answered counts as a refusal. One never sent counts for nothing: no connection, a server
+  that did not greet as IMAP, or too little of the request's time left to try (`account.ErrNoTime`,
+  `internal` with a `Retry` of 5 s, saying nothing of the server). A server that says IMAP is turned
+  off for the account (`provider.ErrNotConnected`) refused no password: `account.ErrIMAPOff`,
+  `bad_request` on both routes as a refusal is, in words of its own and with the cause kept for
+  `errors.Is`, never counted. An `Account` says `password_refused`, and what the mailbox signs in as
+  and where (`login`) only to whoever manages it.
 - **The console never shows the server's `message`**: it translates the `code`. The `state_reason`
   of a failed consent is a fixed English text (`account.Reason*`), never the provider's.
 - **Consent.** Nothing of a mailbox's messages is stored before its consent to sync: a personal

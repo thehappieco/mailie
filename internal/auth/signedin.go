@@ -34,8 +34,9 @@ const signInAhead = time.Minute
 // moments are compared in whole seconds, as a session's start is
 // (RevokeSessionsStartedBeforeTx), and a sign-in of the same second is
 // refused: nothing says which of the two came first. What else ends sessions
-// here keeps no moment and is not compared: a recovery, a password change, or,
-// once lifted, a disable here or a suspension no directory said.
+// here is not compared: a recovery, a password change and a reset, whose moments
+// are kept (users.password_changed_at, key_replaced_at), and, once lifted, a
+// disable here or a suspension no directory said, which leave none.
 //
 // within is how old the sign-in may be, 0 for any age. margin is for an act
 // that writes only once something slow is over, at most margin from now: the

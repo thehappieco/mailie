@@ -1289,6 +1289,31 @@ No migration: the schema stays 30 and no row changes, so going back is the binar
   reads what it signs in as and where (`login`, `{user, server}`). Nothing else of an answer
   changes.
 
+### How a mailbox's password is tried
+
+No migration: the schema stays 30 and no row changes, so going back is the binary you kept.
+
+- **An IMAP login sends a password only once the server greeted.** Every IMAP login with a password,
+  sync's included, waits for the mail server's greeting first. A port that speaks something else, a
+  POP3 or an SMTP one, is sent nothing and answered as a server that could not be reached, where it
+  used to be sent the password. No setting changes, and a server that greets, as every IMAP server
+  does, sees the same login.
+- **A refusal counts whatever its words.** A mail server's `NO` to a login is a refused password
+  unless it says something else is wrong: IMAP turned off, too many connections, too many requests,
+  or a failure that will pass. A server that refuses in words of its own, "mailbox does not exist"
+  say, was read as one that could not be reached; its mailbox now says `password_refused` after two
+  in a row, and sync tries it every 15 minutes, as after any refusal.
+- **A login never answered counts among the tries.** Giving a mailbox a new password (`mailserver
+  account password ID`) is refused for a while, `429` with `Retry-After`, after five its mail server
+  refused in a minute; a login that was sent and never answered now counts as one of them, and one
+  that was never sent does not.
+- **For scripts:** adding a mailbox (`POST /v1/accounts`) can answer `429`, with `Retry-After`, to a
+  person signed in, where a server has people: after ten logins of theirs refused or never answered
+  in a minute, or five at one login of one mail server ([`console.md`](console.md#adding-one)). An
+  instance key's add has no such limit. An add and a new password can also answer `500` with
+  `Retry-After: 5`, when too little of the request's time was left to try the password: nothing was
+  tried; send the same request again.
+
 ### Going back
 
 Stop the daemon, put the copy back as the daemon's own (without the newer version's `mail.db-wal`

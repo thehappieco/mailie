@@ -160,7 +160,10 @@ the person should know of whatever section they are in, until they dismiss it. `
 it right after the person's own notices (`PersonNotices`), before the sections, with no props, and
 keeps it mounted for as long as the frame is on screen, so it stays as they go from one section to
 another. It is one root element, or none while there is nothing to say, and it reads, words and
-announces what it shows by itself. An edition that sets none has the core's alone, and only
+announces what it shows by itself, `beside` the person's own (`announce(text, { beside: true })`,
+`ui/announce.ts`): both are read as the page opens, each is said only once, and the polite region
+holds one text, so one said within `BESIDE_MS` (2 s) of the other is added to it, where any other
+text replaces the one before. An edition that sets none has the core's alone, and only
 `ConsoleShell` draws it: a frame of a host's own (below) places what it likes
 (`web/test/editionNotices.page.spec.ts`).
 
@@ -1022,7 +1025,7 @@ checked by `web/test/contract.spec.ts`: when one side changes, a test breaks.
 | `GET /v1/accounts`, `GET /v1/accounts/{id}` | read | the mailboxes the caller holds a grant on, and every mailbox of a team they own or administer (its card); `?workspace=` narrows the list |
 | `PATCH /v1/accounts/{id}` | admin (a session counts), manage; never a key | `{display_name}` → `Account`, as `GET /v1/accounts/{id}` shows it: the mailbox's name, trimmed, at most 200 characters, no control character, `""` clearing it; a removed mailbox `404` ([`workspaces.md`](workspaces.md#mailboxes), "Naming a mailbox") |
 | `PUT /v1/accounts/{id}/password` | admin (a session counts), manage; never a workspace key | `{password}` → `Account`, as `GET /v1/accounts/{id}` shows it (45 s): a password mailbox's new password, stored once a login with it worked ([A new password](#a-new-password)) |
-| `POST /v1/accounts` | admin (a session counts) | add a mailbox (45 s); `workspace_id` names a team the caller owns or administers, and `sync_consent_version` (the current sync text) gives the team's consent with the link; a person sends the mailbox's first key, `public_key`, `namespace` and `grant`, with a fresh step-up; `429` once mail servers refused the person's logins too often ([Adding one](#adding-one)) |
+| `POST /v1/accounts` | admin (a session counts) | add a mailbox (45 s); `workspace_id` names a team the caller owns or administers, and `sync_consent_version` (the current sync text) gives the team's consent with the link; a person sends the mailbox's first key, `public_key`, `namespace` and `grant`, with a fresh step-up; `429` once mail servers refused too many logins, the person's or anybody's at that login ([Adding one](#adding-one)) |
 | `DELETE /v1/accounts/{id}?confirm=<id>` | admin: a team's owner (an admin, their own link that never connected), a personal mailbox's person, the operator for its own | remove it → `Removal` `{account_id, purged, purge_after?}`: kept 30 days with its index, recoverable until `purge_after`, then deleted for good; one that never connected is deleted at once (`purged`); without the id repeated, `400` and nothing removed |
 | `GET /v1/workspaces/{id}/removed-mailboxes` | admin: a personal workspace's person, a team's owners, signed in (an admin or a member: `403`); the operator, any workspace's | `[RemovedMailbox]`, the oldest removal first ([`workspaces.md`](workspaces.md#removed-mailboxes)) |
 | `POST /v1/accounts/{id}/recover` | admin: its owners, as above; the operator, an operator mailbox only (a person's or a team's: `403`) | → `Account`, live again, its `sync.paused` until someone who may resumes it (or off, where its consent is off, or `sync.held`, where the operator's turn-off holds it); `409` once its 30 days are over, in a closed team, and for a team mailbox nobody who could read it is left to read; anyone else is told it does not exist (`404`) |
@@ -1095,19 +1098,24 @@ and, for OAuth, the authorization to complete. The console sends neither `displa
 `sync_consent_version`: a mailbox is named, and a team's agreement to sync it given, once it is
 connected ([Naming a mailbox](#naming-a-mailbox)); the server still takes both. A person's link carries the mailbox's first key
 ([Mailbox keys](#mailbox-keys)), written in the transaction that creates the mailbox, on the
-password and the OAuth paths alike; resuming an abandoned link (`POST /v1/accounts/{id}/oauth/start`)
-carries none, since the row has it. A password account is **tested before it
-is saved**: the daemon resolves the hosts, connects and logs in to IMAP (a 30-second budget). A
-refused password, a server that says IMAP is turned off for the mailbox, an unreachable server and a
-host on a private network are `400` with different messages, and nothing is stored. The console
-tells them by the code alone, so its one text names what to check, IMAP turned on included.
+password and the OAuth paths alike; resuming an abandoned link (`POST
+/v1/accounts/{id}/oauth/start`) carries none, since the row has it. A password account is **tested
+before it is saved**: the daemon resolves the hosts, connects and logs in to IMAP (a 30-second
+budget), its password sent only once the server greeted as an IMAP server does. A refused password,
+a server that says IMAP is turned off for the mailbox, an unreachable server and a host on a private
+network are `400` with different messages, and nothing is stored; a port that speaks something else,
+POP3 or SMTP, is an unreachable server. The console tells them by the code alone, so its one text
+names what to check, IMAP turned on included. An add that comes to its login with too little of the
+request's time left is `500` with `Retry-After: 5`: the mail server was asked nothing; send the same
+add again.
 
 A person's add with a password is `429`, with `Retry-After` and its mail server asked nothing, once
 mail servers refused a few of these logins: ten of theirs in the last minute or so, whichever
 servers and mailboxes they tried, new passwords included ([A new password](#a-new-password)), or
-five of anybody's adds under this login name at this server. A login the server was sent and never
-answered counts as a refused one; IMAP turned off, "come back later", an address the workspace holds
-already and a server that could not be reached never count. An instance key's add has no such limit
+five of anybody's adds under this login name at this server (at Apple's, one name with any of
+iCloud's domains or none). A login the server was sent and never answered counts as a refused one;
+IMAP turned off, "come back later", an address the workspace holds already and a server that could
+not be reached never count. An instance key's add has no such limit
 ([`workspaces.md`](workspaces.md#mailboxes), "Tries at a mail server's logins").
 
 **iCloud** is generic IMAP on Apple's servers (`imap.mail.me.com:993`, implicit TLS;
@@ -1252,7 +1260,8 @@ pause, a hold, its index, its key and its grants stay as they were. Otherwise no
 | Answer | When |
 |---|---|
 | `400` | the mail server refused the password; or it says IMAP is turned off for the mailbox, which says nothing of the password; or none was given, or one longer than 4096 bytes; or the mailbox signs in with its provider |
-| `500` "upstream: …", `Retry-After: 30` | the mail server could not be reached to check it, which says nothing of the password |
+| `500` "upstream: …", `Retry-After: 30` | the mail server could not be reached to check it, or does not answer as an IMAP server, which says nothing of the password |
+| `500`, `Retry-After: 5` | too little of the request's time was left for the login: the mail server was asked nothing |
 | `403` | a member who sees the mailbox and does not manage it, or a workspace key |
 | `404` | a mailbox the caller does not see, or a removed one |
 | `409` | its server resolves to a private address, or its team closed meanwhile |

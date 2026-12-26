@@ -260,19 +260,28 @@ signed in here or an extension proved them:
 | a login's | 5, then 5 | adds by a person, by the server and the name they log in with, whoever adds |
 
 The operator is no person: an instance key's add spends none, and its new password the mailbox's
-alone. A login is the IMAP server and the login name in lower case (the address where no name was
-given; Apple's server is one however it was named), kept as a hash. A new password does not spend a
-login's, so that somebody guessing at an address through adds never keeps its owner from giving
-their mailbox a new password.
+alone. A login is the IMAP server and the login name (the address where no name was given), kept as
+a hash: neither the case of the two nor a trailing dot of the server's name makes another, and at
+Apple's server, however it was named, a login name is one with any of iCloud's domains
+(`icloud.com`, `me.com`, `mac.com`) or with none. A new password does not spend a login's, so that
+somebody guessing at an address through adds never keeps its owner from giving their mailbox a new
+password.
 
 An act takes one try from every budget it names, or from none, right before its login; where one is
 empty it is `rate_limited`, with how long to wait, and the mail server is asked nothing. The try
 comes back unless the server refused the login (`account.ErrLoginRefused`) or was sent it and never
 answered (`provider.ErrLoginUnanswered`): a caller who left before the answer would otherwise guess
-for free. A server that takes the connection and never greets counts as one that never answered,
-since the login is sent without waiting for its greeting. A login that worked, IMAP turned off for
-the mailbox, "come back later", an address the workspace holds already and a connection that never
-opened say nothing of a password, and never count.
+for free. A server's `NO` to a login refuses it whatever its words, "try again" beside a wrong
+password included, unless they say something else is wrong: IMAP turned off for the mailbox, too
+many connections, too many requests, or a failure that will pass. Those, a login that worked and an
+address the workspace holds already say nothing of a password, and never count.
+
+Nor does a login that was never sent. The password goes only to a server that greeted as an IMAP
+server does: one that never opens the connection, never greets, says goodbye there or speaks
+something else, as a POP3 or SMTP port does, was sent nothing and could not be reached. And no login
+is begun with too little of the request's time left for it, 3 seconds, beside the 10 that storing
+what it proved may take (`account.TimeToProve`): that is `account.ErrNoTime`, `500` with
+`Retry-After: 5`, which says nothing of the mail server.
 
 Removing a mailbox repeats its id (`DELETE /v1/accounts/{id}?confirm=<id>`), or nothing is removed
 (`400`). A team's mailbox is its owners' to remove, a personal one its person's, an operator one the
@@ -2232,10 +2241,11 @@ of each link once it committed. No transport calls any of them, and none takes a
   or a link at the provider by a person, their account key and a fresh step-up, or the proof of a
   sign-in elsewhere in its place — and before anything is dialled or stored, outside every write,
   so it may write, and is never asked about a link its caller may not make. What an add may still
-  meet after it is a budget of tries at the login that is empty, an address the workspace holds
-  already, and the login itself. Its answer is the freshness hook's: nil lets the link go on; a
-  `*service.Error` is the caller's answer as it is; a context's end is passed on; any other error is
-  `internal`, "upstream: …", with `Retry-After: 30`, and nothing is linked. It is told
+  meet after it is too little time left for its login, a budget of tries at the login that is empty,
+  an address the workspace holds already, and the login itself. Its answer is the freshness hook's:
+  nil lets the link go on; a `*service.Error` is the caller's answer as it is; a context's end is
+  passed on; any other error is `internal`, "upstream: …", with `Retry-After: 30`, and nothing is
+  linked. It is told
   after the write that made the link committed, never inside one, under a context the caller's end
   does not cancel, and nothing it does changes the answer: a password mailbox stored (once a login
   with it worked), a link at the provider whose return created its mailbox, a first authorization
@@ -2407,6 +2417,10 @@ too), and `mailserver serve` has no extension that calls it.
   extension (`auth.KindPerson`), so the proof is an argument of the two acts that take one and is
   never read from the principal: every exported method that takes a principal refuses such a person,
   and an act handed no proof, or somebody else's, refuses them too.
+- **One act.** What `ActSignedIn` returns runs one act, whatever comes of it, a value it refuses
+  included. A second call, of either act and also at the same time, is `not_authorized`
+  (`service.ErrNeedsOwnSession`), as for somebody who proved nothing: it reads nothing and asks
+  nobody.
 - **How recent** (`auth.Users.RequireSignIn`): within the ten minutes of a step-up
   (`auth.StepUpWindow`), for a new password too, which asks a session for none, and dated at most a
   minute ahead of this server's clock. It is asked before the act's slow part with 45 seconds to
@@ -2426,15 +2440,17 @@ too), and `mailserver serve` has no extension that calls it.
   refused for now, never as somebody who left (`workspace.HeldTx`, `service.ErrMembershipHeld`),
   asked with the proof each time.
 - **An add** is `icloud` or `imap`, named and never guessed from the address. Everything that needs
-  no mail server is asked before one is dialled: the values; the sign-in and the hold; the sync text
-  (into a team, the current revision gives the team's agreement in the transaction that creates the
-  mailbox, and none leaves its sync off; in a personal workspace any is refused, an empty one
-  included); who may link there; for a team, the freshness hook, and then the sign-in, the hold and
-  their place again; the person's account key; the link gate; and the tries at the login. The values
-  are held to bounds of their own, since what a session's form leaves to a default is refused here:
-  a password of 1 to 4096 bytes, an address of 3 to 320 characters and a login name of 1 to 320,
-  both servers (1 to 253 characters), both ports and the TLS mode for `imap`, and none of them for
-  `icloud`.
+  no mail server is asked before one is dialled: the values; the sign-in and the hold; who may link
+  there; the sync text (into a team, the current revision gives the team's agreement in the
+  transaction that creates the mailbox, and none leaves its sync off; in a personal workspace any is
+  refused, an empty one included); for a team, the freshness hook, and then the sign-in, the hold
+  and their place again; the person's account key, and the sign-in once more; the link gate; the
+  time left for the login; and the tries at it. A text is judged only for somebody who may link
+  there, since a word about it would say that the workspace exists, and whether it is a team; a
+  session is told of a refused text first. The values are held to bounds of their own, since what a
+  session's form leaves to a default is refused here: a password of 1 to 4096 bytes, an address of 3
+  to 320 characters and a login name of 1 to 320, both servers (1 to 253 characters), both ports and
+  the TLS mode for `imap`, and none of them for `icloud`.
 - **The mailbox has no key.** No browser that holds the person's account key is there to make one,
   so the link says that it carries none (`account.AddRequest.Keyless`;
   [`key-scheme.md`](key-scheme.md), sections 12.11 and 12.14). A person's link that says nothing and
@@ -2461,25 +2477,29 @@ too), and `mailserver serve` has no extension that calls it.
   so it leaves nothing and gives the database's one writer back. Waiting to store a password ends
   with the caller's own time, so it is a refusal and never a write nobody waits for
   (`account.Registry.lockGrants`), and a login never spends all of that time: the last ten seconds
-  are the write's.
+  are the write's. An act that comes to its login with less than those ten, and three more for the
+  login itself, is not begun (`account.ErrNoTime`), and spends no try.
 - **Refusals** are one word each, from a closed list of their own (`service.SignedInRefusals`),
   which `RefusalOf` never reads nor answers: `login_refused` (IMAP turned off for the account too),
-  `connect_failed`, `invalid_value`, `already_added` (live or removed and kept, never told apart),
+  `connect_failed` (not reached, not greeting as an IMAP server, or sent the login and never
+  answering), `invalid_value`, `already_added` (live or removed and kept, never told apart),
   `not_current_text`, `no_account_key`, `state_changed`, `rate_limited`, `memberships_unconfirmed`,
   `reauth_required`, `account_inactive`, `not_authorized`, `not_found`, `team_closed`,
-  `team_withheld`, `try_again`, `app_failed`, `gate` (the link gate's own answer, whose meaning is
-  in its cause) and `interrupted` (the act's own context ended). `*service.SignedInRefused` prints
-  its word alone, since its cause may name an address or a server somebody typed; it says how long
-  to wait where something says so, and whether the act had begun, that is, may have asked a mail
-  server something. From then on nothing is answered that says "ask again as it is": a membership
-  not confirmed is `state_changed`, and a fault of this server's `app_failed`; `reauth_required`,
-  which asks for a new sign-in first, stays what it is.
+  `team_withheld`, `try_again` (too little time left for the login too, with 5 seconds to wait),
+  `app_failed`, `gate` (the link gate's own answer, whose meaning is in its cause) and `interrupted`
+  (the act's own context ended). `*service.SignedInRefused` prints its word alone, since its cause
+  may name an address or a server somebody typed; it says how long to wait where something says so,
+  and whether the act had begun, that is, may have asked a mail server something. From then on
+  nothing is answered that says "ask again as it is": a membership not confirmed is `state_changed`,
+  and a fault of this server's `app_failed`; `reauth_required`, which asks for a new sign-in first,
+  stays what it is.
 - **Telling them afterwards.** `service.SignedInStands` says whether the person may still be told
   how an act of theirs went: their sign-in, of any age, after all that ended their sessions, and
   they and their membership active and not held; a team closed or withheld meanwhile ends nothing,
   and a read that failed is an error, never an answer. `service.MailboxesHeld` says which mailboxes
   still have a row here, live or removed until deleted for good, for the extension to drop what it
-  keeps beside the others.
+  keeps beside the others, and `service.PeopleHeld` which people still have an account here,
+  whatever its state and whichever provider they sign in at, for it to forget the ones who have none.
 
 ## Migration 0008
 
@@ -3592,6 +3612,7 @@ Test names state the guarantee. At least:
   `TestAProofIsOnlyThePersonsItWasMadeFor`,
   `TestANewPasswordInAClosedTeamIsTeamClosedAndDialsNothing`, `TestAReadStandsAsTheWriteDoes`,
   `TestMailboxesHeldAreTheLiveAndTheRemovedUntilDeletedForGood`,
+  `TestPeopleHeldAreWhoeverStillHasAnAccountWhereverTheySignIn`,
   `TestASessionsAnswersAreTheOnesItHadBefore`, `TestEveryRefusalOfThisListHasOneCause`,
   `TestAWordThatIsSentAgainNeverComesOnceTheActStarted`, `TestNothingTypedReachesALogOrAnError`, and
   the rest).
@@ -3911,4 +3932,4 @@ Test names state the guarantee. At least:
 | Teams ready behind an edition's gate | `service/workspacekeys.go` (`Deps.KeysInPersonalWorkspaceOnly`, `errTeamKeys`), `service.go` (`visibility`, `authorizeAccount`: no key reaches a team's mailbox), `access.go` (`keyWorkspace`) and `app` (`Options.KeysInPersonalWorkspaceOnly`); `service/freshness.go` (`FreshPurge`, `FreshRemovedSyncOff`), `removed.go` (`PurgeAccount`, `removedTeamOpen`: a team withheld or closed refused before the hook is asked) and `consent.go` (`syncOffRemoved`); `store/consent.go` (`StopSync`), `store/mailboxevents.go` (`ActorOperator`), `service/consent.go` (`StopMailboxSync`), `api` (`POST /v1/accounts/{id}/sync/stop`) and `cmd/mailserver` (`account sync ID off`); `account/registry.go` (`checkGrant`: `ErrGrantUnproved`, `ReasonUnproved`) and `service/accounts.go` (`fromCompletion`); `web/src/edition.ts` (`sync` drawn with `team`, `copy.keysSection`, `personalKeysOnly`), `ui/sync.ts` (`heldText`, which claims no recovery) and `StoragePanel.vue`, `TeamMailboxSync.vue`, `AddAccountDialog.vue`, `AccessPanel.vue`, `open/SyncText.vue`, `ui/reasons.ts` and the catalogs (`concordância da equipe`, `acuerdo del equipo`) |
 | 0011 (2026-10-06, step 1) | `internal/store/migrations/0011_team_mailboxes.sql` and `migrate_eleven_test.go`; `store/eligibility.go` (a team mailbox's consent and a reader), `store/consent.go` (`SetMailboxSync`, `StopBoundTx`, a person's withdrawal personal only); `workspace/reader.go` (the last reader, `HasReaderTx`), `grants.go` (effective manage, the directory), `members.go` (invites expire, no linker), `people.go` (blocks: last owner, last reader of a team that outlives them, a bound consent someone else reads; attribution blanked); `account/store.go` (the person of a personal mailbox, `linked_by`, the team's consent at the link, `Visibility` by role) and `registry.go` (`LinkerID`, `RemoveChecked`, a sole member's teams removed with them); `auth/closure.go` (a disable changes nothing for someone already disabled); the service's grant rules, `RemoveAccount` with `confirm`, `SetMailboxSync` (never on for a mailbox nobody reads), closure (`team_syncs_stopped`); the API's routes and fixtures; MCP's `list_accounts` text (read access marked); the command line; the open texts `-3` and `-2` |
 | 0030 (what each mailbox holds, kept by day; pending; the link gate) | `internal/store/migrations/0030_usage_totals.sql` (the index `messages_dup_of`, `usage_days`, `usage_fixed`, the `usage_*` triggers) and `migrate_thirty_test.go`; `store/usagetotals.go` (`CheckUsageTotals`, `RepairUsageTotals`, `ReconcileUsageTotals`, `UTCDay`, `WorkspaceBytesTx`, `FollowedWorkspaceBytes`), `usage.go` (the row filters shared with the scans), `messages.go`, `actions.go` and `folders.go` (`rowWriter`: what a batch writes per row prepared once in its transaction); `account/usagetotals_test.go`; `workspace/snapshot.go` (`SnapshotMailbox.Pending`); `service/usage.go` (`WorkspaceBytes`, `FollowedWorkspaceBytes`), `snapshot.go` (`reportedSource`, `Pending` copied), `linkgate.go` (`LinkGate`, `LinkAttempt`, `LinkWay`, `firstGranted`), `accounts.go` and `links.go` (where it is asked and told), `service.go` (`Deps.LinkGate`, the registry's `OnFirstGrant` installed); `account/registry.go` and `store.go` (`OnFirstGrant`, `storeGrant`, `saveGrant`'s first credential); `app` (`Options.LinkGate`, the reconcile at start and daily, `sweep.go`); `cmd/mailserver/admin.go` (`migrate`'s reconcile) |
-| A person an extension proved signed in elsewhere (no migration) | `internal/service/signedin.go` (`ActSignedIn`, `SignedInActs`, `SignedInStands`, `SignedInRefusals`), `logintries.go` (the three budgets, a session's acts included), `accounts.go` (`addAccount`, `replacePassword`, `linkKeyFor`, `afterLink`), `directory.go` (`MailboxesHeld`), `linkgate.go` (`ErrLinkGateUnasked`); `internal/auth/signedin.go` (`RequireSignIn`, `RequireSignInTx`); `internal/workspace/members.go` (`HeldTx`); `internal/account/registry.go`, `store.go` and `links.go` (`Keyless`, `ErrKeyBesideKeyless`, `Beside`, `Added`, `lockGrants`, a listener's panic recovered); `internal/store/extstate.go` (`ExtensionPut`, `WriteExtensionPutsTx`) and `store.go` (a write that panics rolls back); `internal/provider` (`ErrLoginUnanswered`) and `internal/provider/imap/mailbox.go`; `web/src/edition.ts` and `ConsoleShell.vue` (`Edition.notices`) |
+| A person an extension proved signed in elsewhere (no migration) | `internal/service/signedin.go` (`ActSignedIn`, `SignedInActs`, `SignedInStands`, `SignedInRefusals`), `logintries.go` (the three budgets, a session's acts included), `accounts.go` (`addAccount`, `replacePassword`, `linkKeyFor`, `afterLink`), `directory.go` (`MailboxesHeld`, `PeopleHeld`), `linkgate.go` (`ErrLinkGateUnasked`); `internal/auth/signedin.go` (`RequireSignIn`, `RequireSignInTx`); `internal/workspace/members.go` (`HeldTx`); `internal/account/registry.go`, `store.go` and `links.go` (`Keyless`, `ErrKeyBesideKeyless`, `Beside`, `Added`, `lockGrants`, `TimeToProve` and `ErrNoTime`, a listener's panic recovered) and `icloud.go` (Apple's server however it is written); `internal/store/extstate.go` (`ExtensionPut`, `WriteExtensionPutsTx`) and `store.go` (a write that panics rolls back); `internal/provider` (`ErrLoginUnanswered`), `internal/provider/imap/mailbox.go` (the greeting before a password) and `classify.go` (`refusesPassword`); `web/src/edition.ts` and `ConsoleShell.vue` (`Edition.notices`) |
