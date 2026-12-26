@@ -277,7 +277,7 @@ func TestWaitForNewMailReturnsTheMessageThatArrivesDuringTheWait(t *testing.T) {
 			}
 			done <- answer{res, time.Since(started)}
 		}()
-		time.Sleep(300 * time.Millisecond)
+		h.waitForSubscribers(1)
 		id := h.deliver(acc, box, letter("Hello", "Bea <bea@example.org>", "Hi!", "a.pdf", "%PDF"))
 		h.announce(acc, id, "Hello")
 
@@ -443,9 +443,12 @@ func TestAKeyRestrictedToOneMailboxSeesNothingElseThroughToolsResourcesOrEvents(
 			t.Fatalf("subscribing to the key's own inbox: %v", err)
 		}
 		h.waitForLog(`"msg":"mcp subscription"`, `"account":"`+work+`"`, `"outcome":"ok"`)
+		// The wait goes from a moment of the journal, not from whenever a slow
+		// machine starts it, so that what is announced below is never missed.
+		from := h.announce(home, homeID, "Family dinner")
 		waited := make(chan waitAnswer, 1)
 		go func() {
-			waited <- ok[waitAnswer](t, cs, "wait_for_new_mail", map[string]any{"timeout_seconds": 20})
+			waited <- ok[waitAnswer](t, cs, "wait_for_new_mail", map[string]any{"since_cursor": from, "timeout_seconds": 20})
 		}()
 		time.Sleep(300 * time.Millisecond)
 		h.announce(home, homeID, "Family dinner")
@@ -686,6 +689,21 @@ func prefixOf(key string) string {
 
 // waitForLog waits for a line holding every one of parts: what the server
 // did on its own goroutine, with no reply to wait on.
+// waitForSubscribers waits until n subscriptions follow the journal, and then
+// until the last of them has read where it starts from: a wait that starts
+// "from now" hears only what is announced after that.
+func (h *harness) waitForSubscribers(n int) {
+	h.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for h.bus.Subscribers() < n {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("%d subscriptions follow the journal; want %d", h.bus.Subscribers(), n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+}
+
 func (h *harness) waitForLog(parts ...string) {
 	h.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

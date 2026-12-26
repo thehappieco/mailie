@@ -261,8 +261,9 @@ func (h *harness) row(accountID string, uid goimap.UID) int64 {
 }
 
 // announce journals message.new for an indexed message and publishes it, as
-// the sync engine does once the message is committed.
-func (h *harness) announce(accountID string, id int64, subject string) {
+// the sync engine does once the message is committed. It answers the entry's
+// place in the journal, a cursor to wait from.
+func (h *harness) announce(accountID string, id int64, subject string) int64 {
 	h.t.Helper()
 	var folderID int64
 	if err := h.store.Reader().QueryRowContext(h.t.Context(),
@@ -285,6 +286,7 @@ func (h *harness) announce(accountID string, id int64, subject string) {
 		h.t.Fatal(err)
 	}
 	h.bus.Publish(written...)
+	return written[0].Seq
 }
 
 // connect opens a session in memory with a key, as a client that launched
