@@ -1301,6 +1301,39 @@ func TestMailboxesHeldAreTheLiveAndTheRemovedUntilDeletedForGood(t *testing.T) {
 	}
 }
 
+func TestPeopleHeldAreWhoeverStillHasAnAccountWhereverTheySignIn(t *testing.T) {
+	w := newElsewhere(t)
+	// One the directory knows, one who signs in nowhere but here, and one
+	// suspended: an account in any state is one.
+	bea, cy := w.followed(t, "bea@example.com"), w.person(t, "cy@example.com", auth.RoleMember)
+	w.apply(t, document("bea@example.com", 1))
+	if _, err := w.svc.SuspendPerson(t.Context(), cy.UserID); err != nil {
+		t.Fatal(err)
+	}
+	ask := []string{w.ana.UserID, bea.UserID, cy.UserID, "usr_ffffffffffffffff", "", `"],["`}
+	held, err := w.svc.PeopleHeld(t.Context(), ask)
+	if err != nil || len(held) != 3 || !held[w.ana.UserID] || !held[bea.UserID] || !held[cy.UserID] {
+		t.Errorf("held: %v, %v", held, err)
+	}
+	if _, err := w.svc.DeleteUser(t.Context(), admin(), service.CloseUserRequest{Email: "bea@example.com", Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Her account is gone, though the directory still knows of her.
+	if subjects, err := w.svc.DirectorySubjects(t.Context(), dirIssuer, []string{bea.UserID}); err != nil || len(subjects) != 1 {
+		t.Fatalf("the directory answers %v, %v for somebody deleted; this test needs it to keep them", subjects, err)
+	}
+	if held, err := w.svc.PeopleHeld(t.Context(), ask); err != nil || len(held) != 2 || held[bea.UserID] {
+		t.Errorf("once one's account was deleted: %v, %v", held, err)
+	}
+	if held, err := w.svc.PeopleHeld(t.Context(), nil); err != nil || len(held) != 0 {
+		t.Errorf("of none: %v, %v", held, err)
+	}
+	defer w.tableAway(t, "users")()
+	if held, err := w.svc.PeopleHeld(t.Context(), ask); err == nil {
+		t.Errorf("with nothing to read: %v, and no error", held)
+	}
+}
+
 // said is what a session or a key is answered with: the code, the message and
 // how long to wait.
 func said(err error) string {

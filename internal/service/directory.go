@@ -1025,11 +1025,27 @@ func (s *Service) SweepDirectory(ctx context.Context, now time.Time) (int, error
 // of its own beside a mailbox (account.Beside), which drops it once the
 // mailbox is gone.
 func (s *Service) MailboxesHeld(ctx context.Context, ids []string) (map[string]bool, error) {
-	const what = "reading which mailboxes are still here failed"
+	return s.idsHeld(ctx, "reading which mailboxes are still here failed",
+		`SELECT id FROM accounts WHERE id IN (SELECT value FROM json_each(?))`, ids)
+}
+
+// PeopleHeld reports which of the people named still have an account here,
+// whatever its state and wherever they sign in, by the same rule: an id that
+// names nobody is left out. A person a directory still knows of, but whose
+// account was deleted, has none. It is for an extension that keeps something
+// of its own naming a person, which forgets them once their account is gone.
+func (s *Service) PeopleHeld(ctx context.Context, ids []string) (map[string]bool, error) {
+	return s.idsHeld(ctx, "reading which people are still here failed",
+		`SELECT id FROM users WHERE id IN (SELECT value FROM json_each(?))`, ids)
+}
+
+// idsHeld is the ids query finds of the ones named, handed to it as one JSON
+// list; what is what a failure is told as.
+func (s *Service) idsHeld(ctx context.Context, what, query string, ids []string) (map[string]bool, error) {
 	held := map[string]bool{}
 	switch {
 	case s.store == nil:
-		// Never "none of them is": what is kept beside each would go.
+		// Never "none of them is": what is kept of each would go.
 		return nil, E(CodeInternal, what, nil)
 	case len(ids) == 0:
 		return held, nil
@@ -1038,8 +1054,7 @@ func (s *Service) MailboxesHeld(ctx context.Context, ids []string) (map[string]b
 	if err != nil {
 		return nil, E(CodeInternal, what, err)
 	}
-	rows, err := s.store.Reader().QueryContext(ctx,
-		`SELECT id FROM accounts WHERE id IN (SELECT value FROM json_each(?))`, string(list))
+	rows, err := s.store.Reader().QueryContext(ctx, query, string(list))
 	if err != nil {
 		return nil, E(CodeInternal, what, err)
 	}

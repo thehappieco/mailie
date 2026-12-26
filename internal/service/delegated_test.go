@@ -168,7 +168,7 @@ func TestNoTransportEverAuthenticatesAPersonWithoutASession(t *testing.T) {
 
 // transportNever is what no transport names.
 var transportNever = regexp.MustCompile(`\b(ActFor|KindPerson|PersonActs|Delegation|IsDelegated|` +
-	`ActSignedIn|SignedInActs|SignedIn|SignedInStands|MailboxesHeld)\b`)
+	`ActSignedIn|SignedInActs|SignedIn|SignedInStands|MailboxesHeld|PeopleHeld)\b`)
 
 func TestTheTransportsNeverNameActForNorKindPerson(t *testing.T) {
 	for _, dir := range []string{"../api", "../mcp"} {
