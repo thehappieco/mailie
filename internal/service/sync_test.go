@@ -509,13 +509,22 @@ func TestAPersonNeverSeesAnotherPersonsEvents(t *testing.T) {
 	}
 
 	// The long poll: bob's mail never ends ana's wait.
+	// One answer holds what the replay had read by then, and its cursor says
+	// where the next one goes on.
 	cursor := past[len(past)-1].Seq
-	result, err := f.svc.WaitForNewMail(t.Context(), ana, cursor, time.Second, service.EventFilter{})
-	if err != nil {
-		t.Fatal(err)
+	var polled []string
+	for {
+		result, err := f.svc.WaitForNewMail(t.Context(), ana, cursor, time.Second, service.EventFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.TimedOut {
+			break
+		}
+		polled, cursor = append(polled, subjects(result.Events)...), result.NextCursor
 	}
-	if got := subjects(result.Events); !slices.Equal(got, []string{"ana live", "ana's new mailbox"}) {
-		t.Errorf("ana's long poll = %v", got)
+	if !slices.Equal(polled, []string{"ana live", "ana's new mailbox"}) {
+		t.Errorf("ana's long polls = %v", polled)
 	}
 }
 
