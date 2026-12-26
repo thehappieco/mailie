@@ -58,7 +58,8 @@ verifier is the same offline oracle.
   its own: `/mcp` answers `404`.
 - Mail servers are reached over TLS only, and an account host that resolves to a loopback, private,
   link-local or CGNAT address is refused at dial time unless the operator allows it.
-- Logs redact addresses and credentials and carry ids rather than subjects or content.
+- Logs redact addresses and credentials, those inside a web address too, and carry ids rather than
+  subjects or content.
 - A server with no people (`MAIL_PASSWORD_SIGN_IN` off, the default) refuses every sign-in,
   sign-up, reset and invitation route (`403`) and every session token, as an unknown one (`401`).
   Where people sign in, a console session is a bearer token, never a cookie. Signing in proves an

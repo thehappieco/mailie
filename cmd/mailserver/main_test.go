@@ -61,3 +61,18 @@ func TestTheUsageNamesOnlyCommandsThatExist(t *testing.T) {
 		}
 	}
 }
+
+func TestTheDaemonsLastWordsAndABackupsAreMaskedAndACommandsAreNot(t *testing.T) {
+	err := errors.New(`MAIL_PUBLIC_URL: "https://ana:hunter2@mail.example.com" must not carry credentials`)
+	const want = `MAIL_PUBLIC_URL: "https://[redacted]@mail.example.com" must not carry credentials`
+	for _, argv := range [][]string{{"serve"}, {"backup"}} {
+		if got := lastWords(argv, err); got != want {
+			t.Errorf("%q said %s, want %s", argv, got, want)
+		}
+	}
+	for _, argv := range [][]string{{"account", "add"}, nil} {
+		if got := lastWords(argv, err); got != err.Error() {
+			t.Errorf("%q said %s, want the error as it is", argv, got)
+		}
+	}
+}

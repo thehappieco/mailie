@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -14,7 +15,7 @@ import (
 // the easiest way for either to leave the machine: aggregators have their own
 // retention, their own access rules and none of this database's encryption.
 //
-// So two defences, applied to every record at every level:
+// So three defences, applied to every record at every level:
 //
 //  1. By shape. Anything that looks like an email address keeps its first
 //     letter and its domain, which is enough to match a line to a row for
@@ -25,7 +26,13 @@ import (
 //
 //  2. By key. An attribute whose name says it carries a credential is dropped
 //     whole, because an access token has no shape to recognise: it is
-//     whatever the provider decided to mint.
+//     whatever the provider decided to mint. So is everything inside a group
+//     named that way.
+//
+//  3. By place. A web address keeps its scheme, host and path, and loses the
+//     two places where a credential travels in one: what comes before the @,
+//     and everything after the ?. The commonest way in is an error of
+//     net/http or net/url, which quotes the whole address it was given.
 //
 // Message bodies and subjects are not redacted here because they are not
 // logged at all; see the project rules.
@@ -50,6 +57,16 @@ var (
 	// xoauth2RE catches the SASL initial response, which is a base64 blob
 	// containing "auth=Bearer <token>".
 	xoauth2RE = regexp.MustCompile(`(?i)\b(AUTHENTICATE|AUTH)\s+(XOAUTH2|OAUTHBEARER|PLAIN|LOGIN)\s+\S+`)
+	// quotedURLRE is an address a Go error quotes. Inside the quotes it may
+	// hold anything, a space in a password included, up to the closing one.
+	quotedURLRE = regexp.MustCompile(`"([A-Za-z][A-Za-z0-9+.-]*://)((?:[^"\\]|\\.)*)"`)
+	// urlRE is any other address, up to what cannot be in one.
+	urlRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^\s"'<>]+)`)
+	// paramRE is a parameter that carries a credential in an address with no
+	// scheme, a path alone.
+	paramRE = regexp.MustCompile(`(?i)([?&][a-z_-]*(?:key|code|state)=)[^&\s"'<>]+`)
+	// formRE is a value named as a credential in a form, wherever it starts.
+	formRE = regexp.MustCompile(`(?i)((?:token|secret|password|passwd|passphrase|verifier|assertion)=)[^&\s"'<>]+`)
 )
 
 // secretKeys are attribute names whose value never reaches the log. Matched as
@@ -59,8 +76,66 @@ var secretKeys = []string{"token", "password", "secret", "authorization", "crede
 
 const redacted = "[redacted]"
 
+// redactURL masks what may carry a credential in the part of an address after
+// "://". An address that is malformed where the host should be, or has an @
+// past it, may be a password with a character nobody escaped: where it ends
+// cannot be told, so nothing of it stays.
+func redactURL(rest string) string {
+	// What a sentence, or an escaped quote, puts right after an address is not
+	// the address's own.
+	address := strings.TrimRight(rest, `\,.;:)`)
+	after := rest[len(address):]
+	host, tail := address, ""
+	if i := strings.IndexAny(address, "/?#"); i >= 0 {
+		host, tail = address[:i], address[i:]
+	}
+	at := strings.LastIndexByte(host, '@')
+	bare := host[at+1:]
+	if !wellFormedHost(bare) || (host != bare || strings.Contains(host, ":")) && strings.Contains(tail, "@") {
+		return redacted + after
+	}
+	if at >= 0 {
+		host = redacted + "@" + bare
+	}
+	if i := strings.IndexAny(tail, "?#"); i >= 0 {
+		tail = tail[:i+1] + redacted
+	}
+	return host + tail + after
+}
+
+// wellFormedHost reports whether host is a name or an address, with a port of
+// digits if it has one.
+func wellFormedHost(host string) bool {
+	port := ""
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return false
+		}
+		port = host[end+1:]
+	} else if i := strings.IndexByte(host, ':'); i >= 0 {
+		port = host[i:]
+	}
+	return port == "" || port[0] == ':' && strings.Trim(port[1:], "0123456789") == ""
+}
+
 // Redact masks identifiers and credentials in s.
 func Redact(s string) string {
+	// Addresses first: the rules after them would change what they look like.
+	if strings.Contains(s, "://") {
+		s = quotedURLRE.ReplaceAllStringFunc(s, func(m string) string {
+			scheme, rest, _ := strings.Cut(m[1:len(m)-1], "://")
+			return `"` + scheme + "://" + redactURL(rest) + `"`
+		})
+		s = urlRE.ReplaceAllStringFunc(s, func(m string) string {
+			scheme, rest, _ := strings.Cut(m, "://")
+			return scheme + "://" + redactURL(rest)
+		})
+	}
+	if strings.Contains(s, "=") {
+		s = paramRE.ReplaceAllString(s, "${1}"+redacted)
+		s = formRE.ReplaceAllString(s, "${1}"+redacted)
+	}
 	s = xoauth2RE.ReplaceAllString(s, "$1 $2 "+redacted)
 	s = bearerRE.ReplaceAllString(s, "$1 "+redacted)
 	s = issuedKeyRE.ReplaceAllString(s, "$1."+redacted)
@@ -79,8 +154,10 @@ func isSecretKey(key string) bool {
 	return false
 }
 
-// redactAttr is the slog ReplaceAttr hook. Groups are irrelevant: an address is
-// an address however deeply it is nested.
+// redactAttr is the slog ReplaceAttr hook. A group matters only by its name:
+// slog hands over its members one by one and never the group, so one that
+// promises a credential would let each of them through. An address is an
+// address however deeply it is nested.
 //
 // Every value that can carry text goes through Redact, not only strings. The
 // commonest attribute in this codebase is "err", and an error is not a string
@@ -88,8 +165,8 @@ func isSecretKey(key string) bool {
 // addresses turn up — an IMAP server's refusal names the login it refused,
 // and Microsoft's AADSTS descriptions quote the account — so each one is
 // rendered as the handler would render it, and masked.
-func redactAttr(_ []string, a slog.Attr) slog.Attr {
-	if isSecretKey(a.Key) {
+func redactAttr(groups []string, a slog.Attr) slog.Attr {
+	if isSecretKey(a.Key) || slices.ContainsFunc(groups, isSecretKey) {
 		return slog.String(a.Key, redacted)
 	}
 	switch a.Value.Kind() {

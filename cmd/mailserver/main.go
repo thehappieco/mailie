@@ -46,9 +46,19 @@ func main() {
 			usage(os.Stderr)
 			os.Exit(2)
 		}
-		fmt.Fprintf(os.Stderr, "mailserver: %v\n", err)
+		fmt.Fprintf(os.Stderr, "mailserver: %s\n", lastWords(os.Args[1:], err))
 		os.Exit(1)
 	}
+}
+
+// lastWords is what a command that failed says on standard error. The daemon's
+// and a backup's go to a service manager's journal, as their logs do, so they
+// are masked as a log line is; every other command answers whoever typed it.
+func lastWords(argv []string, err error) string {
+	if len(argv) > 0 && (argv[0] == "serve" || argv[0] == "backup") {
+		return obs.Redact(err.Error())
+	}
+	return err.Error()
 }
 
 var errUsage = errors.New("usage")

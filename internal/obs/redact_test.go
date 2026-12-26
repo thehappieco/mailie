@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -162,6 +163,83 @@ func TestAnyOtherValueIsMaskedTooAndANilErrorIsHarmless(t *testing.T) {
 	}
 	if !strings.Contains(out, `"none":"<nil>"`) {
 		t.Errorf("a nil value should log as <nil>: %s", out)
+	}
+}
+
+// An error of net/http or net/url quotes the whole address it was given, and an
+// address has two places for a credential.
+func TestAWebAddressLosesItsPasswordAndItsQuery(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"https://id.example.com/oauth/token", "https://id.example.com/oauth/token"},
+		{"listening on http://127.0.0.1:8080, ready", "listening on http://127.0.0.1:8080, ready"},
+		{"http://[::1]:8080/v1", "http://[::1]:8080/v1"},
+		{"see https://example.com/help (now)", "see https://example.com/help (now)"},
+		{`Get "https://h.example.com/p?token=LEAK&x=LEAK": EOF`, `Get "https://h.example.com/p?[redacted]": EOF`},
+		{"https://h.example.com/return#access=LEAK", "https://h.example.com/return#[redacted]"},
+		{"https://h.example.com?LEAK", "https://h.example.com?[redacted]"},
+		{"postgres://user:LEAK@db.example.com:5432/mail", "postgres://[redacted]@db.example.com:5432/mail"},
+		{"https://LEAK@h.example.com/p", "https://[redacted]@h.example.com/p"},
+		{`parse "postgres://user:LEAK@h:bad/db": invalid port`, `parse "postgres://[redacted]": invalid port`},
+		// Passwords nobody escaped: each character that ends a part of an
+		// address, and a space, which ends the address itself.
+		{"postgres://user:LE/AK@h/db", "postgres://[redacted]"},
+		{"postgres://user:LE?AK@h/db", "postgres://[redacted]"},
+		{"postgres://user:LE#AK@h/db", "postgres://[redacted]"},
+		{"postgres://user:12/LEAK@h/db", "postgres://[redacted]"},
+		{"postgres://user:LEAK@LE/AK@h/db", "postgres://[redacted]"},
+		{"postgres://user:LEAK@AK@h/db", "postgres://[redacted]@h/db"},
+		{`parse "postgres://user:LE AK@h/db": bad`, `parse "postgres://[redacted]@h/db": bad`},
+		{`parse "postgres://user:LE\"AK@h/db": bad`, `parse "postgres://[redacted]@h/db": bad`},
+		{`{\"u\":\"https://h.example.com/p?t=LEAK\"}`, `{\"u\":\"https://h.example.com/p?[redacted]\"}`},
+		// No scheme, or no address at all.
+		{"GET /oauth/return?code=LEAK&state=LEAK&page=2", "GET /oauth/return?code=[redacted]&state=[redacted]&page=2"},
+		{"body refresh_token=LEAK&client_id=abc", "body refresh_token=[redacted]&client_id=abc"},
+	} {
+		got := obs.Redact(tc.in)
+		if got != tc.want {
+			t.Errorf("Redact(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+		}
+		if again := obs.Redact(got); again != got {
+			t.Errorf("Redact is not stable: %q became %q", got, again)
+		}
+	}
+}
+
+// The three ways an address reaches slog: inside an error, as a value of its
+// own, and in the message, which is where net/http's own log puts it.
+func TestTheLogNeverHoldsAnAddressesCredentials(t *testing.T) {
+	const address = "https://user:LEAKED@h.example.com/p?token=LEAKED"
+	u, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cause := fmt.Errorf("asking: %w", &url.Error{Op: "Get", URL: address, Err: errors.New("no route to host")})
+	for _, format := range []string{"json", "text"} {
+		var buf bytes.Buffer
+		lg := obs.NewLoggerTo(&buf, "debug", format)
+		lg.Error("it failed", "err", cause)
+		lg.Error("it failed", "at", u)
+		lg.Error("it failed: " + cause.Error())
+		lg.WithGroup("call").Error("it failed", slog.Group("to", "err", errors.Join(cause)))
+		slog.NewLogLogger(lg.Handler(), slog.LevelWarn).Printf("http: %v", cause)
+
+		out := buf.String()
+		if strings.Contains(out, "LEAKED") {
+			t.Errorf("%s: a credential of an address reached the log: %s", format, out)
+		}
+		if n := strings.Count(out, "h.example.com/p"); n != 5 {
+			t.Errorf("%s: %d of 5 lines still say where: %s", format, n, out)
+		}
+	}
+}
+
+func TestAGroupNamedLikeACredentialLosesEveryMember(t *testing.T) {
+	var buf bytes.Buffer
+	lg := obs.NewLoggerTo(&buf, "info", "json")
+	lg.Info("m", slog.Group("credentials", "user", "LEAKED", "n", 7))
+	lg.WithGroup("token").Info("m", "value", "LEAKED")
+	if out := buf.String(); strings.Contains(out, "LEAKED") || strings.Contains(out, `"n":7`) {
+		t.Errorf("a member of a credential's group reached the log: %s", out)
 	}
 }
 
