@@ -53,6 +53,8 @@ serves the console's code.
   hold.
 - The server's clock, for the step-up's 10 minutes and the tickets' lifetimes; on the hosted
   service, id.'s `auth_time` for when a person last authenticated (spec §11).
+- An extension that vouches for a person for one call, and for when they authenticated (spec §11),
+  is part of the server's process and is trusted as the server is.
 - On the hosted service, id. behaves as the platform's protocol says (kit §11).
 
 ## 4. Actors
@@ -178,7 +180,11 @@ answered only to a sign-in through id., with an access token of its own, never t
 off the contacts of a mailbox, and read an address book's sealed bytes. Where the person owns or administers a workspace,
 create an API key in it, which outlives the session: revoking it stops it, and so do the person's
 recovery and a reset (spec §12.4 and §12.6), which stop every key the person created; a password
-change and signing out everywhere end sessions only.
+change and signing out everywhere end sessions only. On a mailbox that has no key, give an
+accomplice "read" with the flag alone, at any time, when the person owns or administers the team and
+reads the mailbox (spec §12.13). Such mailboxes are not only old ones: an extension may link one
+with no key (spec §12.11). It lasts until the first key, which the console writes at the next full
+sign-in of someone who reads it (section 5.14).
 
 **Can, if it was copied within 10 minutes of the session's sign-in or last step-up** (spec §11):
 also what the step-up guards, until those 10 minutes end: give an accomplice "read" with 88 bytes
@@ -497,9 +503,9 @@ the person has none yet: whoever saw that answer, within its 10 minutes and befo
 page used it, could write an account key and a wrap-shaped blob of their own, which the server
 cannot tell from a real wrap (spec §6.3), and so lock the person out of every later sign-in that
 asks for the key, until the operator closes the account. It gives them nothing to read: the
-person's mailboxes are linked after it, keyed to the key they hold. The ticket is used once and
-deleted with the person's enrolment, and no session exists for the person before it, so a session
-token copied from a browser cannot do the same.
+person's mailboxes are linked after it, keyed to the key they hold, or with no key and read through
+a session alone. The ticket is used once and deleted with the person's enrolment, and no session
+exists for the person before it, so a session token copied from a browser cannot do the same.
 
 ### 5.13 A suspended person's grants persist
 
@@ -521,6 +527,21 @@ like a removal by the directory or a forced disable, deletion or reset here, may
 mailbox with a key nobody holds a grant to: nobody can read it again, the journal records it as
 stranded, and it is removed and linked again (spec §12.12).
 
+### 5.14 A mailbox linked with no key
+
+An extension of the daemon may link a mailbox for a person it proved, with no page of the console
+open and so with no key (spec §12.11). Until its first key the flag alone decides who reads it:
+
+- A party that writes the database needs no sealed bytes to give "read" there, only the flag; and a
+  stolen session of an owner or an admin who reads it gives "read" at any time, with no step-up
+  (section 4.5).
+- The first of its readers to sign in and write a key chooses it (spec §12.14), a plain member of
+  the team included, and a team's mailbox keeps that key for good (spec §12.12).
+
+In phase 3 none of this changes who can read the mail, since the server reads it (section 5.1). The
+window closes at the next full sign-in to the console of someone who reads the mailbox, usually the
+person who linked it, who has an account key or the link was refused.
+
 ## 6. Where each defence is tested
 
 | Defence | Vectors | Tests |
@@ -541,6 +562,7 @@ stranded, and it is removed and linked again (spec §12.12).
 | A feed challenge opens for its person, challenge, sub and book only, never as a grant, nor a grant as one | the kit's `feed-challenge-go.json#mailie/feed-challenge-open/refuses/*`, `feed-challenge-go.json#mailie/feed-challenge/refuses/*` | `TestTheKitsFeedChallengeVectorsRunUnderThisProfile`, `web/test/keyscheme.spec.ts` |
 | One spelling of an address, in Go and the browser | `account-go.json#mailie/normalise-address/*` | `TestTheSaltIsOfTheAddressAsTheServerStoresIt`, `web/test/keyscheme.spec.ts` |
 | Salts tell nothing outside the windows of section 5.9 | `account-go.json#mailie/decoy-salt/*` | `TestTheSaltIsOfTheAddressAsTheServerStoresIt` |
+| No mailbox is linked for a person without a key unless the caller says so | | `TestALinkWithoutAKeyIsRefusedUnlessItSaysSo` |
 
 The guarantees that need the server or the console's ceremonies are tested with the code that
 enforces them. The server's half of sections 11 and 12.1 to 12.7 is tested in

@@ -595,7 +595,7 @@ input, so the two uses share no value.
 
 ## 8. Mailbox keys
 
-Every mailbox a person links from the console gets a key pair, made by the linker's browser:
+A mailbox a person links with the console open gets a key pair, made by the linker's browser:
 
 - an X25519 key pair, its private key 32 random bytes;
 - a namespace, a random UUIDv4 (section 3.2);
@@ -615,7 +615,9 @@ they are sealed.
 | `mailbox_grants` | mailbox, person, epoch, grant, who gave it, when | section 9.3 |
 
 Mailboxes linked from the command line or by an instance key (the operator workspace's) have no
-key in phase 3: there is no person to hold one (section 12.15).
+key in phase 3: there is no person to hold one (section 12.15). A mailbox an extension of the
+daemon links for a person it proved, with no page of the console open, has none either, until
+someone who reads it writes its first key (sections 12.11 and 12.14).
 
 ## 9. Grants
 
@@ -787,16 +789,22 @@ seal_id (16) || row (16) || header (8)`, 45 bytes (`feed-challenge-go.json#maili
 
 ## 11. Step-up
 
-Some actions need the person to have proved who they are within the last **10 minutes**. The
+Some actions need the person to have proved who they are within the last **10 minutes**. A
 session records when (`sessions.authenticated_at`, its step-up time), and the server refuses those
-actions when that time is more than 10 minutes old, or later than the server's own clock.
+actions when that time is more than 10 minutes old, or later than the server's own clock. A person
+an extension of the daemon proves for one call has no session: the extension states when they last
+authenticated, for that call alone (below).
 
 - **What needs it:**
   - giving "read" to someone else, and supplying the key to someone who holds the flag (posting a
     grant for another person, sections 12.13 and 12.14);
-  - writing any row of `mailbox_keys`, with the grants that come with it: linking a mailbox
-    (section 12.11), a new key (section 12.12), and the first key of a mailbox that has none
-    (section 12.14).
+  - writing any row of `mailbox_keys`, with the grants that come with it: linking a mailbox with
+    its key (section 12.11), a new key (section 12.12), and the first key of a mailbox that has
+    none (section 12.14).
+
+  Linking a mailbox with no key (section 12.11) writes nothing this section guards. The server asks
+  the same 10 minutes there all the same, checked again in the write, because a new mailbox puts
+  someone's mail in a workspace.
 
   Changing the password and replacing the recovery code present the current auth key in their own
   request instead (sections 12.3 and 12.5), window or not: each sets a secret of the person's, and
@@ -812,6 +820,11 @@ actions when that time is more than 10 minutes old, or later than the server's o
   sign-in that issued its ticket. A silent sign-in (identity only, answered from id.'s session,
   section 6.2) carries id.'s earlier authentication time, so it opens no window unless that
   authentication was itself within the last 10 minutes.
+- **For one call, with no session:** the time the person's identity provider states for that call,
+  given by the extension that proved them (`docs/workspaces.md`, "A person an extension proved
+  signed in elsewhere"). It is compared in whole seconds, rounded down, with this server's clock and
+  with what ended the person's sessions here. It opens no session and refreshes none, and with it
+  nobody writes a mailbox key or a sealed grant.
 - **A sign-in counts.** For 10 minutes after a sign-in that sets the time, the session needs no
   further step-up, so that the console can key mailboxes right after a sign-in (section 12.14)
   without asking for the password twice. The cost is stated, not hidden: a session token copied
@@ -1102,15 +1115,21 @@ no recovery code on the hosted service: recovery is id.'s (section 6.2).
 
 Section 8. The browser makes the key pair and the namespace, seals the linker's grant at epoch 1
 to their own public key, and sends `{public_key, namespace, grant}` with the request that creates
-the mailbox (every path that links one: the password form and the web OAuth flow), with a fresh
-step-up (section 11). Resuming an abandoned link sends no key: the mailbox it resumes holds the
-one its link wrote (Appendix C). The server checks the step-up, the public key,
-the namespace's spelling and uniqueness, and the grant's shape at epoch 1 for the linker. It never
-makes a mailbox key itself.
+the mailbox (every path of the console that links one: the password form and the web OAuth flow),
+with a fresh step-up (section 11). Resuming an abandoned link sends no key: the mailbox it resumes
+holds the one its link wrote, or none, if it was linked without one (Appendix C). The server checks
+the step-up, the public key, the namespace's spelling and uniqueness, and the grant's shape at epoch
+1 for the linker. It never makes a mailbox key itself.
 
 A link at the provider (Google and Microsoft, web flow) sends nothing sealed at its start; its key
 and grant go with the request that posts the return, sealed then to the linker's current public
 key, and the server writes them in the transaction that creates the mailbox.
+
+**With no key.** An extension of the daemon may link a mailbox for a person it proved for that call
+(section 11). No page of the console is open, so nobody makes a key, and the server never makes one.
+The caller says so explicitly: a request that merely lacks the key is refused, as is one that says
+it has none and carries one. The person has an account key, so that they can write the mailbox's
+first key at their next sign-in (section 12.14).
 
 ### 12.12 A new key for a mailbox
 
@@ -1195,8 +1214,9 @@ it (section 12.13).
 
 ### 12.14 Mailboxes without a key
 
-Mailboxes that exist when phase 3 is deployed have no key, and are read as today, by the flag
-(section 12.13).
+Two kinds of people's mailboxes have no key: those that existed when phase 3 was deployed, and
+those an extension linked with none (section 12.11). Both are read by the flag alone (section
+12.13). Until the first key, giving "read" on one is the flag alone and asks for no step-up.
 
 - **The first key.** A person who reads such a mailbox now and has enrolled writes its key pair and
   namespace at epoch 1, with their own grant and one for every other active member who holds the
@@ -1204,7 +1224,8 @@ Mailboxes that exist when phase 3 is deployed have no key, and are read as today
   checks the key and the namespace as at linking (section 12.11), that the mailbox has no key yet,
   and each grant by section 9.3, and writes them in one transaction. Nobody else may write a
   mailbox's first key, so that an owner or an admin who does not read a team mailbox cannot take it
-  by keying it.
+  by keying it. That is whoever reads it and signs in first, a plain member of the team included,
+  and a team's mailbox keeps that key for good (section 12.12).
 - **When.** The console writes first keys right after a sign-in, while its step-up time is fresh,
   and otherwise asks for a step-up first; it never writes one on the page load of an older
   session.
@@ -1950,3 +1971,25 @@ one rule of the kit itself, the platform wrap's `user_id` (section 6.1):
   - **An engine that cannot derive is not `vault`.** Its error passes through as it is, since it says
     nothing of the kept bytes, so the console does not erase a record for it.
   - **Version 1's vectors are written by nothing.** `-update` writes `testdata/v2` alone.
+- Version 2, a mailbox linked for a person with no key (2026-12-26). No byte changed. An extension
+  of the daemon that proves who a person is for one call, with no session, may link a mailbox for
+  them with no key pair (sections 8, 11 and 12.11). What the code had to choose, recorded here:
+  - **Having none is said, never inferred.** The link says it carries no key
+    (`account.AddRequest.Keyless`, and `LinkCompletion.Keyless` for a link at the provider), so a
+    console that forgets the key is still refused (`account.ErrNoLinkKey`), before any mail server
+    is dialled; a link that says it has none and carries one is refused too
+    (`account.ErrKeyBesideKeyless`), since one of the two is a mistake.
+  - **The person must have an account key,** though nothing is sealed to it at the link: without one
+    nobody could write the mailbox its first key. The mailbox is read by the flag until someone who
+    reads it does (section 12.14).
+  - **When they authenticated is compared in whole seconds, rounded down,** which is how the
+    providers say it: with the 10 minutes, and with what ended the person's sessions here (their
+    last sign-out everywhere, and what an external directory revoked or disabled), where the same
+    second is refused. A sign-out everywhere is kept at the second already
+    (`users.signed_out_everywhere_at`), and a directory's marks, kept in microseconds, are cut to
+    it.
+  - **Not everything that ends a session is compared.** A disable here, and a suspension no
+    directory said, refuse the person while they last, as somebody who is not active; once lifted
+    they leave no mark, and a sign-in from before them passes for what is left of its 10 minutes. A
+    recovery, a password change and a reset are not read either: they are a password's, which
+    somebody who signs in through an extension does not have here.

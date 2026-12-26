@@ -158,12 +158,13 @@ the long form of this file.
 - `internal/obs` — `log/slog` with redaction of addresses (also as servers print them: masked,
   quoted, with `%40` or `[at]`, at an IP address in brackets) and credentials (an own key's secret
   after its prefix, and by shape alone an issued key's after its selector and any secret after a
-  prefix of two short words), Prometheus metrics (`WatchOAuthClients`:
-  `mailserver_oauth_client_state{client, state}`, read at every scrape, exactly one state per client
-  1).
+  prefix of two short words; an attribute whose name holds `ticket` is `[redacted]` whatever it
+  looks like), Prometheus metrics (`WatchOAuthClients`: `mailserver_oauth_client_state{client,
+  state}`, read at every scrape, exactly one state per client 1).
 - `internal/lockfile` — the data directory's lock: two daemons on one database corrupt the index.
 - `internal/store` — SQLite (modernc, no cgo): a writer pool with `_txlock=immediate` and
-  `MaxOpenConns(1)`, a reader pool with `query_only`, embedded `.sql` migrations plus
+  `MaxOpenConns(1)` (`Write` rolls back on a panic, which goes on, so the one writer always comes
+  back), a reader pool with `query_only`, embedded `.sql` migrations plus
   `PRAGMA user_version`, FTS5. The mailbox journal (`mailboxevents.go`, migrations 0020, 0021 and
   0025, the last two rebuilds): `mailbox_events` (`removed` with its `purge_after`, `sync_paused` with the `cause`
   `bound_stopped` when a consent stopped with its person, `recovered`, `purged`, and `stranded`, a
@@ -188,8 +189,9 @@ the long form of this file.
   person's deletion until `ReleaseDirectoryPersonTx`), `workspaces.source_version`/`source_reset`,
   `workspace_members.held_at` (`HeldReaderSQL` says whom a hold keeps a mailbox for; it decides no
   access), `extension_state` (`extstate.go`, values of a mebibyte at most, listed by prefix as a
-  range of the primary key, `ExtensionStateKeys`, never a scan of the extension's keys) and
-  `workspace_changes`
+  range of the primary key, `ExtensionStateKeys`, never a scan of the extension's keys; what an
+  extension keeps beside a mailbox it links is a list of `ExtensionPut`, checked and written by
+  `WriteExtensionPutsTx` in the write that creates the mailbox) and `workspace_changes`
   (`changes.go`: a mark per workspace from another source, written by triggers in the transaction
   of every change its snapshot or its settings show, only rising; since migration 0027 a mailbox's
   reason, attribution, agreement and its text, who paused it, sent copy, host, first connection
@@ -408,10 +410,16 @@ the long form of this file.
   moment recorded as their last sign-out everywhere, never moved back (one ahead of now is now);
   and `ExternalSignIn.PersonCreatedTx`, run in the transaction
   that creates a new person, right after their identity is linked, which rolls it all back on an
-  error. A person acting through an extension (`KindPerson`, built only by `service.ActFor`, never
-  by a transport) is a person with no session and no key: `IsKey`, `IsInstance` and
-  `IsWorkspaceKey` are false for it, `IsPerson` and `Actor` name them. `authtest` creates cheap
-  users and keys for tests.
+  error. A person acting through an extension (`KindPerson`, built only by `service.ActFor` and
+  `service.ActSignedIn`, never by a transport) is a person with no session and no key: `IsKey`,
+  `IsInstance` and `IsWorkspaceKey` are false for it, `IsPerson` and `Actor` name them.
+  `signedin.go`: whether a sign-in an extension proved elsewhere still stands (`RequireSignIn`, with
+  a margin before slow work, and `RequireSignInTx` in the write): the person here and active, the
+  sign-in recent, at most a minute ahead, and after their last sign-out everywhere and every moment
+  a directory revoked their sessions or disabled them, in whole seconds, one of the same second
+  refused (`ErrSignInOld`). A disable here or a suspension no directory said, once lifted, a
+  recovery, a password change and a reset are not compared. `authtest` creates cheap users and keys
+  for tests.
 - `internal/ratelimit` — token buckets per address (IPv6 per /64) and per key prefix (an issued
   key's selector: `Service.CredentialSubject`). An
   authentication failure is reserved on the prefix and given back if the credential proves good; it
@@ -429,7 +437,9 @@ the long form of this file.
 - `internal/provider` — the `Mailbox`/`Session`/`Sender` interfaces plus a `Profile` per provider;
   `providertest.FakeMailbox` (a stateful fake) is the seam of the sync tests.
   `internal/provider/imap` is the only implementation and the only package that imports
-  `imapclient` and `go-mail`.
+  `imapclient` and `go-mail`. A login that was sent and never answered is `ErrLoginUnanswered`, told
+  from one never sent; it is sent without waiting for the greeting, so a server that never greets is
+  one that never answered.
 - `internal/mime` — a lenient parser over go-message; parts ↔ IMAP sections.
 - `internal/account` — accounts, their encrypted credentials, OAuth flows and the registry of
   token sources. Removing a mailbox keeps it 30 days (`removal.go`; `removed_at`, `purge_after`),
@@ -484,31 +494,40 @@ the long form of this file.
   (`Registry.ReplacePassword`) takes a new grant's path: one IMAP login proves it in the
   interactive slot (a refusal is `ErrLoginRefused`, IMAP turned off for the account `ErrIMAPOff`, one
   that could not run `ErrUnreachable`, an OAuth mailbox `ErrNotPassword`, none storing anything), then,
-  under `grantMu`, `replacePassword`
-  stores it, the caller's check run first in that write, the mailbox built with the old one
-  forgotten before and after it, and only then the waiting worker woken. A consent's grant that is its
-  mailbox's first credential (read in the write that stores it, `saveGrant`) is told, once that
-  write committed and outside the registry's locks, to `OnFirstGrant`'s hook, on every path that
-  stores one (`storeGrant`: `CompleteFlow`, the loopback listener, the device poll). What a login
-  found the IMAP server to be (`ServerKind`, `ServerKindOf`: the send path's
-  `provider.IsGmailServer`) is kept with the mailbox (`accounts.server_kind`, migration 0027): a
-  password mailbox's login check records it when it is added, and every sync login when it changes
-  (`SetServerKind`); only a report reads it. Where a web client stands with its provider
-  (`webclient.go`, `WebClientState`: `unset`, `unopened`, `unproved`, `proved`, `rejected`,
-  `no_mailbox`): a client whose sealed secret has not opened is `OAuthClient.Unusable`, which harms
-  no mailbox — `Availability` offers no web consent, an access token held is used until it ends, and
-  a refresh is then `provider.ErrTemporary` with `ErrClientRejected`, the provider asked nothing and
-  nothing written on the mailbox (never `ErrNotConfigured`'s path, which writes `StateError`);
-  `OpenWebClient` gives it the secret later, to every token source already built too.
-  `ProveWebClient` refreshes one live, active mailbox of the client now, once per start, through its
-  own token source (`tokenSource.prove`; up to three when a grant of its own ended, on to the next past
-  every one whose grant is an earlier Google client's, `unauthorized_client`, which never moves the
-  client's state, `ofAnotherClient`, Microsoft's same word being a refused client; again after 10 s
-  and 30 s without an answer, never one of a closed or withheld team), stored as any refresh and any
-  other failure leaving the token and the state alone; every later refresh and code exchange keeps the
-  state true (`hearWebClient`), its line naming the client and the state alone. For an extension:
-  `CanonicalAddress`, the one-mailbox rule, and `IdentityAddress`, a link's checks of an ID token,
-  which returns the address alone.
+  under `lockGrants` (one grant or password stored at a time per daemon, waited for no longer than
+  the caller waits), `replacePassword` stores it, the caller's check run first in that write, the
+  mailbox built with the old one forgotten before and after it, and only then the waiting worker
+  woken. A login that proves something has 30 s, and never the last ten seconds of its caller's own
+  time, which are the write's; one that fails is logged with the server's status and a known code,
+  never with the error, whose causes name the server somebody typed. A person's link carries the
+  mailbox's first key (`ErrNoLinkKey` without one) unless it says that it has none on purpose
+  (`Keyless`; one that says so and carries a key is `ErrKeyBesideKeyless`), both before any mail
+  server is dialled; `AddRequest.Beside` makes what an extension keeps of the mailbox (`Added`: its
+  id, its workspace, when), last in the transaction that creates it and with the one writer held, so
+  it only computes. A listener told of a change that committed and panics is recovered (`tell`),
+  logged by its type and stack, and fails no act. A consent's grant that is its mailbox's first
+  credential (read in the write that stores it, `saveGrant`) is told, once that write committed and
+  outside the registry's locks, to `OnFirstGrant`'s hook, on every path that stores one
+  (`storeGrant`: `CompleteFlow`, the loopback listener, the device poll). What a login found the
+  IMAP server to be (`ServerKind`, `ServerKindOf`: the send path's `provider.IsGmailServer`) is kept
+  with the mailbox (`accounts.server_kind`, migration 0027): a password mailbox's login check
+  records it when it is added, and every sync login when it changes (`SetServerKind`); only a report
+  reads it. Where a web client stands with its provider (`webclient.go`, `WebClientState`: `unset`,
+  `unopened`, `unproved`, `proved`, `rejected`, `no_mailbox`): a client whose sealed secret has not
+  opened is `OAuthClient.Unusable`, which harms no mailbox — `Availability` offers no web consent,
+  an access token held is used until it ends, and a refresh is then `provider.ErrTemporary` with
+  `ErrClientRejected`, the provider asked nothing and nothing written on the mailbox (never
+  `ErrNotConfigured`'s path, which writes `StateError`); `OpenWebClient` gives it the secret later,
+  to every token source already built too. `ProveWebClient` refreshes one live, active mailbox of
+  the client now, once per start, through its own token source (`tokenSource.prove`; up to three
+  when a grant of its own ended, on to the next past every one whose grant is an earlier Google
+  client's, `unauthorized_client`, which never moves the client's state, `ofAnotherClient`,
+  Microsoft's same word being a refused client; again after 10 s and 30 s without an answer, never
+  one of a closed or withheld team), stored as any refresh and any other failure leaving the token
+  and the state alone; every later refresh and code exchange keeps the state true (`hearWebClient`),
+  its line naming the client and the state alone. For an extension: `CanonicalAddress`, the
+  one-mailbox rule, and `IdentityAddress`, a link's checks of an ID token, which returns the address
+  alone.
 - `internal/workspace` — workspaces (personal, team, the one operator workspace), members and
   per-mailbox grants (`read`, `act`, `send`, `manage`, which owners and admins hold by their role
   and members only as a stored flag), the protections each write keeps (last owner, last reader)
@@ -642,8 +661,9 @@ the long form of this file.
   access away, a personal mailbox deleted for good or its kept index turned off, the sweep, the
   operator's acts, or a key's own acts, nor for renaming a mailbox (`RenameAccount`, `PATCH
   /v1/accounts/{id}`, and a person's rename through an extension: a name widens no access).
-  A person acting through an extension is asked about as one signed in is. `delegated.go`:
-  `ActFor(Delegation)` is the one way for an extension to run a person's request with no session
+  A person acting through an extension (`ActFor`, `ActSignedIn`) is asked about as one signed in is.
+  `delegated.go`: `ActFor(Delegation)` is the one way for an extension to run a person's request
+  with no session
   (`PersonActs`: sync now, pause, resume, lift hold, team sync on and off, rename (refused
   `state_changed` in its write when the label it was drawn from is no longer the mailbox's; beside
   it `RenamedLabel`, the label a snapshot would report once renamed, read and refused as the rename
@@ -664,9 +684,29 @@ the long form of this file.
   `SweepRequests` is the hourly housekeeping's (`internal/app`). Every exported
   method that takes a principal refuses `KindPerson` first (`refuseDelegated`,
   `ErrNeedsOwnSession`), held by a test that calls each by reflection, and so do the key and
-  session sides inside the acts (`requireSession`). `refusals.go`: `RefusalOf`, one word of a
-  closed list for an act's refusal, read from the sentinel its `*Error` carries
-  (`ErrActorInactive` and `ErrFreshUnconfirmed` are also what the freshness hook carries).
+  session sides inside the acts (`requireSession`). `signedin.go`: `ActSignedIn(SignedIn)` is the
+  way for an extension to run one of two acts for a person it proved, by its own means, signed in
+  elsewhere (`SignedInActs`: a password mailbox added, a mailbox's new password), each through the
+  unexported act a session's method calls (`addAccount`, `replacePassword`), under its rules, hooks
+  and write checks. The proof (the person, one workspace, when they last proved who they are, in
+  whole seconds) stands in the place of the session and its step-up for that act alone, recorded
+  nowhere, and is an argument of the acts, never read from the principal (`requireStanding`: a
+  `KindPerson` without its own proof is refused): ten minutes at most, asked with 45 s to spare
+  before the slow part and with none in the write, with `workspace.HeldTx` beside it
+  (`ErrMembershipHeld`: refused for now, never as somebody who left). Everything that needs no mail
+  server is asked before one is dialled. The mailbox added is `Keyless`, its linker with an account
+  key (`ErrNoAccountKey`), and what the extension keeps beside it commits with it (`Beside`). Nil is
+  committed, whatever follows a commit does (`afterLink`), and an error wrote nothing:
+  `*SignedInRefused`, one word of `SignedInRefusals`, which `RefusalOf` never reads, printing the
+  word alone; once an act began (`Started`), no refusal says "ask again as it is". `SignedInStands`
+  says whether they may still be told how an act went, and `MailboxesHeld` (`directory.go`) which
+  mailboxes still have a row here. `logintries.go`: what mail servers may refuse, one set of buckets
+  for a session's acts and an extension's: five new passwords per mailbox, ten logins per person
+  (adds and new passwords, any server), and five adds by a person per server and login name
+  (hashed), each a minute's too; a try spent before the login and given back unless the server
+  refused it or was sent it and never answered (`provider.ErrLoginUnanswered`). `refusals.go`:
+  `RefusalOf`, one word of a closed list for an act's refusal, read from the sentinel its `*Error`
+  carries (`ErrActorInactive` and `ErrFreshUnconfirmed` are also what the freshness hook carries).
   `GrantRequest.From`: a grant change drawn from what someone held, refused (`conflict`) unless the
   grant holds exactly that in the write. `correspondents.go`: whom a mailbox wrote to
   (`GET /v1/accounts/{id}/correspondents`), for suggesting them while a message is addressed: a
@@ -692,23 +732,24 @@ the long form of this file.
   `AccessSnapshot` and `WorkspaceReport` report alike. `linkgate.go`: the link gate
   (`Deps.LinkGate`, `LinkGate`), `BeforeLink` asked before a mailbox is linked into a workspace —
   `AddAccount` (`address`, OAuth and password alike: last, after `linkInto`, the freshness hook,
-  the account key and the step-up, right before `accounts.Add`), `StartLink` (`provider`, after the
-  step-up) and `StartOAuth` of a mailbox never connected (`first_authorization`; a
-  re-authorization asks nothing) — after the read-only authorization, outside every write and
-  before anything is dialled or stored, its answer `fresh`'s (nil goes on, a `*service.Error`
-  passes as it is, a context's end is passed on, anything else `internal` "upstream: …" with a
-  `Retry` of 30 s, its cause `errLinkGateUnasked` beside the gate's); and `Linked`, a notification
-  under `context.WithoutCancel`, called once the write that linked committed, its return changing
-  nothing: a password mailbox stored (`address`), a link at the provider whose return created its
-  mailbox (`provider`), a first authorization that stored a mailbox's first credential
-  (`first_authorization`: the registry's `OnFirstGrant` hook, which `New` installs where there is
-  a gate, called by whichever path stored the grant, a redirect posted or pasted, a loopback
-  listener or a device poll the daemon completes by itself, the first read in the write that
-  stores it, so two attempts finishing together tell it once, the attempt's starter its actor). An
-  address-first OAuth add tells nothing until its first authorization; a failed link and a
-  re-authorization tell nothing. A `LinkAttempt` names the actor (empty for a key), the workspace
+  the account key and the step-up; only the tries at a login come between it and `accounts.Add`),
+  `StartLink` (`provider`, after the step-up) and `StartOAuth` of a mailbox never connected
+  (`first_authorization`; a re-authorization asks nothing) — after the read-only authorization,
+  outside every write and before anything is dialled or stored, its answer `fresh`'s (nil goes on, a
+  `*service.Error` passes as it is, a context's end is passed on, anything else `internal`
+  "upstream: …" with a `Retry` of 30 s, its cause `ErrLinkGateUnasked` beside the gate's); and
+  `Linked`, a notification under `context.WithoutCancel`, called once the write that linked
+  committed, its return changing nothing: a password mailbox stored (`address`), a link at the
+  provider whose return created its mailbox (`provider`), a first authorization that stored a
+  mailbox's first credential (`first_authorization`: the registry's `OnFirstGrant` hook, which `New`
+  installs where there is a gate, called by whichever path stored the grant, a redirect posted or
+  pasted, a loopback listener or a device poll the daemon completes by itself, the first read in the
+  write that stores it, so two attempts finishing together tell it once, the attempt's starter its
+  actor). An address-first OAuth add tells nothing until its first authorization; a failed link and
+  a re-authorization tell nothing. A `LinkAttempt` names the actor (empty for a key), the workspace
   (a person's personal one resolved, `PersonalOf`, the operator's for an instance key), whether it
-  is a team's and the way, never the mailbox. `ActFor` never links, so neither is called for one.
+  is a team's and the way, never the mailbox. `ActFor` never links, so neither is called for one;
+  an add through `ActSignedIn` is a link (`address`), and both are.
 - `internal/api` — REST `/v1/...`, SSE and the long poll, each checking its caller again at
   `Service.AccessChanged`, and downloads checking before the first byte and between chunks, refused
   or cut off (never ended whole) once the caller may no longer read; the operator's hold of an
@@ -745,7 +786,9 @@ the long form of this file.
   catalogs hold only the core's own words. An edition may draw the core's panels in a frame of its
   own (`useConsoleFrame`, `useAppLifecycle`, `AppOverlays`, `.console-surface`,
   `requestWorkspace`); a root of its own that wants the page held still calls `useFixedFrame`
-  (`html.fixed-frame`), which no file of the core does. Passing notices go through
+  (`html.fixed-frame`), which no file of the core does. `Edition.notices` is a component of the
+  edition's own that `ConsoleShell` alone draws, right after the person's notices and above every
+  section, mounted for as long as the frame is on screen. Passing notices go through
   `Edition.passingNotices` (`ui/passing.ts`, `pass()`), by default the core's own stack, which
   `AppOverlays` draws (`passing-*`); its `saidInDialogs` names the regions of the edition's own a
   modal dialog may hold to say them, which the core then neither says under nor waits for. See
@@ -904,7 +947,10 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   supplying the key, a first or a new key) takes a step-up within ten minutes on that session,
   checked again in the transaction that writes (a link at the provider's, whose key goes with its
   return, also before its code is taken, still fresh once its finish is over; a sign-in counts, the hosted one is id.'s
-  `auth_time`, never the sign-in's moment); flags alone take none. The browser makes every mailbox
+  `auth_time`, never the sign-in's moment); flags alone take none. A mailbox an extension links for
+  a person it proved signed in elsewhere has no key, said and never inferred (`Keyless`): it is read
+  by the flag until somebody who reads it writes its first key, and its linker must have an account
+  key so that somebody can (section 12.11). The browser makes every mailbox
   key and seals every grant (`web/src/crypto/mailbox.ts`), opening before each the
   account key it keeps and sending nothing without it (`requireAccountKeyHere`, `no_account_key`);
   the server checks their shapes, writes each key and grant once, and never receives a private key. Every enrolment
@@ -1007,7 +1053,9 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   again in the write. A person acting through an extension (`ActFor`, `auth.KindPerson`) reaches
   what they reach signed in, through those acts alone, each run once, never past a step-up and
   never writing a key or a grant; a narrowing they asked never takes away what was given at or
-  after the second they asked it.
+  after the second they asked it. A person an extension proved signed in elsewhere (`ActSignedIn`)
+  adds a password mailbox or gives one its new password as they would signed in, their proof asked
+  before the work and again in the write, and writes no key either.
 - **An OAuth flow belongs to whoever started it.** Its owner is checked in the same statement that
   takes the row, `oauth_pending`'s `DELETE` or `oauth_links`' `UPDATE` (`taken_at`), **before** the
   code is exchanged; another owner's is `not_found` and the row stays. The web flow's redirect is `MAIL_PUBLIC_URL + /oauth/return` (a
@@ -1038,13 +1086,16 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   dialers, unless `MAIL_ACCOUNT_ALLOW_PRIVATE`. A password account logs in once before it is saved,
   and so does its new password (`PUT /v1/accounts/{id}/password`): whoever manages the mailbox gives
   it, with no step-up, the rule of authorizing one again; one refused and one that could not be
-  checked are answered apart, and neither changes anything; past five refused (`refusedPasswords`,
-  a minute's too) the mailbox takes none for a while, `rate_limited`, its server asked nothing. A
-  server that says IMAP is turned off for the account (`provider.ErrNotConnected`) refused no
-  password: `account.ErrIMAPOff`, `bad_request` on both routes as a refusal is, in words of its own
-  and with the cause kept for `errors.Is`, never counted among the five. An
-  `Account` says `password_refused`, and what the mailbox signs in as and where (`login`) only to
-  whoever manages it.
+  checked are answered apart, and neither changes anything; past five refused for the mailbox
+  (`refusedPasswords`) or ten for the person, adds included (`refusedLogins`; a minute's too), none
+  is taken for a while, `rate_limited`, the server asked nothing. A person's add is held to the same
+  ten and to five per server and login name, which a new password never spends, so that nobody's
+  guesses through adds keep an owner from giving theirs; the operator's adds to none. A login sent
+  and never answered counts as a refusal; a server that says IMAP is turned off for the account
+  (`provider.ErrNotConnected`) refused no password: `account.ErrIMAPOff`, `bad_request` on both
+  routes as a refusal is, in words of its own and with the cause kept for `errors.Is`, never
+  counted. An `Account` says `password_refused`, and what the mailbox signs in as and where
+  (`login`) only to whoever manages it.
 - **The console never shows the server's `message`**: it translates the `code`. The `state_reason`
   of a failed consent is a fixed English text (`account.Reason*`), never the provider's.
 - **Consent.** Nothing of a mailbox's messages is stored before its consent to sync: a personal
@@ -1118,7 +1169,9 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   hook could not confirm (a `Retry` of 30 s, no reason on the wire), while a `*service.Error` the
   hook returns passes through as it is and a context's end is passed on. An act an extension runs
   for a person (`ActFor`) refuses with an `*Error` whose cause is one of `refusals.go`'s sentinels
-  or a repository's own, read by `service.RefusalOf`; its code and message are a session's.
+  or a repository's own, read by `service.RefusalOf`; its code and message are a session's. One it
+  runs on a proof (`ActSignedIn`) refuses with a `*service.SignedInRefused`, whose word is all it
+  prints.
 - **Backup: the host only encrypts and uploads.** It generates data keys with the context exactly
   `{service: mailie, env: MAIL_ENV, purpose: db-backup, ref: <object key>}`
   (`backup.EncryptionContext`) and creates new objects under `db/` (`If-None-Match: *`, SSE-S3,
