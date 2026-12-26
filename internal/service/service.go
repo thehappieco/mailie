@@ -17,7 +17,6 @@ import (
 	"github.com/thehappieco/mailie/internal/config"
 	"github.com/thehappieco/mailie/internal/events"
 	"github.com/thehappieco/mailie/internal/provider"
-	"github.com/thehappieco/mailie/internal/ratelimit"
 	"github.com/thehappieco/mailie/internal/store"
 	"github.com/thehappieco/mailie/internal/workspace"
 )
@@ -78,9 +77,9 @@ type Service struct {
 	readBack time.Duration
 	// pacer keeps each account under its provider's submission rate.
 	pacer *sendPacer
-	// newPasswords bounds, per mailbox, the new passwords its mail server
-	// refuses (ReplacePassword).
-	newPasswords *ratelimit.Limiter
+	// logins bounds the logins mail servers refuse with a password somebody
+	// typed: a new password's and an add's (logintries.go).
+	logins *loginTries
 	// sendHashKey keys the hash that identifies a message to its send
 	// record (composeHash).
 	sendHashKey []byte
@@ -333,7 +332,7 @@ func New(d Deps) *Service {
 		issuer:              d.KeyIssuer,
 		keysIssuedElsewhere: d.KeysIssuedElsewhere,
 		issuedKeysRefused:   d.IssuedKeysRefused,
-		newPasswords:        ratelimit.New(refusedPasswords, refusedPasswords).WithClock(now),
+		logins:              newLoginTries(now),
 	}
 	if d.Accounts != nil && d.LinkGate != nil {
 		// A mailbox's first authorization is its link, and the registry is

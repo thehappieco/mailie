@@ -341,83 +341,168 @@ func (s *Service) keysOf(ctx context.Context, p Principal, ids []string) (map[st
 // mail server is dialled and again in that transaction. An instance key links
 // an operator mailbox, which has no key.
 //
-// The link gate (linkgate.go) is asked last, before anything is dialled or
-// stored, and told once a password mailbox was stored; one added for OAuth
-// is linked at its first authorization, which tells it then.
+// A person's password mailbox is refused, rate_limited, without its mail
+// server asked anything, past a few logins that servers refused lately: the
+// person's, or anybody's as that login at that server (loginTries). An add is
+// a guess at a password, made from this server's address.
+//
+// The link gate (linkgate.go) is asked last of the rest, before anything is
+// dialled or stored, and told once a password mailbox was stored; one added
+// for OAuth is linked at its first authorization, which tells it then.
 func (s *Service) AddAccount(ctx context.Context, p Principal, req AddAccountRequest) (AddAccountResult, error) {
 	if err := refuseDelegated(p); err != nil {
 		return AddAccountResult{}, err
 	}
-	if err := s.authorize(p, auth.ScopeAdmin); err != nil {
+	created, flow, err := s.addAccount(ctx, p, req, nil)
+	if err != nil {
 		return AddAccountResult{}, err
+	}
+	result := AddAccountResult{Account: s.present(ctx, p, created)[0]}
+	if flow != nil {
+		result.Auth = presentFlow(flow)
+	}
+	return result, nil
+}
+
+// addAccount is AddAccount's act, for a person signed in elsewhere too
+// (SignedInActs.Add): the mailbox it created, and the consent it started. proof
+// is that person's, and nil for a session and a key; a person acting through an
+// extension without one is refused (linkKeyFor).
+//
+// With a proof, whose workspace is the one linked into, the mailbox has no key
+// and nil means that it is stored, with its password: an error, that nothing
+// is. What a session is asked is asked as it always was, in the same order.
+func (s *Service) addAccount(ctx context.Context, p Principal, req AddAccountRequest, proof *signedInProof,
+) (account.Account, *account.AuthFlow, error) {
+	if err := s.authorize(p, auth.ScopeAdmin); err != nil {
+		return account.Account{}, nil, err
 	}
 	if len(p.AccountIDs) > 0 {
 		// It could never see what it made: its restriction names accounts
 		// that existed when it was issued.
-		return AddAccountResult{}, E(CodeNotAuthorized,
+		return account.Account{}, nil, E(CodeNotAuthorized,
 			"a key restricted to some accounts cannot add new ones", nil)
 	}
 	add, err := s.checkAddRequest(p, req)
 	if err != nil {
-		return AddAccountResult{}, err
+		return account.Account{}, nil, proof.ofValue(err)
 	}
-	link, err := s.linkInto(ctx, p, strings.TrimSpace(req.WorkspaceID), req.SyncConsentVersion)
+	if add.Key, add.Keyless, err = linkKeyFor(p, proof, req); err != nil {
+		return account.Account{}, nil, err
+	}
+	into := strings.TrimSpace(req.WorkspaceID)
+	if proof != nil {
+		// Before anything that speaks of the workspace: whether they are who
+		// they say they are now.
+		if err := s.requireStanding(ctx, p, proof, linkStanding); err != nil {
+			return account.Account{}, nil, err
+		}
+		into, add.Beside = proof.WorkspaceID, proof.Beside
+	}
+	link, err := s.linkInto(ctx, p, into, req.SyncConsentVersion)
 	if err != nil {
-		return AddAccountResult{}, err
+		return account.Account{}, nil, proof.ofValue(err)
 	}
-	add.WorkspaceID, add.Check, add.SyncConsent = link.workspaceID, link.check, link.consent
+	add.WorkspaceID, add.SyncConsent = link.workspaceID, link.consent
+	add.Check = s.linkCheck(p, proof, link.check)
 	if link.team {
 		// The transaction that creates the mailbox runs link.check again.
 		if err := s.fresh(ctx, p, FreshAct{Kind: FreshLink, WorkspaceID: link.workspaceID}); err != nil {
-			return AddAccountResult{}, err
+			return account.Account{}, nil, err
 		}
-	}
-	if p.IsDelegated() {
-		// A person acting through an extension links nothing: a link writes
-		// a mailbox key and a grant, which only a session's browser makes.
-		return AddAccountResult{}, errNeedsOwnSession
-	}
-	if p.IsSession() {
-		// The person's account key, and their step-up before the login a
-		// password account costs; the transaction that writes the key asks
-		// for the step-up again, which is the one that counts.
-		if err := s.requireAccountKey(ctx, p); err != nil {
-			return AddAccountResult{}, err
-		}
-		if err := s.requireStepUp(ctx, p); err != nil {
-			return AddAccountResult{}, err
-		}
-		check := link.check
-		// Under the context the write gives it, never the request's.
-		add.Check = func(ctx context.Context, tx *sql.Tx) error {
-			if check != nil {
-				if err := check(ctx, tx); err != nil {
-					return err
-				}
+		if proof != nil {
+			// What the answer applied may have ended their place in the team,
+			// and no mail server is asked anything for whoever lost it.
+			if err := s.precheck(ctx, func(tx *sql.Tx) error { return add.Check(ctx, tx) }); err != nil {
+				return account.Account{}, nil, fromWorkspace(err, "reading the workspace failed")
 			}
-			return s.stepUpTx(ctx, tx, p)
+		}
+	}
+	if p.IsPerson() {
+		// The person's account key, and that they proved who they are (a
+		// session's step-up) before the login a password account costs; the
+		// transaction that creates the mailbox asks for the proof again, which
+		// is the one that counts.
+		if err := s.requireAccountKey(ctx, p); err != nil {
+			return account.Account{}, nil, err
+		}
+		if err := s.requireStanding(ctx, p, proof, linkStanding); err != nil {
+			return account.Account{}, nil, err
 		}
 	}
 	// The last question before anything is dialled or stored, by its
 	// address on the password and the OAuth paths alike.
 	if err := s.beforeLink(ctx, p, link.workspaceID, link.team, LinkByAddress); err != nil {
-		return AddAccountResult{}, err
+		return account.Account{}, nil, proof.ofGate(err)
+	}
+	settle := func(error) {}
+	if add.Password != "" && p.IsPerson() {
+		var wait time.Duration
+		var ok bool
+		if settle, wait, ok = s.logins.take(addTry(p, add)); !ok {
+			return account.Account{}, nil, Retryable("mail servers refused too many passwords lately; nothing was "+
+				"added, wait before trying again", wait, nil)
+		}
 	}
 
+	proof.begin()
 	created, flow, err := s.accounts.Add(ctx, add)
+	settle(err)
 	if created.ID != "" {
-		// The mailbox exists, and its linker reads it, whether or not its
-		// consent could be started.
-		s.accessChanged()
-		if created.SyncConsent.At != 0 {
-			s.log.Info("team mailbox linked with its workspace's consent to sync", "account", created.ID,
-				"workspace", created.WorkspaceID, "by", p.Actor(), "version", created.SyncConsent.Version)
-		}
+		s.afterLink(ctx, p, created)
 	}
 	if err != nil {
 		// The account row may exist in pending_auth even when consent could
 		// not be started; that is recoverable through oauth/start.
-		return AddAccountResult{}, fromAccount(err, "adding the account failed")
+		return account.Account{}, nil, fromAccount(err, "adding the account failed")
+	}
+	return created, flow, nil
+}
+
+// linkCheck is what the transaction that creates a mailbox asks: into, the
+// caller's place in its workspace, and that they still proved who they are.
+// A session's step-up is asked last, as it always was. A person signed in
+// elsewhere is asked for their proof first: a membership held meanwhile
+// (workspace.HeldTx) would be read as one that ended.
+func (s *Service) linkCheck(p Principal, proof *signedInProof, into func(context.Context, *sql.Tx) error,
+) func(context.Context, *sql.Tx) error {
+	if !p.IsPerson() {
+		return into
+	}
+	// Under the context the write gives it, never the request's.
+	return func(ctx context.Context, tx *sql.Tx) error {
+		if proof != nil {
+			if err := s.standingTx(ctx, tx, p, proof, linkStanding); err != nil {
+				return err
+			}
+			return into(ctx, tx)
+		}
+		if into != nil {
+			if err := into(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return s.standingTx(ctx, tx, p, nil, linkStanding)
+	}
+}
+
+// afterLink is what an add does once its mailbox is stored: the mailbox is
+// there, and its linker reads it, whether or not its consent could be started.
+// It has a recover of its own, since nothing here can undo the commit, and
+// what fails here must not be answered as an add that did not happen: the
+// link gate runs an extension's code.
+func (s *Service) afterLink(ctx context.Context, p Principal, created account.Account) {
+	defer func() {
+		if v := recover(); v != nil {
+			// Never what it says: an extension's panic may quote anything.
+			s.log.Error("a mailbox was linked, but what follows a link failed", "account", created.ID,
+				"workspace", created.WorkspaceID, "panic", fmt.Sprintf("%T", v))
+		}
+	}()
+	s.accessChanged()
+	if created.SyncConsent.At != 0 {
+		s.log.Info("team mailbox linked with its workspace's consent to sync", "account", created.ID,
+			"workspace", created.WorkspaceID, "by", p.Actor(), "version", created.SyncConsent.Version)
 	}
 	if !created.UsesOAuth() {
 		// A password mailbox is stored with its password, after one login
@@ -426,16 +511,27 @@ func (s *Service) AddAccount(ctx context.Context, p Principal, req AddAccountReq
 		// its grant (firstGranted).
 		s.linked(ctx, p, created, LinkByAddress)
 	}
+}
 
-	result := AddAccountResult{Account: s.present(ctx, p, created)[0]}
-	if flow != nil {
-		result.Auth = presentFlow(flow)
+// addTry is the login an add by a person is about to try. Apple's server is
+// one, whether it was named or is iCloud's.
+func addTry(p Principal, add account.AddRequest) loginTry {
+	try := loginTry{userID: p.UserID, server: add.IMAPHost, loginUser: add.LoginUser}
+	if add.ICloud || (account.Account{Provider: add.Provider, IMAPHost: add.IMAPHost}).IsICloud() {
+		try.server = account.ICloud
 	}
-	return result, nil
+	if try.server == "" {
+		try.server = string(add.Provider)
+	}
+	if strings.TrimSpace(try.loginUser) == "" {
+		try.loginUser = add.Email
+	}
+	return try
 }
 
 // checkAddRequest validates what can be checked before anything is stored,
-// and decides the provider and the consent flow.
+// and decides the provider and the consent flow. The mailbox's key is
+// linkKeyFor's.
 //
 // Here rather than in the registry so every message is one this layer wrote
 // and knows is safe to show: a registry error can carry a database constraint
@@ -528,19 +624,29 @@ func (s *Service) checkAddRequest(p Principal, req AddAccountRequest) (account.A
 		}
 		add.Flow = flow
 	}
-	switch {
-	case p.IsDelegated():
-		return account.AddRequest{}, errNeedsOwnSession
-	case p.IsSession():
-		key, err := linkKeyOf(req.PublicKey, req.Namespace, req.Grant)
-		if err != nil {
-			return account.AddRequest{}, err
-		}
-		add.Key = key
-	case req.PublicKey != "" || req.Namespace != "" || req.Grant != "":
-		return account.AddRequest{}, errOperatorKey
-	}
 	return add, nil
+}
+
+// linkKeyFor is the key a link writes with its mailbox, by who links it, or
+// that it writes none on purpose. A person signed in sends the key their
+// browser made; an instance key's mailbox has none; and one linked by a person
+// signed in elsewhere, whose browser there holds no account key, starts
+// keyless, which needs their proof: a person acting through an extension
+// without one links nothing.
+func linkKeyFor(p Principal, proof *signedInProof, req AddAccountRequest) (key *workspace.LinkKey, keyless bool, err error) {
+	named := req.PublicKey != "" || req.Namespace != "" || req.Grant != ""
+	switch {
+	case proof.provesFor(p) && !named:
+		return nil, true, nil
+	case proof != nil, p.IsDelegated():
+		return nil, false, errNeedsOwnSession
+	case p.IsSession():
+		key, err = linkKeyOf(req.PublicKey, req.Namespace, req.Grant)
+		return key, false, err
+	case named:
+		return nil, false, errOperatorKey
+	}
+	return nil, false, nil
 }
 
 // googleMailbox reports whether an address or an IMAP host is Google's.
@@ -716,13 +822,6 @@ func labelHeldTx(ctx context.Context, tx *sql.Tx, id string, held func(label str
 // the command line's bound too.
 const maxMailboxPassword = 4096
 
-// refusedPasswords is how many new passwords a mailbox's server may refuse at
-// once, and then in a minute: what a sign-in allows an account
-// (ratelimit.DefaultSignIn). Each is a guess at the mailbox's password, and a
-// refused login its server counts against the mailbox and this daemon's
-// address.
-const refusedPasswords = 5
-
 // ReplacePasswordRequest gives a mailbox its new password. It is never
 // logged, and no error quotes it.
 type ReplacePasswordRequest struct {
@@ -742,56 +841,21 @@ type ReplacePasswordRequest struct {
 // IMAP is turned off for the mailbox (account.ErrIMAPOff in its cause), which
 // says nothing of the password; one that could not be checked is internal,
 // "upstream: …", with a Retry. None changes anything. Past refusedPasswords
-// refused ones, among which IMAP turned off never counts, the mailbox takes
-// no other for a while, rate_limited, and its server is asked nothing. The
-// write asks again who may, and ends what the old password's refusals left;
-// the mailbox's consent, pause, hold, index, key and grants stay as they are.
-// The answer is the mailbox as GET /v1/accounts/{id} presents it to the
-// caller.
+// refused ones, or refusedLogins of the person's anywhere, the mailbox takes
+// no other for a while, rate_limited, and its server is asked nothing
+// (loginTries): a login the server never answered counts among them, and IMAP
+// turned off never does. The write asks again who may, and ends what the old
+// password's refusals left; the mailbox's consent, pause, hold, index, key and
+// grants stay as they are. The answer is the mailbox as GET /v1/accounts/{id}
+// presents it to the caller.
 func (s *Service) ReplacePassword(ctx context.Context, p Principal, id string, req ReplacePasswordRequest) (Account, error) {
 	if err := refuseDelegated(p); err != nil {
 		return Account{}, err
 	}
-	a, err := s.authorizeAccount(ctx, p, auth.ScopeAdmin, id, needManage)
+	a, err := s.replacePassword(ctx, p, id, req, nil)
 	if err != nil {
 		return Account{}, err
 	}
-	switch {
-	case a.UsesOAuth():
-		return Account{}, errNotPasswordAccount
-	case req.Password == "":
-		return Account{}, errNoNewPassword
-	case len(req.Password) > maxMailboxPassword:
-		return Account{}, errNewPasswordTooLong
-	}
-	if teamMailbox(a) && s.asksFresh(p) {
-		if err := s.fresh(ctx, p, FreshAct{Kind: FreshReauthorize, WorkspaceID: a.WorkspaceID, AccountID: a.ID}); err != nil {
-			return Account{}, err
-		}
-		// As StartOAuth: what the answer applied may have taken the mailbox
-		// from them, and nobody dials for someone who no longer manages it.
-		if _, err := s.authorizeAccount(ctx, p, auth.ScopeAdmin, id, needManage); err != nil {
-			return Account{}, err
-		}
-	}
-	// Spent before the login, so that passwords given side by side cannot all
-	// be the last one allowed, and given back unless the server refused it: a
-	// server that says IMAP is turned off refused no password
-	// (account.ErrIMAPOff), and the same one is given again once it is on.
-	if ok, wait := s.newPasswords.Allow(a.ID); !ok {
-		return Account{}, Retryable("the mail server refused too many passwords for this mailbox; nothing was changed, "+
-			"wait before giving another", wait, nil)
-	}
-	err = s.accounts.ReplacePassword(ctx, a.ID, req.Password, func(ctx context.Context, tx *sql.Tx) error {
-		return s.managesTx(ctx, tx, p, a)
-	})
-	if !errors.Is(err, account.ErrLoginRefused) {
-		s.newPasswords.Refund(a.ID)
-	}
-	if err != nil {
-		return Account{}, fromNewPassword(err)
-	}
-	s.log.Info("mailbox password replaced", "account", a.ID, "workspace", a.WorkspaceID, "by", p.Actor())
 	readCtx, cancel := s.afterCommit(ctx)
 	defer cancel()
 	replaced, err := s.accounts.Repo().Get(readCtx, a.ID)
@@ -808,6 +872,103 @@ func (s *Service) ReplacePassword(ctx context.Context, p Principal, id string, r
 		replaced.LastError, replaced.ConsecutiveFailures, replaced.NextRetryAt = "", 0, time.Time{}
 	}
 	return s.presentDone(ctx, p, workspace.Flags{Manage: true}, replaced), nil
+}
+
+// replacePassword is ReplacePassword's act, for a person signed in elsewhere
+// too (SignedInActs.ReplacePassword), up to its commit: the mailbox as it was
+// read before it, once its new password is stored, and an error when it is
+// not. Nothing after the commit can fail here, a mailbox that goes right after
+// included. proof is that person's, and nil for a session and a key, which are
+// asked nothing more than who may; a person acting through an extension
+// without one is refused.
+func (s *Service) replacePassword(ctx context.Context, p Principal, id string, req ReplacePasswordRequest,
+	proof *signedInProof,
+) (account.Account, error) {
+	if err := s.requireStanding(ctx, p, proof, passwordStanding); err != nil {
+		return account.Account{}, err
+	}
+	a, err := s.passwordMailbox(ctx, p, id, proof)
+	if err != nil {
+		return account.Account{}, err
+	}
+	if a.UsesOAuth() {
+		return account.Account{}, errNotPasswordAccount
+	}
+	if err := checkNewPassword(req.Password); err != nil {
+		return account.Account{}, proof.ofValue(err)
+	}
+	if teamMailbox(a) && s.asksFresh(p) {
+		if err := s.fresh(ctx, p, FreshAct{Kind: FreshReauthorize, WorkspaceID: a.WorkspaceID, AccountID: a.ID}); err != nil {
+			return account.Account{}, err
+		}
+		// As StartOAuth: what the answer applied may have taken the mailbox
+		// from them, and nobody dials for someone who no longer manages it, or
+		// whose sign-in elsewhere no longer stands.
+		if err := s.requireStanding(ctx, p, proof, passwordStanding); err != nil {
+			return account.Account{}, err
+		}
+		if _, err := s.passwordMailbox(ctx, p, id, proof); err != nil {
+			return account.Account{}, err
+		}
+	}
+	try := loginTry{accountID: a.ID}
+	if p.IsPerson() {
+		try.userID = p.UserID
+	}
+	settle, wait, ok := s.logins.take(try)
+	if !ok {
+		return account.Account{}, Retryable("the mail server refused too many passwords for this mailbox; nothing was "+
+			"changed, wait before giving another", wait, nil)
+	}
+	proof.begin()
+	err = s.accounts.ReplacePassword(ctx, a.ID, req.Password, func(ctx context.Context, tx *sql.Tx) error {
+		if err := s.standingTx(ctx, tx, p, proof, passwordStanding); err != nil {
+			return err
+		}
+		if proof != nil {
+			// As before the login: to whoever left meanwhile the mailbox does
+			// not exist, rather than is one they do not manage.
+			if _, err := activeMemberTx(ctx, tx, a.WorkspaceID, p.UserID); err != nil {
+				return err
+			}
+		}
+		return s.managesTx(ctx, tx, p, a)
+	})
+	settle(err)
+	if err != nil {
+		return account.Account{}, fromNewPassword(err)
+	}
+	s.log.Info("mailbox password replaced", "account", a.ID, "workspace", a.WorkspaceID, "by", p.Actor())
+	return a, nil
+}
+
+// passwordMailbox reads the mailbox a new password is for, as whoever manages
+// it. With a proof, only of the proof's workspace: one of another, theirs too,
+// is not found. A closed team's mailboxes are not found to anybody, so one
+// that is not found asks the workspace, which says to its members that it is
+// closed.
+func (s *Service) passwordMailbox(ctx context.Context, p Principal, id string, proof *signedInProof) (account.Account, error) {
+	if proof == nil {
+		return s.authorizeAccount(ctx, p, auth.ScopeAdmin, id, needManage)
+	}
+	a, err := s.accounts.Repo().Get(ctx, id)
+	switch {
+	case errors.Is(err, account.ErrNotFound), err == nil && a.WorkspaceID != proof.WorkspaceID:
+		err = errNoAccount
+	case err != nil:
+		err = E(CodeInternal, "reading the account failed", err)
+	default:
+		a, err = s.authorizeAccount(ctx, p, auth.ScopeAdmin, id, needManage)
+	}
+	if CodeOf(err) == CodeNotFound {
+		if open := s.workspaceOpen(ctx, p, proof.WorkspaceID); open != nil {
+			err = open
+		}
+	}
+	if err != nil {
+		return account.Account{}, err
+	}
+	return a, nil
 }
 
 // readBackTimeout bounds each step of reading a mailbox back after a write
@@ -828,6 +989,18 @@ var (
 	errNoNewPassword      = E(CodeBadRequest, "give the mailbox's new password", nil)
 	errNewPasswordTooLong = Ef(CodeBadRequest, nil, "that password is longer than %d bytes", maxMailboxPassword)
 )
+
+// checkNewPassword refuses a password no mail server is asked about: none, and
+// one past what a mailbox is given.
+func checkNewPassword(password string) error {
+	switch {
+	case password == "":
+		return errNoNewPassword
+	case len(password) > maxMailboxPassword:
+		return errNewPasswordTooLong
+	}
+	return nil
+}
 
 // fromNewPassword renders a new password that was not stored. What the mail
 // server said is the log's, never the caller's, and nothing says the

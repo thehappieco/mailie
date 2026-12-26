@@ -17,14 +17,16 @@ import (
 //
 // A person may ask for a change elsewhere, where an extension of the daemon
 // takes the request, and the extension carries it here, with no session.
-// ActFor is the one way in: it returns the acts an extension may run for
-// that person, each the use case a person signed in runs, under the same
+// ActFor is a request's one way in: it returns the acts an extension may run
+// for that person, each the use case a person signed in runs, under the same
 // authorization, the same checks in its write and the same freshness hook,
 // for a mailbox of the workspace the request names. The principal is a
 // person acting through an extension (auth.KindPerson): no session and no
 // key. Every exported method that takes a principal refuses it first
-// (refuseDelegated); only these acts reach the use cases, each through the
-// unexported act a session's method calls too, with the request.
+// (refuseDelegated); only these acts, and those of a person an extension
+// proved signed in elsewhere (signedin.go), reach the use cases, each through
+// the unexported act a session's method calls too: here with the request,
+// there with the proof.
 //
 // Such a person never passes a step-up and never writes a mailbox key or a
 // grant: those are a session's browser's. Each request runs once: the write
@@ -181,7 +183,7 @@ func (s *Service) ActFor(ctx context.Context, d Delegation) (*PersonActs, error)
 		return nil, errActorInactive
 	}
 	acts.suspended = u.Suspended
-	acts.p = Principal{Kind: auth.KindPerson, UserID: u.ID, UserRole: u.Role, Scope: auth.ScopeAdmin}
+	acts.p = personPrincipal(u)
 	return acts, nil
 }
 

@@ -174,7 +174,8 @@ var errNeedsOwnSession = E(CodeNotAuthorized,
 // refuseDelegated refuses a person acting through an extension
 // (auth.KindPerson): the first line of every exported method that takes a
 // principal. What such a person may do is only what ActFor returns, each act
-// the use case a session runs, with the request recorded in its write.
+// the use case a session runs, with the request recorded in its write, and
+// what ActSignedIn returns, for a sign-in the extension proved.
 func refuseDelegated(p Principal) error {
 	if p.IsDelegated() {
 		return errNeedsOwnSession

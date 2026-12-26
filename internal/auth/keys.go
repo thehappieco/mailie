@@ -44,8 +44,9 @@ const (
 	KindSession Kind = "session"
 	// KindPerson is a person acting with no session: a request they made
 	// elsewhere, which an extension carries to this server
-	// (service.ActFor). Never presented over a transport, never built by
-	// Authenticate, and no key: IsKey is false for it.
+	// (service.ActFor), or makes with a sign-in it proved
+	// (service.ActSignedIn). Never presented over a transport, never built
+	// by Authenticate, and no key: IsKey is false for it.
 	KindPerson Kind = "person"
 )
 

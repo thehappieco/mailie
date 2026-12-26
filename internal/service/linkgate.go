@@ -27,10 +27,11 @@ import (
 // the daemon completes by itself — through the registry
 // (account.Registry.OnFirstGrant), which reads in that write whether the
 // grant is the mailbox's first credential: two attempts finishing together
-// tell it once. A person acting through an extension (ActFor) links
-// nothing, so neither is ever called for one. Neither names the mailbox: a
-// mailbox that was never authorized has an id, and no more, and nothing of
-// it reaches the gate.
+// tell it once. A request an extension carries for a person (ActFor) links
+// nothing, so neither is ever called for one; a person an extension proved
+// signed in elsewhere (ActSignedIn) links as one signed in here does, and both
+// are. Neither names the mailbox: one that was never authorized has an id, and
+// no more, and nothing of it reaches the gate.
 
 // LinkWay is how a mailbox is linked.
 type LinkWay string
@@ -51,7 +52,8 @@ const (
 
 // LinkAttempt is a link about to happen, or one that happened.
 type LinkAttempt struct {
-	// ActorID is the person signed in who links, or empty for a key.
+	// ActorID is the person who links, signed in here or elsewhere, or empty
+	// for a key.
 	ActorID string
 	// WorkspaceID is where the mailbox goes, never empty: a person's
 	// personal workspace, when the request names none, and the operator
@@ -90,9 +92,9 @@ const linkGateRetry = 30 * time.Second
 const errLinkGateUpstream = "upstream: this server could not confirm that a mailbox may be linked here; " +
 	"nothing was linked; try again shortly"
 
-// errLinkGateUnasked is the cause of a link refused because its gate could
+// ErrLinkGateUnasked is the cause of a link refused because its gate could
 // not be asked, beside the gate's own error.
-var errLinkGateUnasked = errors.New("service: the link gate could not be asked")
+var ErrLinkGateUnasked = errors.New("service: the link gate could not be asked")
 
 // beforeLink asks the link gate about a link by p into workspaceID, when
 // there is a gate; nil otherwise. workspaceID is what linkInto answered: an
@@ -117,7 +119,7 @@ func (s *Service) beforeLink(ctx context.Context, p Principal, workspaceID strin
 		return err
 	default:
 		return &Error{Code: CodeInternal, Message: errLinkGateUpstream, Retry: linkGateRetry,
-			Err: fmt.Errorf("%w: %w", errLinkGateUnasked, err)}
+			Err: fmt.Errorf("%w: %w", ErrLinkGateUnasked, err)}
 	}
 }
 

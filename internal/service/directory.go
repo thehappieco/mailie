@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -1016,6 +1017,45 @@ func (s *Service) SweepDirectory(ctx context.Context, now time.Time) (int, error
 		return 0, E(CodeInternal, "sweeping the directory's people failed", err)
 	}
 	return n, nil
+}
+
+// MailboxesHeld reports which of the mailboxes named have a row here,
+// whatever their state: live, or removed and kept until deleted for good. An
+// id that names none is left out. It is for an extension that keeps something
+// of its own beside a mailbox (account.Beside), which drops it once the
+// mailbox is gone.
+func (s *Service) MailboxesHeld(ctx context.Context, ids []string) (map[string]bool, error) {
+	const what = "reading which mailboxes are still here failed"
+	held := map[string]bool{}
+	switch {
+	case s.store == nil:
+		// Never "none of them is": what is kept beside each would go.
+		return nil, E(CodeInternal, what, nil)
+	case len(ids) == 0:
+		return held, nil
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, E(CodeInternal, what, err)
+	}
+	rows, err := s.store.Reader().QueryContext(ctx,
+		`SELECT id FROM accounts WHERE id IN (SELECT value FROM json_each(?))`, string(list))
+	if err != nil {
+		return nil, E(CodeInternal, what, err)
+	}
+	//nolint:errcheck // read to its end below, or already failed
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, E(CodeInternal, what, err)
+		}
+		held[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, E(CodeInternal, what, err)
+	}
+	return held, nil
 }
 
 // PersonalBlock is a local personal workspace a directory's document would

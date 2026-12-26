@@ -88,8 +88,8 @@ type FreshAct struct {
 // carries ErrActorInactive when the actor may no longer act where it asked,
 // and ErrFreshUnconfirmed when it could not confirm the act now, so that
 // RefusalOf names either for an extension. It is called outside every write,
-// and may write. A person acting through an extension (ActFor) is asked
-// about as one signed in is.
+// and may write. A person acting through an extension (ActFor, ActSignedIn)
+// is asked about as one signed in is.
 type Freshness interface {
 	Fresh(ctx context.Context, act FreshAct) error
 }
