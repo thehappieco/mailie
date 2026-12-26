@@ -90,6 +90,22 @@ func MemberTx(ctx context.Context, tx *sql.Tx, workspaceID, userID string) (Memb
 	return memberOn(ctx, tx, workspaceID, userID)
 }
 
+// HeldTx reports, inside the caller's transaction, whether a person's
+// membership of a workspace is held (Member.Held): ended by an external
+// directory whose generation was not confirmed yet, and kept. A held
+// membership is disabled, so every other question about it answers as for one
+// that ended, or never was; this tells them apart, for an act that may be
+// refused for now rather than for good. False for a person with no membership
+// there, and for a workspace that does not exist.
+func HeldTx(ctx context.Context, tx *sql.Tx, workspaceID, userID string) (bool, error) {
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM workspace_members
+		WHERE workspace_id = ? AND user_id = ? AND held_at <> 0)`, workspaceID, userID).Scan(&held); err != nil {
+		return false, fmt.Errorf("workspace: read whether the membership is held: %w", err)
+	}
+	return held, nil
+}
+
 func memberOn(ctx context.Context, q querier, workspaceID, userID string) (Member, error) {
 	var local bool
 	m, err := scanMember(q.QueryRowContext(ctx, `SELECT `+memberColumns+`, w.source = 'local'

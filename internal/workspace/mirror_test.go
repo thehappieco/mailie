@@ -467,6 +467,88 @@ func TestAHeldMembershipReadsNothingAndKeepsItsGrants(t *testing.T) {
 	}
 }
 
+// held asks whether a membership is held, in a write and in a read-only
+// transaction, as an act's check runs ahead of it: both say the same.
+func (f *fixture) held(workspaceID, userID string) bool {
+	f.t.Helper()
+	ctx := f.t.Context()
+	var written bool
+	f.write(func(tx *sql.Tx) error {
+		var err error
+		written, err = workspace.HeldTx(ctx, tx, workspaceID, userID)
+		return err
+	})
+	tx, err := f.db.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	read, err := workspace.HeldTx(ctx, tx, workspaceID, userID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if read != written {
+		f.t.Errorf("a write says the membership is held: %v; a read-only transaction says %v", written, read)
+	}
+	return written
+}
+
+func TestAHeldMembershipIsToldFromAnEndedOne(t *testing.T) {
+	// Held, ended or disabled, a member may do nothing: only a hold may still
+	// be lifted, and only it is said to be one.
+	f := newFixture(t)
+	ana, bea, _ := heldTeam(t, f)
+	elsewhere := f.elsewhere("9f0c1d2e-0000-4000-8000-0000000000b2", "Sales", map[string]workspace.Role{ana.ID: workspace.RoleOwner,
+		bea.ID: workspace.RoleMember})
+	local := f.team("Local", ana, map[string]workspace.Role{bea.ID: workspace.RoleMember})
+	if f.held(mirroredTeam, bea.ID) {
+		t.Error("an active membership is said to be held")
+	}
+
+	if res := f.end(mirroredTeam, bea.ID, true); !res.Held {
+		t.Fatalf("Bea's end: %+v, want it held", res)
+	}
+	if !f.held(mirroredTeam, bea.ID) {
+		t.Error("Bea's held membership is not said to be held")
+	}
+	// The hold is hers, in that team alone.
+	if f.held(mirroredTeam, ana.ID) || f.held(elsewhere.ID, bea.ID) {
+		t.Error("Bea's hold in one team is said of Ana, or of Bea in another")
+	}
+	// Her end elsewhere strands nothing, so nothing holds it.
+	if res := f.end(elsewhere.ID, bea.ID, true); res.Held {
+		t.Fatalf("Bea's end in a team with no mailbox: %+v, want it ended", res)
+	}
+	if f.held(elsewhere.ID, bea.ID) {
+		t.Error("a membership that ended is said to be held")
+	}
+	// Disabled where the team is managed here, which is no hold either.
+	if _, err := f.ws.SetMember(t.Context(), local.ID, bea.ID, workspace.MemberChange{Status: status(workspace.StatusDisabled)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.held(local.ID, bea.ID) {
+		t.Error("a disabled membership is said to be held")
+	}
+	if f.held("no-such-team", bea.ID) || f.held(mirroredTeam, "usr_nobody") {
+		t.Error("a membership that never was is said to be held")
+	}
+
+	// The hold ends with the membership, or with the document that lists it
+	// again.
+	f.mirrorMember(mirroredTeam, bea.ID, workspace.RoleMember)
+	if f.held(mirroredTeam, bea.ID) {
+		t.Error("a membership listed again is still said to be held")
+	}
+	f.end(mirroredTeam, bea.ID, true)
+	if !f.held(mirroredTeam, bea.ID) {
+		t.Fatal("Bea's second hold is not said to be one")
+	}
+	f.end(mirroredTeam, bea.ID, false)
+	if f.held(mirroredTeam, bea.ID) {
+		t.Error("a hold that ended is still said to be one")
+	}
+}
+
 func TestAMembershipListedAgainReleasesItsHold(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
