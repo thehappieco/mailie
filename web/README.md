@@ -54,7 +54,7 @@ sets aside is the quoted package name in an import of the kit, `@thehappieco/kit
 and never reaches a screen.
 
 `src/crypto/mailie.ts` is Mailie's profile of the kit's key scheme (`../docs/key-scheme.md`): the
-kit's own since 0.7.0 (`@thehappieco/kit/profiles/mailie`; the kit is at 0.14.0), re-exported with
+kit's own since 0.7.0 (`@thehappieco/kit/profiles/mailie`; the kit is at 0.15.0), re-exported with
 the few helpers the kit leaves to the console, which the ceremonies use through
 `src/crypto/account.ts`, and mailbox keys and their grants through `src/crypto/mailbox.ts` (made,
 sealed and opened in the browser only; `../docs/console.md`, "Mailbox keys"). It also holds the

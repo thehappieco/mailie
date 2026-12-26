@@ -8,7 +8,7 @@
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
-    "@thehappieco/kit": "https://github.com/thehappieco/kit/releases/download/v0.14.0/thehappieco-kit-0.14.0.tgz",
+    "@thehappieco/kit": "https://github.com/thehappieco/kit/releases/download/v0.15.0/thehappieco-kit-0.15.0.tgz",
     "vue": "^3.5.43"
   },
   "devDependencies": {

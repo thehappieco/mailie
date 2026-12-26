@@ -15,8 +15,8 @@
   decision 0065), and the hosted service signs people in through id. (section 6), refusing the
   password routes; the rest of the scheme is the same wherever people exist (Appendix C,
   2026-11-25).
-- Built on: The Happie Co's kit, `github.com/thehappieco/kit` v0.14.0 in Go and
-  `@thehappieco/kit` 0.14.0 in TypeScript. Its `SPEC.md` is cited as "kit §n". This document is
+- Built on: The Happie Co's kit, `github.com/thehappieco/kit` v0.15.0 in Go and
+  `@thehappieco/kit` 0.15.0 in TypeScript. Its `SPEC.md` is cited as "kit §n". This document is
   Mailie's profile of it (kit §3): labels, headers, magic, kinds and additional data, and the
   rules around them. **It adds one derivation of its own, section 7.1's**, in the form of the kit's
   platform wrap; everything else is the kit's. Since v0.7.0 the kit publishes this profile itself
