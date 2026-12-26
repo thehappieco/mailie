@@ -1,5 +1,7 @@
 // Shared scaffolding for the specs: a page origin, browser storage, and a
 // fetch that answers like the daemon. Not a spec itself.
+import { generateAccountKeys } from '@thehappieco/kit/account'
+import { fromBase64URL, toBase64URL } from '@thehappieco/kit/bytes'
 import { IDBFactory } from 'fake-indexeddb'
 import { vi } from 'vitest'
 import type { Account, AccountSync, SessionReply, User } from '../src/api/types'
@@ -11,7 +13,30 @@ export const now = () => Math.floor(Date.now() / 1000)
 /** A person enrolled in the key scheme: a seal id and an account public key (base64url of 32 bytes), as the daemon answers. */
 export const ana: User = {
   id: 'usr_00000000000000a1', email: 'ana@example.test', name: 'Ana Souza', role: 'owner', created_at: 1_790_000_000, has_password: true,
-  seal_id: 'b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4', public_key: '3u_7I9EUTrHJW5mYFpPGq-AITIzk6w6MVYtEuC3PQRM',
+  seal_id: 'b8cbc8a8-0c90-48ac-9233-fbdace9d7bf4', public_key: 'E75P6uryBMf9M1j8nAByGIHRdCeBKCJ-xnTzf3_pe20',
+}
+
+/** The account keys of the specs' people, by their public half: Ana's, and those withAccountKey made. */
+const accountKeys = new Map([[ana.public_key!, new Uint8Array(32).fill(7)]])
+
+/** user with an account key of their own, just made: the public half the server serves, and the private half only their browser holds. */
+export async function withAccountKey(user: User): Promise<{ user: User; raw: Uint8Array<ArrayBuffer> }> {
+  const keys = await generateAccountKeys()
+  const publicKey = toBase64URL(keys.publicKey)
+  accountKeys.set(publicKey, keys.privateKey)
+  return { user: { ...user, public_key: publicKey }, raw: keys.privateKey }
+}
+
+/**
+ * The page's browser keeps user's account key, as a sign-in that brought it
+ * leaves it: before the session begins with it. In the modules loaded now
+ * (after freshModules, the fresh ones).
+ */
+export async function keepKeyHere(user: User = ana): Promise<void> {
+  const raw = user.public_key ? accountKeys.get(user.public_key) : undefined
+  if (!raw) return
+  const vault = await import('../src/state/accountVault')
+  await vault.keepAccountKey(raw.slice(), fromBase64URL(user.public_key!, 32), user.seal_id!)
 }
 
 /** A session as the daemon answers one: signed up, reset, enrolled or changed now, so its step-up time is now. */

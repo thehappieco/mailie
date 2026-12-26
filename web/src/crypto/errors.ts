@@ -16,7 +16,9 @@
 // likely).
 // no_account_key: this browser does not hold the person's account key (they
 // signed in elsewhere, or it refuses storage); signing in again here keeps it.
-// It is what opening a grant needs (docs/key-scheme.md section 9.2).
+// It is what opening a grant needs (docs/key-scheme.md section 9.2), and what
+// a mailbox linked, or given a key, from here is sealed to: neither is done
+// without it, since this browser could not open what it made.
 // not_enrolled: the person has no account key at all yet (signed up before
 // the key scheme, never enrolled, and still signed in from then): nothing can
 // be sealed to them, so they link no mailbox until a reset link from the

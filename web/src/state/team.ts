@@ -219,7 +219,7 @@ async function setFlags(accountID: string, userID: string, flags: GrantFlags, se
     await authorized(token => api.setAccess(token, accountID, userID, flags, undefined, from))
     return
   }
-  requireAccountKeyHere()
+  await requireAccountKeyHere()
   await withStepUp('grant', async () => {
     const member = await memberNow(userID)
     const sealed = await sealFromOwn(accountID, () => member)

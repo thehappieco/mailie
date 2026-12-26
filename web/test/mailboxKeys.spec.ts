@@ -625,6 +625,34 @@ describe('a browser that does not hold the person’s account key', () => {
     expect(page.keys.keyView(shared.id).problem).toEqual({ op: 'supply-key', code: 'no_account_key' })
     expect(sent('GET', `/v1/accounts/${shared.id}/mailbox-key`)).toEqual([])
   })
+
+  it.each([
+    ['a mailbox’s first key', 'first-key', (page: Page, mailbox: Account) => page.keys.writeFirstKey(mailbox.id)],
+    ['a personal mailbox’s new key', 'new-key', (page: Page, mailbox: Account) => page.keys.writeNewKey(mailbox)],
+  ] as const)('says so before asking for the step-up to write %s, and sends nothing', async (_, op, writing) => {
+    const page = await load()
+    route(() => failure('not_found', 404))
+    await signIn(page, ana2, { keyed: false, authenticatedAt: now() - 11 * 60 })
+    const mine = account({ id: 'acc_mine', state: 'active', workspace_id: PERSONAL, access: { read: true, act: true, send: true, manage: true } })
+    const done = writing(page, mine)
+    await settle()
+    expect(page.stepUp.stepUpPrompt.open).toBe(false)
+    expect(await done).toBe(false)
+    expect(page.keys.keyView(mine.id)).toMatchObject({ busy: '', problem: { op, code: 'no_account_key' } })
+    expect(seen).toEqual([])
+  })
+
+  it('gives a mailbox no new key once the browser’s storage was cleared under the open page', async () => {
+    const page = await load()
+    route(() => failure('not_found', 404))
+    await signIn(page, ana2)
+    await page.vault.wipeAccountKey()
+    expect(page.session.session.keyed).toBe(true)
+    expect(await page.keys.writeNewKey(account({ id: 'acc_mine', state: 'active', workspace_id: PERSONAL }))).toBe(false)
+    expect(page.keys.keyView('acc_mine').problem).toEqual({ op: 'new-key', code: 'no_account_key' })
+    expect(page.session.session.keyed).toBe(false)
+    expect(seen).toEqual([])
+  })
 })
 
 describe('first keys', () => {
@@ -694,6 +722,16 @@ describe('first keys', () => {
     await settle()
     stop()
     expect(seen.filter(request => request.path !== '/v1/auth/logout')).toEqual([])
+  })
+
+  it('writes none once the browser no longer holds the key the sign-in kept, and reads nothing', async () => {
+    const page = await load()
+    keyless(({ body }) => json({ epoch: 1, public_key: pair(body).public_key, namespace: pair(body).namespace }, 201))
+    await signIn(page, ana2)
+    await page.vault.wipeAccountKey()
+    expect(await page.keys.writeFirstKeys()).toEqual([])
+    expect(seen).toEqual([])
+    expect(page.session.session.keyed).toBe(false)
   })
 
   it('reads the mailbox again and tries once more when the server finds someone it was not sealed to', async () => {

@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, watch } from 'vue'
-import { generateAccountKeys } from '@thehappieco/kit/account'
-import { fromBase64URL, toBase64URL } from '@thehappieco/kit/bytes'
+import { fromBase64URL } from '@thehappieco/kit/bytes'
 import { importPrivateKey, type PrivateKey } from '@thehappieco/kit/hpke'
 import { checkGrantShape, openGrant } from '@thehappieco/kit/profiles/mailie'
 import type { Account, AddAccountRequest, SessionReply, User } from '../src/api/types'
 import { draftRequest, emptyDraft } from '../src/ui/accountDraft'
 import { REASON_MAILBOX_REFUSED, REASON_NOT_GRANTED, REASON_TOKEN_REJECTED } from '../src/ui/reasons'
-import { account, ana, failure, freshModules, json, now, reply, type Route, serve, stubPage } from './support'
+import { account, ana, failure, freshModules, json, keepKeyHere, now, reply, type Route, serve, settle, stubPage, withAccountKey } from './support'
 
 // Fresh modules per test: the session and the accounts store are module
 // state, and the point of several tests is what happens when they change.
-async function signedIn(route: Route, signedInAs: SessionReply = reply()) {
+// The person's browser holds their account key, unless keyHere says not.
+async function signedIn(route: Route, signedInAs: SessionReply = reply(), keyHere = true) {
   await freshModules()
   const session = await import('../src/state/session')
   const store = await import('../src/state/accounts')
@@ -23,6 +23,7 @@ async function signedIn(route: Route, signedInAs: SessionReply = reply()) {
     if (request.path === '/v1/workspaces') return failure('not_found', 404)
     return route(request)
   })
+  if (keyHere) await keepKeyHere(signedInAs.user)
   await session.adoptSession(signedInAs)
   // Only timers the polling uses are faked; IndexedDB runs on setImmediate.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
@@ -33,8 +34,8 @@ async function signedIn(route: Route, signedInAs: SessionReply = reply()) {
 
 /** A person with a real account key: the public half the server serves, and the private half only their browser holds. */
 async function linker(): Promise<{ user: User; account: PrivateKey }> {
-  const keys = await generateAccountKeys()
-  return { user: { ...ana, public_key: toBase64URL(keys.publicKey) }, account: await importPrivateKey(keys.privateKey) }
+  const { user, raw } = await withAccountKey(ana)
+  return { user, account: await importPrivateKey(raw) }
 }
 
 /** The mailbox's first key a link sent opens for its linker, at epoch 1, to the private half of the public key it sent: answers the mailbox key. */
@@ -596,6 +597,41 @@ describe('linking a mailbox with its first key', () => {
     expect(describeFailure(store.connect.failure!)).toBe('Your account has no account key yet. Ask the administrator of this server for a reset link to set one up, then try again.')
   })
 
+  it('links nothing from a browser that does not hold the person’s account key, saying so before any step-up or request', async () => {
+    const { store, stepUp, fetch } = await signedIn(daemon(['pending_auth']), { ...reply(), authenticated_at: 0 }, false)
+    const oauth = store.connectOAuthAccount({ provider: 'gmail', email: 'suporte@example.test' })
+    await settle()
+    expect(stepUp.stepUpPrompt.open).toBe(false)
+    await oauth
+    expect(store.connect.failure).toEqual({ op: 'add-account', code: 'no_account_key' })
+    const password = store.connectPasswordAccount(imap)
+    await settle()
+    expect(stepUp.stepUpPrompt.open).toBe(false)
+    expect(await password).toBe(false)
+    expect(store.connect.failure).toEqual({ op: 'test-login', code: 'no_account_key' })
+    expect(posted(fetch)).toEqual([])
+    const { describe: describeFailure } = await import('../src/ui/errors')
+    expect(describeFailure(store.connect.failure!)).toBe('This browser does not hold your account key. Sign out, sign in again here, and try again.')
+  })
+
+  it('links nothing once this browser lost the account key, or the server names another one, since the page read it', async () => {
+    const { session, store, fetch } = await signedIn(daemon(['pending_auth']))
+    const vault = await import('../src/state/accountVault')
+    // The storage cleared under the open page.
+    await vault.wipeAccountKey()
+    expect(session.session.keyed).toBe(true)
+    expect(await store.connectPasswordAccount(imap)).toBe(false)
+    expect(store.connect.failure).toEqual({ op: 'test-login', code: 'no_account_key' })
+    expect(session.session.keyed).toBe(false)
+    // The key is here again, but the server names a public key that is not its own.
+    await keepKeyHere()
+    const other = await linker()
+    Object.assign(session.session, { keyed: true, user: other.user })
+    expect(await store.connectPasswordAccount(imap)).toBe(false)
+    expect(store.connect.failure).toEqual({ op: 'test-login', code: 'no_account_key' })
+    expect(posted(fetch)).toEqual([])
+  })
+
   it('asks for the step-up first when the session’s has less than two minutes left, and sends nothing until it is given', async () => {
     const person = await linker()
     const { session, store, stepUp, fetch } = await signedIn(daemon(['active']), { ...reply(undefined, person.user), authenticated_at: now() - 9 * 60 })
@@ -738,6 +774,17 @@ describe('linking a mailbox at the provider', () => {
     expect(store.connect.failure).toEqual({ op: 'start-link', code: 'not_enrolled' })
     expect(stepUp.stepUpPrompt.open).toBe(false)
     expect(linkStarts(fetch)).toEqual([])
+  })
+
+  it('leaves for no provider from a browser that does not hold the person’s account key, saying so before any step-up or request', async () => {
+    const { store, stepUp, fetch, navigate } = await signedIn(starting, { ...reply(), authenticated_at: 0 }, false)
+    const linking = store.connectAtProvider({ provider: 'gmail' })
+    await settle()
+    expect(stepUp.stepUpPrompt.open).toBe(false)
+    await linking
+    expect(store.connect.failure).toEqual({ op: 'start-link', code: 'no_account_key' })
+    expect(linkStarts(fetch)).toEqual([])
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it('says a refused start in words that name no address', async () => {

@@ -1354,9 +1354,12 @@ one ([`key-scheme.md`](key-scheme.md) section 16):
   page load, to set `session.keyed` (`holdsAccountKey`); a password change, which checks the key
   kept here against the server's wrap; and a new recovery code, which wraps it again. A browser
   without it (`session.keyed` false: a sign-in elsewhere, storage refused) says `no_account_key`,
-  to sign in again there, before the step-up is asked and before anything is sent: giving Read
-  with a grant and handing the key over check it first, and the access panel says so beside a
-  Read that would carry the key. Sealing to someone else needs no account private key.
+  to sign in again there, before the step-up is asked and before anything is sent: everything that
+  seals a mailbox's key opens the account key first (`requireAccountKeyHere`,
+  `web/src/state/grants.ts`), and `session.keyed` goes false when it does not open. Giving Read with
+  a grant and handing the key over open the person's own grant with it; linking a mailbox and
+  writing its first or its new key seal to its public half, which alone needs no private key, but
+  a mailbox sealed to a key this browser does not hold is one it could not open, with nobody told.
 - **Linking** (`state/accounts.ts`): a fresh pair and namespace on every attempt, the linker's
   grant at epoch 1 sealed to their own `user.public_key` under their `seal_id`, sent as
   `public_key`, `namespace` and `grant` in the `POST /v1/accounts` that creates the mailbox, by the
@@ -1366,7 +1369,9 @@ one ([`key-scheme.md`](key-scheme.md) section 16):
   (`POST /v1/accounts/oauth/callback`, `public_key`, `namespace` and `grant`), made anew if the
   server asks for the step-up again. A person without an account key (signed up before the key
   scheme, never enrolled, and still signed in from then) is told to ask the administrator for a
-  reset link (`not_enrolled`) before anything is asked or sent. Finishing an abandoned link sends no
+  reset link (`not_enrolled`) before anything is asked or sent, and one whose key this browser does
+  not hold to sign in again here (`no_account_key`), a link at the provider before the page leaves
+  for it and again at its return, which stays in the tab. Finishing an abandoned link sends no
   key: the mailbox has its own.
 - **Giving Read** (`state/team.ts` `saveGrant`): Read added on a mailbox that has a key (the
   directory's `epoch`) to a member with an account key reads the member again
@@ -1434,18 +1439,20 @@ account `error` and answers `400`.
 
 A link at the provider's return ([Linking at the provider](#linking-at-the-provider)) is posted the
 same way, with what only it needs. One that carries the provider's refusal (`error=`) is posted at
-once, with no key and no step-up. One that carries a code first needs the step-up fresh with two
-minutes to spare, asked **before the return is taken from the tab**: a dialog the person closes, or
-an edition's step-up that sends the whole tab elsewhere, leaves the return there, for a reload or
-the page that comes back within its ten minutes (a new start in the tab drops it). Then the
-mailbox's first key is made and sealed, and posted with the return (`{redirect_url, public_key,
-namespace, grant}`); a `403` after which the step-up is no longer fresh asks for it again and posts
-a new key. The page waits 75 seconds, longer than the route's 70. Once the server answered, the
-return goes, but for one answer: a `500` or `503` with a `Retry-After` while the link still reads
-`waiting` (the server could not confirm the person in time, or was too busy to take the link:
-nothing was taken) keeps it in the tab and posts it again once, after that wait (a minute at most,
-while the link and the provider's code are still open). A success is the mailbox, as `GET /v1/accounts/{id}` shows it: its workspace is shown,
-with "{email} is connected". A refusal, or no answer at all (a timeout, a dropped connection), is
+once, with no key and no step-up. One that carries a code first needs the person's account key in
+this browser (`no_account_key` without it), then the step-up fresh with two minutes to spare, both
+asked **before the return is taken from the tab**: a key that is not here, a dialog the person
+closes, or an edition's step-up or sign-in that sends the whole tab elsewhere, leaves the return
+there, for a reload or the page that comes back within its ten minutes (a new start in the tab
+drops it). Then the mailbox's first key is made and sealed, and posted with the return
+(`{redirect_url, public_key, namespace, grant}`); a `403` after which the step-up is no longer fresh
+asks for it again and posts a new key. The page waits 75 seconds, longer than the route's 70. Once
+the server answered, the return goes, but for one answer: a `500` or `503` with a `Retry-After`
+while the link still reads `waiting` (the server could not confirm the person in time, or was too
+busy to take the link: nothing was taken) keeps it in the tab and posts it again once, after that
+wait (a minute at most, while the link and the provider's code are still open). A success is the
+mailbox, as `GET /v1/accounts/{id}` shows it: its workspace is shown, with "{email} is
+connected". A refusal, or no answer at all (a timeout, a dropped connection), is
 followed by `GET /v1/accounts/oauth/links/{id}`, every 2 seconds while it says `finishing`: a
 connected link's mailbox is read with `GET /v1/accounts/{id}` (the visibility rule decides), and a
 failed one says why from its reason, naming the address once the provider named one; a mailbox the

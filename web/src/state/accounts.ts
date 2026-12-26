@@ -51,7 +51,7 @@ import { reactive, shallowRef, watch } from 'vue'
 import * as api from '../api/accounts'
 import { ApiError } from '../api/http'
 import { listProviders } from '../api/providers'
-import { enrolled, MAILBOX_PASSWORD_MAX_BYTES, neverConnected, type Account, type AccountState, type AccountSync, type AddAccountRequest, type AddAccountResult, type AuthFlow, type Folder, type Link, type LinkRequest, type Provider, type ProviderID, type RemovedMailbox } from '../api/types'
+import { MAILBOX_PASSWORD_MAX_BYTES, neverConnected, type Account, type AccountState, type AccountSync, type AddAccountRequest, type AddAccountResult, type AuthFlow, type Folder, type Link, type LinkRequest, type Provider, type ProviderID, type RemovedMailbox } from '../api/types'
 import { CeremonyError } from '../crypto/errors'
 import { linkKey } from '../crypto/mailbox'
 import { announce } from '../ui/announce'
@@ -61,11 +61,12 @@ import { pass } from '../ui/passing'
 import { REASON_EXPIRED, type LinkFacts, type ReasonFacts } from '../ui/reasons'
 import { server } from './connection'
 import { failure, type Failure, type Operation } from './failure'
+import { requireAccountKeyHere } from './grants'
 import {
   canKeepOAuthStart, FLOW_LIFETIME_MS, isLinkStart, oauthStartRef, peekOAuthReturn, peekOAuthStart, rememberOAuthStart, routableOAuthStart, takeOAuthReturn,
   takeOAuthStart, type ConsentStart, type LinkStart, type OAuthReturn, type OAuthStart, type OAuthStartInput, type OAuthStartRef,
 } from './oauthReturn'
-import { authorized, identity, session } from './session'
+import { authorized, identity } from './session'
 import { StepUpCancelled, withStepUp } from './stepUp'
 import { loadWorkspaces, selectWorkspace, settleWorkspace, workspaces, workspaceVanished, WorkspacesUnknown } from './workspaces'
 
@@ -935,11 +936,12 @@ export const LINK_FINISH_WAIT_MS = 60_000
  * on every attempt, its private key sealed to the linker's own account key
  * at epoch 1 and zeroed before anything is sent, after a fresh step-up
  * (state/stepUp.ts). A person without an account key links nothing
- * (not_enrolled), before a step-up is asked for.
+ * (not_enrolled), nor does one whose key this browser does not hold
+ * (no_account_key: signing in again here brings it), before a step-up is
+ * asked for.
  */
 async function addWithKey(body: AddAccountRequest): Promise<AddAccountResult> {
-  const linker = session.user
-  if (!linker || !enrolled(linker)) throw new CeremonyError('not_enrolled')
+  const linker = await requireAccountKeyHere()
   return withStepUp('link', async () => {
     const key = await linkKey(linker)
     return authorized(token => api.addAccount(token, { ...body, ...key }))
@@ -1034,8 +1036,10 @@ export async function connectAtProvider(input: { provider: Link['provider']; wor
   if (!canKeepOAuthStart()) { fail(generation, 'start-link', 'storage_refused'); return }
   let started
   try {
-    // A person without an account key links nothing, and is told so before any step-up.
-    if (!enrolled(session.user)) throw new CeremonyError('not_enrolled')
+    // Without their account key in this browser a person links nothing, and is told so before any step-up:
+    // the return seals the mailbox's key to it.
+    await requireAccountKeyHere()
+    if (generation !== connectGeneration) return
     started = await withStepUp('link', () => authorized(token => api.startLink(token, body)), PROVIDER_LINK_STEP_UP_MARGIN_S)
   } catch (error) {
     if (generation !== connectGeneration) return
@@ -1299,12 +1303,16 @@ function retryLater(error: unknown): error is ApiError & { retryAfter: number } 
  * step-up, which is asked first, before the return is taken from the tab:
  * one the person closes leaves the return there, and so does an edition's
  * step-up that sends the whole tab elsewhere, for the page that comes back.
- * The key is made then, sealed to the person's own account key, and made anew
- * if the server asks for the step-up again. Once the server answered, the
- * return goes, but for one answer: a refusal that asks to wait while the link
- * still waits, nothing taken, is posted again once, after that wait (at most
- * LINK_RETRY_MAX_WAIT_S, and while the link and the return are both still
- * open), the return kept in the tab meanwhile. A refusal, or no answer, is
+ * Before that step-up, a browser that does not hold the person's account key
+ * (its storage cleared meanwhile, or another session in the tab) leaves the
+ * return there too, nothing sent (no_account_key): the sign-in that brings
+ * the key finishes it. The mailbox's key is made then, sealed to the
+ * person's own account key, and made anew if the server asks for the step-up
+ * again. Once the server answered, the return goes, but for one answer: a
+ * refusal that asks to wait while the link still waits, nothing taken, is
+ * posted again once, after that wait (at most LINK_RETRY_MAX_WAIT_S, and
+ * while the link and the return are both still open), the return kept in the
+ * tab meanwhile. A refusal, or no answer, is
  * followed by the link: a mailbox it connected is read as the person may see
  * it (GET /v1/accounts/{id}), and one it failed says why, with the address
  * once the provider named one. Either way, the workspace it went into is
@@ -1322,8 +1330,7 @@ async function finishLinkReturn(found: OAuthReturn, start: LinkStart, ref: OAuth
       settleReturn()
       return authorized(token => api.completeOAuth(token, found.url))
     }
-    const linker = session.user
-    if (!linker || !enrolled(linker)) throw new CeremonyError('not_enrolled')
+    const linker = await requireAccountKeyHere()
     return withStepUp('link', async () => {
       const key = await linkKey(linker)
       return authorized(token => api.completeOAuth(token, found.url, key))
@@ -1339,11 +1346,11 @@ async function finishLinkReturn(found: OAuthReturn, start: LinkStart, ref: OAuth
       // A session that ended keeps the return for the person's next sign-in in this tab.
       if (!same()) return
       const facts: LinkFacts = { provider: start.provider }
-      if (error instanceof StepUpCancelled) {
+      // The person closed the step-up, or this browser lacks their account key: nothing was sent, and the return waits in the tab.
+      const kept = error instanceof StepUpCancelled ? 'step_up_closed' : error instanceof CeremonyError && error.code === 'no_account_key' ? error.code : ''
+      if (kept) {
         showLinkWorkspace(start.workspace_id)
-        const closed: Failure = { op: 'complete-link', code: 'step_up_closed', link: facts }
-        accounts.notice = { kind: 'failed', email: '', failure: closed }
-        lastReturn.value = { start: ref, created: true, outcome: 'failed', email: '', failure: closed }
+        linkFailed(ref, '', { op: 'complete-link', code: kept, link: facts })
         return
       }
       const failed = failure('complete-link', error)

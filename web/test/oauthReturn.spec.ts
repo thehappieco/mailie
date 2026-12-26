@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { generateAccountKeys } from '@thehappieco/kit/account'
-import { fromBase64URL, toBase64URL } from '@thehappieco/kit/bytes'
+import { fromBase64URL } from '@thehappieco/kit/bytes'
 import { importPrivateKey, type PrivateKey } from '@thehappieco/kit/hpke'
 import { checkGrantShape, openGrant } from '@thehappieco/kit/profiles/mailie'
 import type { SessionReply, User } from '../src/api/types'
@@ -10,7 +9,7 @@ import {
   routableOAuthStart, sweepOAuthStorage, takeOAuthReturn, takeOAuthStart,
 } from '../src/state/oauthReturn'
 import { REASON_DECLINED, REASON_DUPLICATE, REASON_MAILBOX_REFUSED, REASON_NOT_GRANTED } from '../src/ui/reasons'
-import { account, ana, failure, freshModules, json, now, ORIGIN, reply, serve, stubPage } from './support'
+import { account, ana, failure, freshModules, json, keepKeyHere, now, ORIGIN, reply, serve, settle, stubPage, withAccountKey } from './support'
 
 // A return, and the start it was routed by, are also held in module memory until taken; take them so no test sees another's.
 afterEach(() => { takeOAuthReturn(); takeOAuthStart(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -456,9 +455,10 @@ describe('finishing a link at the provider', () => {
   /**
    * A new page load signed in as signedInAs, with the edition's own step-up
    * when one is given (made with this page's modules); route answers all but
-   * sign-in.
+   * sign-in. The person's browser holds their account key, unless keyHere
+   * says not.
    */
-  async function signedIn(route: Parameters<typeof serve>[0], signedInAs: SessionReply = reply(), stepUp?: (steps: Steps) => NonNullable<Edition['stepUp']>) {
+  async function signedIn(route: Parameters<typeof serve>[0], signedInAs: SessionReply = reply(), stepUp?: (steps: Steps) => NonNullable<Edition['stepUp']>, keyHere = true) {
     await freshModules()
     const steps = await import('../src/state/stepUp')
     if (stepUp) {
@@ -470,13 +470,14 @@ describe('finishing a link at the provider', () => {
     const returns = await import('../src/state/oauthReturn')
     const { workspaces } = await import('../src/state/workspaces')
     const fetch = serve(request => request.path === '/v1/auth/login' ? json(reply()) : route(request))
+    if (keyHere) await keepKeyHere(signedInAs.user)
     await session.adoptSession(signedInAs)
     return { session, accounts, returns, steps, workspaces, fetch }
   }
   /** A person with a real account key: the public half the server serves, and the private half only their browser holds. */
   async function linker(): Promise<{ user: User; account: PrivateKey }> {
-    const keys = await generateAccountKeys()
-    return { user: { ...ana, public_key: toBase64URL(keys.publicKey) }, account: await importPrivateKey(keys.privateKey) }
+    const { user, raw } = await withAccountKey(ana)
+    return { user, account: await importPrivateKey(raw) }
   }
 
   /**
@@ -570,13 +571,13 @@ describe('finishing a link at the provider', () => {
   it.each([
     ['gmail', 'You did not allow access, so nothing was connected.'],
     ['microsoft', 'Access was not allowed, so nothing was connected. If Microsoft said your organization’s administrator must approve Mailie, ask them, or enter the mailbox’s address instead.'],
-  ] as const)('posts a %s link’s refusal at once, with no key and no step-up, and says why it ended', async (provider, said) => {
+  ] as const)('posts a %s link’s refusal at once, with no key, no step-up and no account key asked of this browser, and says why it ended', async (provider, said) => {
     stubPage(`/oauth/return?error=access_denied&state=${STATE}`)
     const { accounts, returns, steps, fetch } = await signedIn(({ path }) => {
       if (path.endsWith('/oauth/callback')) return failure('bad_request', 400)
       if (path === `/v1/accounts/oauth/links/${LINK}`) return json(link({ provider, state: 'failed', reason: REASON_DECLINED }))
       return failure('not_found', 404)
-    }, { ...reply(), authenticated_at: 0 })
+    }, { ...reply(), authenticated_at: 0 }, undefined, false)
     const { noticeText } = await import('../src/ui/notices')
     returns.rememberOAuthStart({ link_id: LINK, provider, back: '/' })
     returns.captureOAuthReturn()
@@ -633,6 +634,35 @@ describe('finishing a link at the provider', () => {
     await second.accounts.finishOAuthReturn()
     expect(callbacks(second.fetch)).toHaveLength(1)
     expect(callbacks(second.fetch)[0]).toMatchObject({ redirect_url: `${ORIGIN}/oauth/return?code=abc&state=${STATE}`, grant: expect.any(String) })
+    expect(second.accounts.accounts.notice).toEqual({ kind: 'connected', email: 'ana.lima@gmail.com', syncing: false })
+    expect(second.returns.pendingOAuthReturn()).toBe(false)
+  })
+
+  it('keeps a link’s return in the tab when this browser does not hold the person’s account key, sending nothing, and finishes it once a sign-in brought the key', async () => {
+    const answer = ({ path }: { path: string }) => path.endsWith('/oauth/callback')
+      ? json(account({ id: 'acc_0000000000000008', email: 'ana.lima@gmail.com', state: 'active' })) : failure('not_found', 404)
+    const first = await signedIn(answer, { ...reply(), authenticated_at: 0 }, undefined, false)
+    const { noticeText } = await import('../src/ui/notices')
+    first.returns.rememberOAuthStart({ link_id: LINK, provider: 'gmail', back: '/' })
+    first.returns.captureOAuthReturn()
+    const finishing = first.accounts.finishOAuthReturn()
+    await settle()
+    expect(first.steps.stepUpPrompt.open).toBe(false)
+    await finishing
+    expect(callbacks(first.fetch)).toEqual([])
+    expect(reads(first.fetch)).toBe(0)
+    expect(first.returns.pendingOAuthReturn()).toBe(true)
+    expect(first.returns.peekOAuthStart()).toMatchObject({ link_id: LINK })
+    expect(first.accounts.lastReturn.value).toEqual({ start: { link_id: LINK }, created: true, outcome: 'failed', email: '', failure: { op: 'complete-link', code: 'no_account_key', link: { provider: 'gmail' } } })
+    expect(noticeText(first.accounts.accounts.notice!)).toBe('This browser does not hold your account key. Sign out, sign in again here, and try again.')
+    // The sign-in that brought the key comes back in the same tab: the same return, posted once, with a key.
+    const kept = ['mailie.oauthStart', 'mailie.oauthReturn'].map(key => [key, sessionStorage.getItem(key)!] as const)
+    vi.restoreAllMocks()
+    stubPage('/')
+    for (const [key, value] of kept) sessionStorage.setItem(key, value)
+    const second = await signedIn(answer)
+    await second.accounts.finishOAuthReturn()
+    expect(callbacks(second.fetch)).toEqual([expect.objectContaining({ redirect_url: `${ORIGIN}/oauth/return?code=abc&state=${STATE}`, grant: expect.any(String) })])
     expect(second.accounts.accounts.notice).toEqual({ kind: 'connected', email: 'ana.lima@gmail.com', syncing: false })
     expect(second.returns.pendingOAuthReturn()).toBe(false)
   })

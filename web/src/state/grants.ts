@@ -16,12 +16,25 @@
 
 import * as api from '../api/mailboxKeys'
 import { ApiError } from '../api/http'
-import { enrolled, type MailboxKeyState } from '../api/types'
+import { enrolled, type MailboxKeyState, type User } from '../api/types'
 import { CeremonyError } from '../crypto/errors'
 import { openOwnGrant, sealTo, type GrantRecipient } from '../crypto/mailbox'
-import type { Bytes } from '../crypto/mailie'
+import type { Bytes, PrivateKey } from '../crypto/mailie'
 import { accountPrivateKeyOf } from './accountVault'
-import { authorized, session } from './session'
+import { authorized, identity, session } from './session'
+
+/**
+ * openAccountKey opens the account key this browser keeps for the person
+ * named, checked against their public key as the server names it now, or is
+ * no_account_key: another browser's sign-in, storage refused or cleared, or
+ * the key of an account since given another one.
+ */
+async function openAccountKey(user: User): Promise<PrivateKey> {
+  const key = session.keyed ? await accountPrivateKeyOf(user.seal_id!, user.public_key!) : null
+  if (key) return key
+  if (identity() === user.id) session.keyed = false
+  throw new CeremonyError('no_account_key')
+}
 
 /**
  * withOwnMailboxKey opens the person's own grant in state with the account
@@ -36,11 +49,7 @@ export async function withOwnMailboxKey<T>(state: MailboxKeyState, use: (mailbox
   const user = session.user
   if (!user || !enrolled(user)) throw new CeremonyError('not_enrolled')
   if (!state.grant) throw new ApiError('not_authorized')
-  const account = session.keyed ? await accountPrivateKeyOf(user.seal_id!, user.public_key!) : null
-  if (!account) {
-    session.keyed = false
-    throw new CeremonyError('no_account_key')
-  }
+  const account = await openAccountKey(user)
   const mailboxKey = await openOwnGrant(account, user.seal_id!, state, state.grant)
   try {
     return await use(mailboxKey)
@@ -80,15 +89,19 @@ export async function sealFromOwn(accountID: string, recipientOf: (state: Mailbo
 }
 
 /**
- * Before a call that seals from the person's own grant asks for the step-up:
- * this browser must hold their account key, which no password typed here
- * gives it back (no_account_key: signing in again here does), and they must
- * have one at all (not_enrolled).
+ * Before a call that seals a mailbox's key asks for the step-up, whether it
+ * seals from the person's own grant or a new key to them: this browser must
+ * hold their account key, opened here to be sure, which no password typed
+ * here gives it back (no_account_key: signing in again here does), and they
+ * must have one at all (not_enrolled). A key sealed to an account key this
+ * browser does not hold is one they could not open here, and nothing would
+ * have told them. Answers the person it checked, for a key sealed to them.
  */
-export function requireAccountKeyHere(): void {
+export async function requireAccountKeyHere(): Promise<User> {
   const user = session.user
   if (!user || !enrolled(user)) throw new CeremonyError('not_enrolled')
-  if (!session.keyed) throw new CeremonyError('no_account_key')
+  await openAccountKey(user)
+  return user
 }
 
 /**

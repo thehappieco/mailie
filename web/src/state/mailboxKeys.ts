@@ -161,18 +161,19 @@ async function readAgain(accountID: string): Promise<void> {
  * write runs one write of a mailbox's key from its sheet: after a fresh
  * step-up, marked busy meanwhile, its failure said beside it, and what it
  * changed read again. Closing the step-up stops it without a word. A
- * conflict, another write first, reads everything again too. One that opens
- * the person's own grant (opens) is refused before the step-up is asked
- * when this browser does not hold their account key.
+ * conflict, another write first, reads everything again too. Every one is
+ * refused before the step-up is asked when this browser does not hold the
+ * person's account key: handing the key over opens their own grant with it,
+ * and a first or a new key sealed to it is one they could not open here.
  */
-async function write(accountID: string, busy: string, op: Failure['op'], call: () => Promise<unknown>, opens = false): Promise<boolean> {
+async function write(accountID: string, busy: string, op: Failure['op'], call: () => Promise<unknown>): Promise<boolean> {
   const ok = current()
   const view = keyView(accountID)
   if (view.busy) return false
   view.busy = busy
   view.problem = null
   try {
-    if (opens) requireAccountKeyHere()
+    await requireAccountKeyHere()
     await withStepUp('key', call)
   } catch (error) {
     if (!ok()) return false
@@ -201,7 +202,7 @@ export function supplyKey(accountID: string, recipient: Pick<KeyRecipient, 'user
   return write(accountID, recipient.user_id, 'supply-key', () => onceMore(async () => {
     const sealed = await sealFromOwn(accountID, state => state.waiting.find(person => person.user_id === recipient.user_id))
     return authorized(token => api.supplyKey(token, accountID, recipient.user_id, sealed))
-  }), true)
+  }))
 }
 
 /** writeFirstKey writes the first key of a mailbox without one, from its sheet (section 12.14). */
@@ -234,16 +235,17 @@ export function writeNewKey(account: Account): Promise<boolean> {
  * writeFirstKeys writes the first key of every mailbox the person reads
  * without one, but an operator's (section 12.14), right after a sign-in:
  * while its step-up time counts and this browser keeps the person's account
- * key, one request per mailbox, without asking for the password again. A
- * mailbox it could not key is left as it is: its sheet offers the key,
- * behind a step-up. Answers the mailboxes it keyed.
+ * key, opened here first as before every other write, one request per
+ * mailbox, without asking for the password again. A mailbox it could not key
+ * is left as it is: its sheet offers the key, behind a step-up. Answers the
+ * mailboxes it keyed.
  */
 export async function writeFirstKeys(): Promise<string[]> {
-  const user = session.user
-  if (!user || !enrolled(user) || !session.keyed || !freshStepUp()) return []
+  if (!freshStepUp()) return []
   const ok = current()
   let list: Account[]
   try {
+    await requireAccountKeyHere()
     list = await authorized(token => listAccounts(token))
   } catch {
     return []

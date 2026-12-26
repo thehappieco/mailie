@@ -3,7 +3,7 @@
 // events into reads of what changed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Account } from '../src/api/types'
-import { account, failure, freshModules, json, passingSaid, recordPassing, reply, stubPage, syncing, syncOff } from './support'
+import { account, failure, freshModules, json, keepKeyHere, passingSaid, recordPassing, reply, stubPage, syncing, syncOff } from './support'
 
 interface Stream { lastEventID: string; token: string; workspace: string; send: (text: string) => void; end: () => void }
 type Api = (request: { path: string; method: string; token: string }) => Response | Promise<Response>
@@ -48,6 +48,7 @@ async function console_(api: Api, events?: (stream: Stream, attempt: number) => 
     stream.send(': connected\n\n')
     return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
   })
+  await keepKeyHere()
   await session.adoptSession(reply())
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
   return { session, accounts, live, connection, workspaces, fetch, streams }
