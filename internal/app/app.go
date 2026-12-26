@@ -618,7 +618,12 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 	// Abandoned consent attempts hold a usable PKCE verifier, so they are
 	// swept rather than left to age out of nobody's attention — and each one
 	// swept is recorded on its account, which is how a web flow nobody came
-	// back from stops saying pending_auth.
+	// back from stops saying pending_auth. First, once and before anything
+	// listens, the ones a stop cut off while they were finishing: those left
+	// no attempt to sweep.
+	if err := accounts.EndInterruptedAttempts(ctx); err != nil {
+		logger.Error("ending the interrupted authorizations failed", "err", err)
+	}
 	go sweepFlows(ctx, accounts, logger)
 
 	// What the privacy policy says is kept only so long is deleted on a
@@ -732,8 +737,10 @@ func coreRoutes(mux *http.ServeMux, rest *api.Handler, metrics http.Handler) {
 }
 
 // debugWriter sends the raw IMAP protocol to the log at debug level. The
-// logger redacts the XOAUTH2 line on the way out; configuration refuses this
-// outside development regardless.
+// logger redacts the XOAUTH2 line on the way out, and a login with a password
+// is left out of what gets here; but nothing recognises a password in the
+// words of a server that repeats it later, or a message's text. Configuration
+// refuses this outside development regardless.
 type debugWriter struct{ logger *slog.Logger }
 
 func (w debugWriter) Write(p []byte) (int, error) {

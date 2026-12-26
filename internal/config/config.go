@@ -164,8 +164,10 @@ type Config struct {
 	// value. A false one asks for nothing: MAIL_MCP_HTTP=false says what
 	// this server does anyway.
 	RetiredMCP []string
-	// IMAPDebug tees the raw IMAP protocol to the log. It carries the XOAUTH2
-	// line, which contains a bearer token, so Load refuses it in prod.
+	// IMAPDebug tees the raw IMAP protocol to the log. It carries mail, the
+	// XOAUTH2 line, which contains a bearer token, and whatever a server
+	// repeats of a password after the login, which alone is left out: Load
+	// refuses it in prod.
 	IMAPDebug bool
 }
 

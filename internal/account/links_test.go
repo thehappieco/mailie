@@ -109,6 +109,13 @@ func (f *linkIDP) exchangeCount() int {
 	return len(f.exchanges)
 }
 
+// issuedCount is how many tokens it handed out, for a code or a refresh.
+func (f *linkIDP) issuedCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.issued
+}
+
 func (f *linkIDP) exchange(i int) url.Values {
 	f.mu.Lock()
 	defer f.mu.Unlock()

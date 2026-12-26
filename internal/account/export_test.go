@@ -135,3 +135,9 @@ func ListVisibleAndRemovedMeanwhileForTest(ctx context.Context, r *Repository, v
 ) ([]Account, []RemovedAccount, error) {
 	return r.listVisibleAndRemoved(ctx, v, scope, meanwhile)
 }
+
+// FinishForTest ends a flow whose row has been taken under ctx itself, where
+// CompleteFlow detaches from its caller.
+func FinishForTest(ctx context.Context, r *Registry, pending PendingFlow, rd Redirect) (Account, error) {
+	return r.finish(ctx, pending, rd)
+}

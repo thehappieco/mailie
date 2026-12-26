@@ -164,6 +164,11 @@ func TestAGrantForAnotherAccountEndsInErrorAndStoresNoToken(t *testing.T) {
 	if service.CodeOf(err) != service.CodeBadRequest {
 		t.Fatalf("pasted: %v", err)
 	}
+	// Either cause may be behind it, so it names what to do about both.
+	if said := service.MessageOf(err); !strings.Contains(said, "sign in as the address being connected") ||
+		!strings.Contains(said, "check that IMAP is turned on") {
+		t.Errorf("pasted: it says %q", said)
+	}
 
 	// Loopback: the page the browser lands on says it failed.
 	loop, err := f.svc.AddAccount(t.Context(), admin(),
@@ -592,5 +597,66 @@ func TestTheGrantCheckRunsInTheAccountsInteractiveSlot(t *testing.T) {
 		if n != 1 {
 			t.Errorf("consent %d logged in %d times inside the slot, want once", i, n)
 		}
+	}
+}
+
+func TestARefusedGrantIsRecordedWhicheverWayItsConsentCameBack(t *testing.T) {
+	// Its starter stops being anybody here while it finishes: the write that
+	// would store it refuses, and the mailbox says that the attempt is over.
+	f, idp := consentFixture(t, "http://localhost:5174")
+	for _, flow := range []string{"web", "loopback"} {
+		t.Run(flow, func(t *testing.T) {
+			ana := f.person(t, "ana."+flow+"@example.com", auth.RoleMember)
+			added, err := f.svc.AddAccount(t.Context(), ana,
+				keyed(ana, service.AddAccountRequest{Email: "ana." + flow + "@gmail.com", Flow: flow}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			idp.set(func(i *fakeIDP) {
+				i.onIssue = func(string) {
+					// As a disable leaves them, but for their attempts, which it
+					// ends: this one was already taken.
+					if _, err := f.db.Writer().ExecContext(context.Background(),
+						`UPDATE users SET status = 'disabled' WHERE id = ?`, ana.UserID); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			if flow == "web" {
+				_, err := f.svc.CompleteOAuth(t.Context(), ana, returnTo(
+					"http://localhost:5174/oauth/return?code="+webCode+"&state="+url.QueryEscape(stateOf(t, added.Auth))))
+				wantCode(t, "the return", err, service.CodeNotFound)
+			} else {
+				getRedirect(t, added.Auth, url.Values{"code": {"c"}, "state": {stateOf(t, added.Auth)}})
+			}
+			eventually(t, "the refused grant to be recorded", func() bool {
+				return f.stateOfAccount(t, added.Account.ID).State == account.StateError
+			})
+			if a := f.stateOfAccount(t, added.Account.ID); a.StateReason != account.ReasonFailed {
+				t.Errorf("the mailbox says %q, want %q", a.StateReason, account.ReasonFailed)
+			}
+			if n := f.credentialsOf(t, added.Account.ID); n != 0 {
+				t.Errorf("%d credentials stored", n)
+			}
+		})
+	}
+}
+
+func TestAMailboxWhoseIMAPIsOffIsSaidToBeWhenItIsUsed(t *testing.T) {
+	f := newFixture(t)
+	ana := f.person(t, "ana@example.com", auth.RoleMember)
+	id := f.mailbox(t, ana, "ana@mail.example")
+	srv := providertest.NewScriptedIMAP(t, "* OK [CAPABILITY IMAP4rev1] scripted", func(tag, _ string) string {
+		return tag + " NO [AUTHENTICATIONFAILED] IMAP is disabled for this mailbox\r\n"
+	})
+	host, port := splitHostPort(t, srv.Addr)
+	f.exec(t, `UPDATE accounts SET imap_host = ?, imap_port = ? WHERE id = ?`, host, port, id)
+	_, err := f.svc.ListFolders(t.Context(), ana, id)
+	wantCode(t, "its folders", err, service.CodeConflict)
+	if said := service.MessageOf(err); !strings.Contains(said, "check that IMAP is enabled") {
+		t.Errorf("it says %q", said)
+	}
+	if a := f.stateOfAccount(t, id); a.State != account.StateActive || a.StateReason != "" {
+		t.Errorf("the mailbox is %s, %q, want it active", a.State, a.StateReason)
 	}
 }

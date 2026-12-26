@@ -51,6 +51,8 @@ type setup struct {
 	opts        syncengine.Options
 	// log receives the engine's log; nil discards it.
 	log *slog.Logger
+	// mailbox is what the engine opens in place of the fake one.
+	mailbox provider.Mailbox
 }
 
 // fast is a schedule where nothing happens by timer within a test unless the
@@ -130,6 +132,9 @@ func newHarness(t *testing.T, s setup) *harness {
 		Mailboxes: func(_ context.Context, id string) (provider.Mailbox, error) {
 			if id != h.account {
 				return nil, account.ErrNotFound
+			}
+			if s.mailbox != nil {
+				return s.mailbox, nil
 			}
 			return h.box, nil
 		},

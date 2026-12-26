@@ -292,12 +292,23 @@ func (s *Service) completeLink(ctx context.Context, p Principal, rd account.Redi
 			"workspace", created.WorkspaceID, "by", p.Actor(), "version", created.SyncConsent.Version)
 	}
 	// As GET /v1/accounts/{id} would answer it: whatever changed while it
-	// was created, the visibility rule decides what the person sees of it.
-	a, err := s.authorizeAccount(ctx, p, auth.ScopeAdmin, created.ID, needCard)
-	if err != nil {
+	// was created, the visibility rule decides what the person sees of it. A
+	// rule that could not be read refuses nothing: the mailbox is there, and
+	// the write that made it asked who may a moment ago, so it is answered as
+	// that write left it.
+	readCtx, cancel := s.afterCommit(ctx)
+	defer cancel()
+	a, err := s.authorizeAccount(readCtx, p, auth.ScopeAdmin, created.ID, needCard)
+	switch {
+	case err != nil && CodeOf(err) == CodeInternal:
+		s.log.Warn("a mailbox was linked, but reading it back failed", "account", created.ID, "err", err)
+		a = created
+	case err != nil:
 		return Account{}, err
 	}
-	return s.present(ctx, p, a)[0], nil
+	// The write gave its starter read, act and send, and only who manages the
+	// mailbox by their role may link one.
+	return s.presentDone(ctx, p, workspace.AllFlags(), a), nil
 }
 
 // linkPrecheck asks, read only and before a link's code is taken, whether

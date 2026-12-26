@@ -1,9 +1,12 @@
 package imap
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
+	"net/textproto"
+	"slices"
 	"strings"
 
 	"github.com/emersion/go-imap/v2"
@@ -136,6 +139,12 @@ func classifyAuth(err error, xo *xoauth2.Client, shape provider.AuthFailureShape
 	if xo != nil && xo.Challenge() != nil {
 		return classified
 	}
+	// Before the shapes below, which would read it as a refused credential: a
+	// grant thrown away, or a password counted as refused, over a setting that
+	// may be back in an hour.
+	if imapOff(err) {
+		return wrap(provider.ErrNotConnected, err, "the server says IMAP is turned off for the account")
+	}
 	// Exchange says only "NO AUTHENTICATE failed." A token that has simply
 	// expired and one that has been revoked look identical here, so the caller
 	// refreshes once and only then gives up — which is why this stays
@@ -156,6 +165,35 @@ func classifyAuth(err error, xo *xoauth2.Client, shape provider.AuthFailureShape
 // response codes, and the words Exchange uses when a backend is down
 // ("Server Unavailable. 15").
 var askedToRetry = []string{"[unavailable]", "[inuse]", "try again", "temporarily", "server unavailable"}
+
+// imapOff reports whether a server refused a sign-in because IMAP is turned
+// off for the account, or for its whole domain, which it says in words and no
+// code of its own. Only a tagged NO, and only these sentences, as Gmail and a
+// few others write them; one that also says to come back later is believed
+// there. One that names the credential too ("invalid credentials or IMAP is
+// disabled", which is how some servers answer a wrong password) is a refused
+// credential, the likelier of the two. Read in the authentication step alone:
+// anywhere else the same words could be a folder's name.
+func imapOff(err error) bool {
+	var status *imap.Error
+	if !errors.As(err, &status) || status.Type != imap.StatusResponseTypeNo {
+		return false
+	}
+	lower := strings.ToLower(status.Error())
+	return containsAny(lower, saysIMAPIsOff...) && !containsAny(lower, askedToRetry...) &&
+		!containsAny(lower, namesTheCredential...)
+}
+
+var saysIMAPIsOff = []string{
+	"not enabled for imap", "yet to enable imap",
+	"imap is not enabled", "imap access is not enabled",
+	"imap is disabled", "imap access is disabled",
+}
+
+// namesTheCredential is a refusal's words for the credential itself. The
+// response code alone, [AUTHENTICATIONFAILED], is none of them: a server
+// sends it with a sentence that is only about IMAP too.
+var namesTheCredential = []string{"credential", "password", "authentication failed"}
 
 func containsAny(haystack string, needles ...string) bool {
 	for _, n := range needles {
@@ -187,13 +225,92 @@ func (e *classifiedError) Unwrap() []error { return []error{e.sentinel, e.cause}
 
 // ServerReply is the server's own status line when the cause is one — a
 // tagged NO or BAD, response code and text — for provider.ServerReply.
-// Nothing else: a decoder's error can quote the mail it choked on.
+// Nothing else: a decoder's error can quote the mail it choked on. A line
+// without text, as withoutReply leaves one, is its status and code alone.
 func (e *classifiedError) ServerReply() string {
 	var status *imap.Error
-	if errors.As(e.cause, &status) {
+	if !errors.As(e.cause, &status) {
+		return ""
+	}
+	if status.Text != "" {
 		return status.Error()
 	}
+	line := "imap: " + string(status.Type)
+	if status.Code != "" {
+		line += " [" + string(status.Code) + "]"
+	}
+	return line
+}
+
+// withoutReply is a classified error without a word of what the server wrote,
+// for a connection that was sent a password. A server may repeat the command
+// it refuses, and a LOGIN command carries the password: nothing the server
+// wrote may stay in the error, where a log line, or anything that opens it,
+// would find it. What is left is what the server cannot write freely — the
+// status and a response code of the known list, or the reply code of an SMTP
+// server — and what this side made: the failures of a connection, a
+// certificate that does not verify, a refusal of this package's own. Any other
+// cause is dropped whole: a decoder's error quotes the line it choked on. The
+// classification and its message are this package's own, and stay.
+func withoutReply(err error) error {
+	if err == nil {
+		return nil
+	}
+	var classified *classifiedError
+	if errors.As(err, &classified) {
+		return &classifiedError{
+			sentinel: classified.sentinel, cause: withoutReply(classified.cause), message: classified.message,
+		}
+	}
+	var status *imap.Error
+	if errors.As(err, &status) {
+		return &imap.Error{Type: status.Type, Code: knownCode(status.Code)}
+	}
+	if reply := replyOf(err); reply != nil {
+		return &textproto.Error{Code: reply.Code, Msg: enhancedCode(reply)}
+	}
+	if asProviderError(err) != nil {
+		return err
+	}
+	if cause := unverified(err); cause != nil {
+		return cause
+	}
+	for _, own := range []error{
+		context.Canceled, context.DeadlineExceeded, io.EOF, io.ErrUnexpectedEOF, net.ErrClosed,
+	} {
+		if errors.Is(err, own) {
+			return own
+		}
+	}
+	if netErr := asNetError(err); netErr != nil {
+		return netErr
+	}
+	return errReplyLeftOut
+}
+
+// errReplyLeftOut stands for a cause withoutReply dropped.
+var errReplyLeftOut = errors.New("imap: the cause is left out, since a server's words may repeat the password")
+
+// knownCode is a response code this client knows, or none: a server may write
+// anything where a code goes.
+func knownCode(code imap.ResponseCode) imap.ResponseCode {
+	upper := imap.ResponseCode(strings.ToUpper(string(code)))
+	if slices.Contains(knownCodes, upper) {
+		return upper
+	}
 	return ""
+}
+
+// knownCodes are the response codes of RFC 3501, 4469, 5530 and 9051 a server
+// may refuse a command of this client's with.
+var knownCodes = []imap.ResponseCode{
+	imap.ResponseCodeAlert, imap.ResponseCodeAlreadyExists, imap.ResponseCodeAuthenticationFailed,
+	imap.ResponseCodeAuthorizationFailed, imap.ResponseCodeBadCharset, imap.ResponseCodeCannot,
+	imap.ResponseCodeClientBug, imap.ResponseCodeContactAdmin, imap.ResponseCodeCorruption,
+	imap.ResponseCodeExpired, imap.ResponseCodeHasChildren, imap.ResponseCodeInUse, imap.ResponseCodeLimit,
+	imap.ResponseCodeNonExistent, imap.ResponseCodeNoPerm, imap.ResponseCodeOverQuota, imap.ResponseCodeParse,
+	imap.ResponseCodePrivacyRequired, "READ-ONLY", imap.ResponseCodeServerBug, imap.ResponseCodeTooBig,
+	imap.ResponseCodeTryCreate, imap.ResponseCodeUnavailable,
 }
 
 // statusOf is the server's status line in err, as a cause for wrap, or nil.

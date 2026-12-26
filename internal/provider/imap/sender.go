@@ -185,7 +185,13 @@ func (s *Sender) submit(ctx context.Context, out provider.Outgoing, wire *wireCo
 			//nolint:errcheck // abandoning a connection that failed to set up
 			_ = conn.Close()
 		}
-		return "", classifySetup(err)
+		err = classifySetup(err)
+		if !s.cfg.Credentials.UsesOAuth() {
+			// AUTH carries the password in base64, and a server may repeat
+			// the command it refuses.
+			err = withoutReply(err)
+		}
+		return "", err
 	}
 	defer func() {
 		if !c.HasConnection() {
@@ -643,29 +649,24 @@ func bracket(id string) string {
 // classifySetup maps a failure to connect, secure the connection or sign in
 // onto the provider vocabulary. Nothing of the message was sent.
 func classifySetup(err error) error {
-	var (
-		verify    *tls.CertificateVerificationError
-		unknownCA x509.UnknownAuthorityError
-		hostname  x509.HostnameError
-		invalid   x509.CertificateInvalidError
-		notTLS    tls.RecordHeaderError
-	)
-	lower := strings.ToLower(err.Error())
+	reply := replyOf(err)
+	// go-mail says some of these only in words. They are its own only when
+	// no reply of the server's is in them.
+	says := func(words string) bool {
+		return reply == nil && strings.Contains(strings.ToLower(err.Error()), words)
+	}
 	switch {
-	case errors.As(err, &verify), errors.As(err, &unknownCA), errors.As(err, &hostname), errors.As(err, &invalid),
-		errors.As(err, &notTLS):
-		// A certificate that does not verify, or a port that does not
-		// speak TLS: a configuration, or somebody in the middle. Neither
-		// passes by waiting, and the credential never left.
+	case unverified(err) != nil:
+		// A configuration, or somebody in the middle. Neither passes by
+		// waiting, and the credential never left.
 		return wrap(provider.ErrInsecure, err, "the server could not be verified over TLS")
 	case errors.Is(err, gomailsmtp.ErrUnencrypted), errors.Is(err, gomailsmtp.ErrWrongHostname),
-		strings.Contains(lower, "does not support starttls"):
+		says("does not support starttls"):
 		return wrap(provider.ErrInsecure, err, "the server would not encrypt the connection")
 	case errors.Is(err, errNoPasswordMechanism), errors.Is(err, gomail.ErrXOauth2AuthNotSupported),
-		strings.Contains(lower, "does not support smtp auth"):
+		says("does not support smtp auth"):
 		return wrap(provider.ErrAuthUnsupported, err, "the server offers no sign-in this account can use")
 	}
-	reply := replyOf(err)
 	switch {
 	case reply == nil:
 		return classify(err, nil)
@@ -675,6 +676,31 @@ func classifySetup(err error) error {
 		return wrap(provider.ErrAuthFailed, err, "the server rejected the credentials")
 	}
 	return classifyReply(reply, err, "the server refused the connection")
+}
+
+// unverified is the failure in err to verify a server over TLS — a certificate
+// that does not verify, or a port that does not speak TLS — or nil.
+func unverified(err error) error {
+	var (
+		verify    *tls.CertificateVerificationError
+		unknownCA x509.UnknownAuthorityError
+		hostname  x509.HostnameError
+		invalid   x509.CertificateInvalidError
+		notTLS    tls.RecordHeaderError
+	)
+	switch {
+	case errors.As(err, &verify):
+		return verify
+	case errors.As(err, &unknownCA):
+		return unknownCA
+	case errors.As(err, &hostname):
+		return hostname
+	case errors.As(err, &invalid):
+		return invalid
+	case errors.As(err, &notTLS):
+		return notTLS
+	}
+	return nil
 }
 
 // smtpAuthDisabled is Microsoft 365 saying SMTP AUTH is off for the tenant or

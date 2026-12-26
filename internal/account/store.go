@@ -502,8 +502,9 @@ func (r *Repository) createWithPassword(ctx context.Context, a Account, linker s
 // create is Create with a check run first in its transaction, under ctx,
 // the write's own context, and then after the account's insert, both in that
 // transaction; nil runs nothing.
-// What then journals is published after the commit, and the account it
-// returns is in the state then left it in.
+// then stores the account's first credential, so the account returned has
+// connected, in the state then left it in; what then journals is published
+// after the commit.
 //
 // key, when not nil, is the mailbox's first key pair and its linker's grant,
 // which the browser that links it made (docs/key-scheme.md sections 8 and
@@ -605,6 +606,7 @@ func (r *Repository) create(ctx context.Context, a Account, linker string, key *
 			return err
 		}
 		a.State, err = currentStateTx(ctx, tx, a.ID)
+		a.Connected = true
 		return err
 	})
 	if err != nil {
@@ -1432,9 +1434,12 @@ type PendingFlow struct {
 const pendingColumns = `state, account_id, coalesce(owner_user_id, ''), flow, pkce_verifier, redirect_uri,
 	device_code, expires_at`
 
-// SaveFlow records a flow in progress.
+// SaveFlow records a flow in progress, in the place of any its account had.
 func (r *Repository) SaveFlow(ctx context.Context, f PendingFlow) error {
 	return r.store.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_pending WHERE account_id = ?`, f.AccountID); err != nil {
+			return fmt.Errorf("account: drop pending flows: %w", err)
+		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO oauth_pending(state, account_id, owner_user_id, flow, pkce_verifier, redirect_uri,
 			 device_code, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1514,44 +1519,33 @@ func scanFlow(row scanner) (PendingFlow, error) {
 	return f, nil
 }
 
-// DeleteFlows drops every flow an account has in progress, when a new one
-// replaces them.
-func (r *Repository) DeleteFlows(ctx context.Context, accountID string) error {
-	return r.store.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_pending WHERE account_id = ?`, accountID); err != nil {
-			return fmt.Errorf("account: drop pending flows: %w", err)
-		}
-		return nil
-	})
-}
-
-// SweepFlows removes expired flows and returns the accounts they belonged
-// to, which the caller records as failed: an attempt that simply ran out of
-// time is the most common way consent fails, and a web flow has nothing else
-// waiting on it that would notice.
-func (r *Repository) SweepFlows(ctx context.Context) ([]string, error) {
-	var accounts []string
+// sweepFlows removes expired flows and returns them, which the caller records
+// as failed: an attempt that simply ran out of time is the most common way
+// consent fails, and a web flow has nothing else waiting on it that would
+// notice.
+func (r *Repository) sweepFlows(ctx context.Context) ([]attempt, error) {
+	var expired []attempt
 	err := r.store.Write(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx,
-			`DELETE FROM oauth_pending WHERE expires_at < ? RETURNING account_id`, r.now().Unix())
+			`DELETE FROM oauth_pending WHERE expires_at < ? RETURNING account_id, state`, r.now().Unix())
 		if err != nil {
 			return fmt.Errorf("account: sweep pending flows: %w", err)
 		}
 		//nolint:errcheck // read to the end below; a close failure changes nothing
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
+			var a attempt
+			if err := rows.Scan(&a.accountID, &a.state); err != nil {
 				return fmt.Errorf("account: sweep pending flows: %w", err)
 			}
-			accounts = append(accounts, id)
+			expired = append(expired, a)
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("account: sweep pending flows: %w", err)
 		}
 		return nil
 	})
-	return accounts, err
+	return expired, err
 }
 
 // SaveGrant stores the token a consent produced, which client issued it, and
@@ -1690,6 +1684,98 @@ func (r *Repository) replacePassword(ctx context.Context, id, password string,
 // what is its own: a failed re-consent must not stop an account that works,
 // and a failure arriving late must not undo a success that got there first.
 func (r *Repository) Transition(ctx context.Context, id string, from []State, to State, reason string) (bool, error) {
+	return r.transition(ctx, id, from, to, reason, nil)
+}
+
+// failAttempt moves an account whose consent attempt failed from pending_auth
+// to error, unless the account waits for a newer one: whoever records a
+// failure has taken its own attempt's row first, so a row still there is an
+// attempt started since, and newest says whether one was started and taken
+// since. Both are read in the transaction that moves the account, so an
+// attempt starting meanwhile is seen or comes after, and then puts the account
+// back to pending_auth itself (StartAuth). A removed account is left as it
+// was, as a grant that finishes after the removal leaves it (SaveGrant): its
+// recovery says that it has to be authorized again.
+func (r *Repository) failAttempt(ctx context.Context, id, reason string, newest func() bool) (bool, error) {
+	return r.transition(ctx, id, []State{StatePendingAuth}, StateError, reason,
+		func(ctx context.Context, tx *sql.Tx) (bool, error) {
+			var waits bool
+			if err := tx.QueryRowContext(ctx, `SELECT a.removed_at = 0
+				  AND NOT EXISTS (SELECT 1 FROM oauth_pending p WHERE p.account_id = a.id)
+				FROM accounts a WHERE a.id = ?`, id).Scan(&waits); err != nil {
+				return false, fmt.Errorf("account: read whether another attempt is open: %w", err)
+			}
+			return waits && newest(), nil
+		})
+}
+
+// endInterruptedAttempts moves every live account that connected once, waits
+// in pending_auth and has no attempt open to error, for the reason of an
+// attempt that expired, and returns them. One that never connected is left as
+// it is: added by its address, that is how it looks before anybody starts an
+// attempt.
+func (r *Repository) endInterruptedAttempts(ctx context.Context) ([]string, error) {
+	var (
+		ids []string
+		evs []events.Event
+	)
+	err := r.store.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		ids, evs, err = r.endInterruptedTx(ctx, tx, "")
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) > 0 {
+		r.committed(evs, ids...)
+	}
+	return ids, nil
+}
+
+// endInterruptedTx is endInterruptedAttempts inside tx, for the account id
+// alone unless it is empty. The events are the caller's to publish.
+func (r *Repository) endInterruptedTx(ctx context.Context, tx *sql.Tx, id string) ([]string, []events.Event, error) {
+	at := r.now()
+	now := at.Unix()
+	rows, err := tx.QueryContext(ctx,
+		`UPDATE accounts AS a SET state = ?1, state_reason = ?2, state_changed_at = ?3, updated_at = ?3
+		  WHERE a.state = ?4 AND a.removed_at = 0 AND ?5 IN ('', a.id)
+		    AND EXISTS (SELECT 1 FROM credentials c WHERE c.account_id = a.id)
+		    AND NOT EXISTS (SELECT 1 FROM oauth_pending p WHERE p.account_id = a.id)
+		  RETURNING id`, string(StateError), ReasonExpired, now, string(StatePendingAuth), id)
+	if err != nil {
+		return nil, nil, fmt.Errorf("account: end the interrupted attempts: %w", err)
+	}
+	//nolint:errcheck // read to the end below; a close failure changes nothing
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var ended string
+		if err := rows.Scan(&ended); err != nil {
+			return nil, nil, fmt.Errorf("account: end the interrupted attempts: %w", err)
+		}
+		ids = append(ids, ended)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("account: end the interrupted attempts: %w", err)
+	}
+	var evs []events.Event
+	for _, ended := range ids {
+		ev, err := r.journalState(ctx, tx, ended, StatePendingAuth, StateError, ReasonExpired, at)
+		if err != nil {
+			return nil, nil, err
+		}
+		evs = append(evs, ev...)
+	}
+	return ids, evs, nil
+}
+
+// transition is Transition, asking may, when it is not nil, inside its
+// transaction, and moving nothing when it says no.
+func (r *Repository) transition(ctx context.Context, id string, from []State, to State, reason string,
+	may func(context.Context, *sql.Tx) (bool, error),
+) (bool, error) {
 	if len(from) == 0 {
 		return false, nil
 	}
@@ -1714,6 +1800,11 @@ func (r *Repository) Transition(ctx context.Context, id string, from []State, to
 			if s == previous {
 				allowed = true
 				break
+			}
+		}
+		if allowed && may != nil {
+			if allowed, err = may(ctx, tx); err != nil {
+				return err
 			}
 		}
 		if !allowed {

@@ -13,6 +13,10 @@ import (
 // when the server says to try later: tests cannot wait the real 55 s.
 func SetSendRetryForTest(s *Service, waits ...time.Duration) { s.sendRetry = waits }
 
+// SetReadBackForTest sets how long each step of reading a mailbox back after
+// its write may take: a test that holds the reads would wait it out.
+func SetReadBackForTest(s *Service, d time.Duration) { s.readBack = d }
+
 // SignInExternalMeanwhileForTest is SignInExternal with meanwhile run
 // between the write that applies an existing person's document and the
 // sign-in's own: what a test needs to reach that moment.

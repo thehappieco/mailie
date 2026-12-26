@@ -1487,11 +1487,11 @@ fails, `state_reason` is one of these fixed texts, never the provider's:
 | `state_reason` | When |
 |---|---|
 | `consent was declined` | the person declined on the provider's page |
-| `the authorization attempt expired` | nobody came back within 10 minutes |
+| `the authorization attempt expired` | nobody came back within 10 minutes; or, of a mailbox that had connected, the server stopped, or the mailbox was removed and later recovered, while it was being authorized again |
 | `the provider refused the authorization` | the provider did not exchange the code |
 | `the provider issued no refresh token` | the grant came without one |
 | `the provider did not grant access to the mailbox` | the granted scope does not cover the mailbox |
-| `the mail server refused this authorization for the mailbox` | IMAP refused the new token, even after a refresh |
+| `the mail server refused this authorization for the mailbox` | IMAP refused the new token, even after a refresh, or is turned off for the account |
 | `the provider rejected this server's OAuth client` | a wrong or expired client id or secret |
 | `the OAuth client that authorized this account is not configured` | the client left the configuration |
 | `the authorization could not be completed` | anything else |
@@ -1504,7 +1504,9 @@ A mailbox that signs in with a password never leaves `active` for a refused logi
 
 Every failure a person sees because of the mail server (listing folders, finishing a consent,
 testing a password login) logs a `WARN` line with `account`, `provider`, `class` and the redacted
-`err` and `server` status line. Never a token, code or password.
+`err` and `server` status line. Never a token, code or password: for a mailbox that signs
+in with a password, `server` is only the status and a response code it knows, since a mail server may
+repeat the login.
 
 ## Sync and consent
 

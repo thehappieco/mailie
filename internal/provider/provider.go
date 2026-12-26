@@ -496,7 +496,9 @@ var (
 	// ErrNotConnected is Microsoft's "BAD User is authenticated but not
 	// connected": the credential was fine and the mailbox still refused.
 	// Usually IMAP disabled on the mailbox, a token for the wrong resource, or
-	// too many sessions. Long backoff; never a re-consent prompt.
+	// too many sessions. It is also any server refusing a sign-in because, in
+	// its own words, IMAP is turned off for the account. Long backoff; never a
+	// re-consent prompt.
 	ErrNotConnected = errors.New("provider: authenticated but not connected")
 	// ErrTooManyConnections is Gmail's connection cap, which counts every
 	// client the person runs, not just this one.
@@ -628,7 +630,9 @@ var classes = []struct {
 // ServerReply is what the server answered, word for word, when err carries
 // it: the status line of the command it refused, such as
 // "imap: NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)". Empty
-// otherwise. It is for a log line, beside Class, where the logger masks the
+// otherwise. For a mailbox that signs in with a password it is the status and
+// the response code alone, without the server's words, which may repeat the
+// password. It is for a log line, beside Class, where the logger masks the
 // addresses such lines can name; a caller is never shown it. Without it an
 // answer no classifier recognised reaches the log only as "the command
 // failed".

@@ -88,6 +88,12 @@ type Registry struct {
 	// two would each hold a listener and each get a say in the account's
 	// state.
 	waiting map[string]*waiter
+	// newest is the state of the last attempt started on each account since
+	// the daemon did, which alone may say how the account's authorization
+	// ended (fail). Written under attemptMu too, held from saving an attempt
+	// until it is the newest here. Taken before mu, never while holding it.
+	newest    map[string]string
+	attemptMu sync.Mutex
 
 	// ownerCheck is who may still have something stored for them; see
 	// CheckOwnersWith. Guarded by mu.
@@ -208,6 +214,7 @@ func NewRegistry(ctx context.Context, repo *Repository, opts RegistryOptions) *R
 		mailboxes:       map[string]provider.Mailbox{},
 		sources:         map[string]*tokenSource{},
 		waiting:         map[string]*waiter{},
+		newest:          map[string]string{},
 		linkTakeTimeout: LinkTakeTimeout,
 		proofWaits:      proofWaits,
 	}
@@ -469,7 +476,7 @@ type AddRequest struct {
 // person can retry; a consent flow with nothing behind it is not.
 func (r *Registry) Add(ctx context.Context, req AddRequest) (Account, *AuthFlow, error) {
 	if _, err := mail.ParseAddress(req.Email); err != nil {
-		return Account{}, nil, fmt.Errorf("account: %q is not a valid email address", req.Email)
+		return Account{}, nil, errors.New("account: that is not a valid email address")
 	}
 	kind := req.Provider
 	if kind == "" {
@@ -716,10 +723,11 @@ func (r *Registry) savePassword(ctx context.Context, accountID, password string,
 
 // StartAuth begins or restarts consent for an account.
 //
-// A new attempt replaces whatever attempt the account had: its listener or
-// poll is stopped and its pending row dropped, so exactly one flow at a time
-// decides where the account stands. owner is who is starting it — empty for
-// an instance key — and is the only caller the redirect will be accepted from.
+// A new attempt replaces whatever attempt the account had, once it is under
+// way: its listener or poll is stopped and its pending row dropped, so exactly
+// one flow at a time decides where the account stands, and one that could not
+// start leaves the other as it was. owner is who is starting it — empty for an
+// instance key — and is the only caller the redirect will be accepted from.
 func (r *Registry) StartAuth(ctx context.Context, accountID string, kind FlowKind, owner string) (*AuthFlow, error) {
 	a, err := r.repo.Get(ctx, accountID)
 	if err != nil {
@@ -734,9 +742,6 @@ func (r *Registry) StartAuth(ctx context.Context, accountID string, kind FlowKin
 
 	state, err := randomState()
 	if err != nil {
-		return nil, err
-	}
-	if err := r.supersede(ctx, accountID); err != nil {
 		return nil, err
 	}
 
@@ -783,12 +788,15 @@ func (r *Registry) startWebFlow(ctx context.Context, a Account, state, owner str
 	flow.Kind = FlowWeb
 	flow.ExpiresAt = r.repo.now().Add(flowTTL)
 
-	if err := r.repo.SaveFlow(ctx, PendingFlow{
+	if err := r.open(ctx, PendingFlow{
 		State: state, AccountID: a.ID, OwnerUserID: owner, Flow: FlowWeb, Verifier: flow.Verifier,
 		RedirectURI: redirect, ExpiresAt: flow.ExpiresAt,
 	}); err != nil {
 		return nil, err
 	}
+	// Whatever the daemon was completing by itself is an attempt this one
+	// replaced.
+	r.stopWaiting(a.ID)
 	return flow, nil
 }
 
@@ -819,7 +827,7 @@ func (r *Registry) startBrowserFlow(ctx context.Context, a Account, kind FlowKin
 	flow.Kind = kind
 	flow.ExpiresAt = r.repo.now().Add(flowTTL)
 
-	if err := r.repo.SaveFlow(ctx, PendingFlow{
+	if err := r.open(ctx, PendingFlow{
 		State: state, AccountID: a.ID, OwnerUserID: owner, Flow: kind, Verifier: flow.Verifier,
 		RedirectURI: redirect, ExpiresAt: flow.ExpiresAt,
 	}); err != nil {
@@ -873,12 +881,12 @@ func (r *Registry) awaitLoopback(ctx context.Context, accountID, state string, l
 		result.outcome <- err
 		return
 	case err != nil:
-		r.fail(ctx, accountID, err)
+		r.fail(ctx, accountID, state, err)
 		result.outcome <- err
 		return
 	}
 	if result.err != nil {
-		r.fail(ctx, accountID, result.err)
+		r.fail(ctx, accountID, state, result.err)
 		result.outcome <- result.err
 		return
 	}
@@ -911,7 +919,7 @@ func (r *Registry) startDeviceFlow(ctx context.Context, a Account, state, owner 
 		wait = time.Until(flow.ExpiresAt)
 	}
 
-	if err := r.repo.SaveFlow(ctx, PendingFlow{
+	if err := r.open(ctx, PendingFlow{
 		State: state, AccountID: a.ID, OwnerUserID: owner, Flow: FlowDevice,
 		DeviceCode: flow.DeviceCode, ExpiresAt: flow.ExpiresAt,
 	}); err != nil {
@@ -948,7 +956,7 @@ func (r *Registry) awaitDevice(ctx context.Context, accountID, state string, con
 		if _, takeErr := r.repo.TakeFlow(ctx, state); errors.Is(takeErr, ErrNotFound) {
 			return
 		}
-		r.fail(ctx, accountID, err)
+		r.fail(ctx, accountID, state, err)
 		return
 	}
 	pending, err := r.repo.TakeFlow(ctx, state)
@@ -959,21 +967,21 @@ func (r *Registry) awaitDevice(ctx context.Context, accountID, state string, con
 	}
 	a, err := r.repo.Get(ctx, pending.AccountID)
 	if err != nil {
-		r.fail(ctx, accountID, err)
+		r.fail(ctx, accountID, state, err)
 		return
 	}
 	if token, err = r.checkGrant(ctx, a, config, token); err != nil {
-		r.fail(ctx, accountID, err)
+		r.fail(ctx, accountID, state, err)
 		return
 	}
 	if err := r.storeGrant(ctx, a, token, ClientInstalled, pending.OwnerUserID); err != nil {
-		r.fail(ctx, accountID, err)
+		r.fail(ctx, accountID, state, err)
 	}
 }
 
 // launch runs an attempt the daemon completes by itself, on a context of the
 // daemon's that ends after wait, and registers it so it can be stopped. An
-// attempt the account already had is cancelled: there is only ever one.
+// attempt the account already had is stopped: there is only ever one.
 //
 // wait is a span, not the instant the flow's row expires at: that instant is
 // on the registry's clock, which a test may hold still, and a deadline read
@@ -987,9 +995,7 @@ func (r *Registry) launch(accountID, state string, wait time.Duration, run func(
 	previous := r.waiting[accountID]
 	r.waiting[accountID] = w
 	r.mu.Unlock()
-	if previous != nil {
-		previous.cancel()
-	}
+	previous.stop()
 
 	go func() {
 		defer func() {
@@ -1043,10 +1049,18 @@ func (w *waiter) stop() {
 	}
 }
 
-// supersede ends an account's current attempt before a new one starts.
-func (r *Registry) supersede(ctx context.Context, accountID string) error {
-	r.stopWaiting(accountID)
-	return r.repo.DeleteFlows(ctx, accountID)
+// open saves a new attempt in the place of any the account had, and from then
+// on only this one's failure is the account's (fail).
+func (r *Registry) open(ctx context.Context, f PendingFlow) error {
+	r.attemptMu.Lock()
+	defer r.attemptMu.Unlock()
+	if err := r.repo.SaveFlow(ctx, f); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.newest[f.AccountID] = f.State
+	r.mu.Unlock()
+	return nil
 }
 
 // PendingFlow reads a flow for the caller completing it, without consuming
@@ -1057,7 +1071,7 @@ func (r *Registry) PendingFlow(ctx context.Context, state, owner string) (Pendin
 	if errors.Is(err, ErrFlowExpired) {
 		// Expired is final: take it, so the account says so.
 		if _, takeErr := r.repo.TakeOwnedFlow(ctx, state, owner); !errors.Is(takeErr, ErrNotFound) {
-			r.fail(ctx, pending.AccountID, err)
+			r.fail(ctx, pending.AccountID, pending.State, err)
 		}
 	}
 	return pending, err
@@ -1079,7 +1093,7 @@ func (r *Registry) CompleteFlow(ctx context.Context, rd Redirect, owner string) 
 	pending, err := r.repo.TakeOwnedFlow(ctx, rd.State, owner)
 	switch {
 	case errors.Is(err, ErrFlowExpired):
-		r.fail(ctx, pending.AccountID, err)
+		r.fail(ctx, pending.AccountID, pending.State, err)
 		return Account{}, err
 	case err != nil:
 		return Account{}, err
@@ -1103,34 +1117,53 @@ func (r *Registry) CompleteFlow(ctx context.Context, rd Redirect, owner string) 
 func (r *Registry) finish(ctx context.Context, pending PendingFlow, rd Redirect) (Account, error) {
 	if rd.Error != "" {
 		err := rd.refusal()
-		r.fail(ctx, pending.AccountID, err)
+		r.fail(ctx, pending.AccountID, pending.State, err)
 		return Account{}, err
 	}
 	a, err := r.repo.Get(ctx, pending.AccountID)
 	if err != nil {
+		r.fail(ctx, pending.AccountID, pending.State, err)
 		return Account{}, err
 	}
 	client := pending.Flow.client()
 	config, err := r.clientConfig(a, client, pending.RedirectURI)
 	if err != nil {
-		r.fail(ctx, a.ID, err)
+		r.fail(ctx, a.ID, pending.State, err)
 		return Account{}, err
 	}
 	token, err := exchange(ctx, config, rd.Code, pending.Verifier)
 	r.hearExchange(a.Provider, client, err)
 	if err != nil {
-		r.fail(ctx, a.ID, err)
+		r.fail(ctx, a.ID, pending.State, err)
 		return Account{}, err
 	}
 	token, err = r.checkGrant(ctx, a, config, token)
 	if err != nil {
-		r.fail(ctx, a.ID, err)
+		r.fail(ctx, a.ID, pending.State, err)
 		return Account{}, err
 	}
 	if err := r.storeGrant(ctx, a, token, client, pending.OwnerUserID); err != nil {
+		r.fail(ctx, a.ID, pending.State, err)
 		return Account{}, err
 	}
-	return r.repo.Get(ctx, a.ID)
+	return r.granted(ctx, a, client)
+}
+
+// granted reads an account back once its new grant is stored. The grant is
+// there whatever the read does, so a read that fails, but for an account
+// removed meanwhile, answers a as the write left it: active, for no reason
+// but its grant, which client issued. Under a time of its own: the finish may
+// have spent its whole time by now.
+func (r *Registry) granted(ctx context.Context, a Account, client string) (Account, error) {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+	defer cancel()
+	stored, err := r.repo.Get(readCtx, a.ID)
+	if err == nil || errors.Is(err, ErrNotFound) {
+		return stored, err
+	}
+	r.log.Warn("an authorization was stored, but reading its account back failed", "account", a.ID, "err", err)
+	a.State, a.StateReason, a.OAuthClient, a.Connected = StateActive, "", client, true
+	return a, nil
 }
 
 // grantCheckTimeout bounds proving a new grant opens its mailbox: dialing,
@@ -1222,7 +1255,8 @@ func (r *Registry) proveGrant(ctx context.Context, a Account, config *oauth2.Con
 	switch {
 	case err == nil:
 		return held.latest(), nil
-	case errors.Is(err, provider.ErrNeedsReauth), errors.Is(err, provider.ErrAuthFailed):
+	case errors.Is(err, provider.ErrNeedsReauth), errors.Is(err, provider.ErrAuthFailed),
+		errors.Is(err, provider.ErrNotConnected):
 		r.log.Warn("the mail server refused a new authorization; nothing is stored",
 			subject, id, "provider", a.ProviderName(), "class", provider.Class(err),
 			"err", err, "server", provider.ServerReply(err))
@@ -1285,28 +1319,48 @@ func (r *Registry) expire(accountID, state string) {
 	if _, err := r.repo.TakeFlow(ctx, state); errors.Is(err, ErrNotFound) {
 		return
 	}
-	r.fail(ctx, accountID, fmt.Errorf("%w before consent was given", ErrFlowExpired))
+	r.fail(ctx, accountID, state, fmt.Errorf("%w before consent was given", ErrFlowExpired))
 }
 
 // SweepFlows removes expired consent attempts and records each as failed,
 // and records as failed the links at the provider that ended without an
 // answer, each forgotten linkKeptAfter past its expiry (links.go).
 func (r *Registry) SweepFlows(ctx context.Context) error {
-	expired, err := r.repo.SweepFlows(ctx)
+	expired, err := r.repo.sweepFlows(ctx)
 	if err == nil {
-		for _, accountID := range expired {
-			r.fail(ctx, accountID, ErrFlowExpired)
+		for _, a := range expired {
+			r.fail(ctx, a.accountID, a.state, ErrFlowExpired)
 		}
 	}
 	return errors.Join(err, r.repo.sweepLinks(ctx))
 }
 
-// fail records a failed consent attempt on an account that was waiting for
-// it. Only pending_auth moves: an account that works keeps working when a
-// re-consent is declined, and one that already failed keeps its first reason.
+// EndInterruptedAttempts records as expired the consent attempts a daemon
+// that stopped in the middle of finishing them left behind: accounts that
+// connected before and still wait for an authorization no attempt is open
+// for, which nothing would ever move again. Once, at the start, before
+// anything can start an attempt or finish one.
+func (r *Registry) EndInterruptedAttempts(ctx context.Context) error {
+	ended, err := r.repo.endInterruptedAttempts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ended {
+		r.log.Warn("an authorization was interrupted when the server stopped; it has to be started again",
+			"account", id, "reason", ReasonExpired)
+	}
+	return nil
+}
+
+// fail records that the attempt with state failed, on an account that was
+// waiting for it. Only pending_auth moves: an account that works keeps working
+// when a re-consent is declined, and one that already failed keeps its first
+// reason. Nor does one whose authorization somebody started again while this
+// attempt was finishing: the newer one, finishing too or still open, is the
+// one that says how it ended (Repository.failAttempt).
 // A cancellation is not a failure — the attempt was replaced or removed on
 // purpose — and is not recorded.
-func (r *Registry) fail(ctx context.Context, accountID string, cause error) {
+func (r *Registry) fail(ctx context.Context, accountID, state string, cause error) {
 	if errors.Is(cause, context.Canceled) {
 		return
 	}
@@ -1315,7 +1369,14 @@ func (r *Registry) fail(ctx context.Context, accountID string, cause error) {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
 	reason := failureReason(cause)
-	moved, err := r.repo.Transition(writeCtx, accountID, []State{StatePendingAuth}, StateError, reason)
+	moved, err := r.repo.failAttempt(writeCtx, accountID, reason, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		// With none known, the attempt is from before the daemon started, and
+		// nobody has started another since.
+		newest, known := r.newest[accountID]
+		return !known || newest == state
+	})
 	if err != nil {
 		r.log.Error("recording a failed authorization failed", "account", accountID, "err", err)
 		return

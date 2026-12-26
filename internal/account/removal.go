@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/thehappieco/mailie/internal/events"
 	"github.com/thehappieco/mailie/internal/store"
 	"github.com/thehappieco/mailie/internal/workspace"
 )
@@ -155,12 +156,15 @@ func (r *Repository) remove(ctx context.Context, req *store.Request, id, actor s
 // index it kept, where its consent stands (store.ConsentStandsSQL), and off
 // otherwise; a hold the operator's turn-off put on a personal one is kept.
 // It comes back with everything it kept — credentials, index, key, consent,
-// and its readers who still qualify — and without what keys held on it. ErrNotFound for a mailbox nobody knows,
+// and its readers who still qualify — and without what keys held on it; one
+// removed while it waited to be authorized again says that it still has to be
+// (ReasonExpired). ErrNotFound for a mailbox nobody knows,
 // ErrNotRemoved for a live one, ErrRemovalOver once its 30 days are over,
 // workspace.ErrClosed in a closed team, and ErrNoReaderLeft for a team
 // mailbox nobody who could read it is left to read, now or once resumed.
 func (r *Repository) recoverRemoved(ctx context.Context, req *store.Request, id, actor string, check func(*sql.Tx) error) error {
 	at := r.now().UTC().Truncate(time.Second)
+	var evs []events.Event
 	err := r.store.WriteRequest(ctx, req, id, func(tx *sql.Tx) error {
 		var (
 			workspaceID, kind     string
@@ -200,6 +204,11 @@ func (r *Repository) recoverRemoved(ctx context.Context, req *store.Request, id,
 			WHERE id = ?3 AND removed_at <> 0`, at.Unix(), actor, id); err != nil {
 			return fmt.Errorf("account: recover: %w", err)
 		}
+		// An authorization it waited for when it was removed ended with the
+		// removal, and nothing else would ever say so.
+		if _, evs, err = r.endInterruptedTx(ctx, tx, id); err != nil {
+			return err
+		}
 		// A team mailbox syncs for its readers, and read passes only from
 		// someone who reads it: with none left, it is deleted for good and
 		// linked again instead. One a suspended person would read once
@@ -234,7 +243,7 @@ func (r *Repository) recoverRemoved(ctx context.Context, req *store.Request, id,
 	if err != nil {
 		return err
 	}
-	r.committed(nil, id)
+	r.committed(evs, id)
 	return nil
 }
 

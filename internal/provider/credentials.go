@@ -66,8 +66,9 @@ type Config struct {
 	// SpoolDir is where fetched sections are written before they are handed
 	// on, and where a message being sent is written out for the wire.
 	SpoolDir string
-	// DebugWriter tees the raw protocol. It carries the XOAUTH2 line, which is
-	// a live bearer token, so configuration refuses it outside development.
+	// DebugWriter tees the raw protocol, a login with a password left out. It
+	// carries the XOAUTH2 line, which is a live bearer token, so configuration
+	// refuses it outside development.
 	DebugWriter io.Writer
 	// AllowInsecureAuth permits authenticating over an unencrypted
 	// connection. Tests only: the in-process server speaks plain TCP.

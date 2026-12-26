@@ -706,11 +706,11 @@ func TestAPasswordAccountIsTestedBeforeItIsSaved(t *testing.T) {
 	if service.CodeOf(refusedErr) != service.CodeBadRequest || !strings.Contains(service.MessageOf(refusedErr), "refused") {
 		t.Errorf("a wrong password: %v", refusedErr)
 	}
-	// The server's own words did cross the wire and sit in the error chain,
-	// for a debug log; that is what makes the leak check below mean
-	// something.
-	if !chainQuotes(refusedErr, "LOGIN failed") {
-		t.Errorf("the fake server's refusal text never reached the provider: %v", refusedErr)
+	// The refusal is the server's, and its status is what is left of it: the
+	// words that came with it, which may repeat the password, are in no error
+	// a log line could open.
+	if !chainQuotes(refusedErr, "imap: NO") || chainQuotes(refusedErr, "LOGIN failed") {
+		t.Errorf("the error keeps more than the status of the server's refusal, or not even that: %v", refusedErr)
 	}
 
 	closed, err := net.Listen("tcp", "127.0.0.1:0")

@@ -81,7 +81,7 @@ export function linkReasonText(link: LinkFacts): string | undefined {
       }
     case REASON_MAILBOX_REFUSED:
       return google
-        ? t('Gmail’s server did not accept this account, so nothing was connected. A Google account without Gmail cannot be connected.')
+        ? t('Gmail’s server did not accept this account, so nothing was connected. A Google account without Gmail cannot be connected. If it has Gmail, check that IMAP is turned on for it.')
         : t('Microsoft’s mail server did not accept this account, so nothing was connected. Check that it has an Outlook or Exchange mailbox with IMAP turned on, or enter the mailbox’s address instead.')
     case REASON_NO_ADDRESS:
       return google
@@ -116,9 +116,9 @@ export function reasonText(account: ReasonFacts): string | undefined {
     case REASON_MAILBOX_REFUSED:
     case REASON_TOKEN_REJECTED:
       switch (account.provider) {
-        case 'gmail': return t('The mail server refused this authorization. Try again and choose the account {email} on Google’s sign-in screen.', { email: account.email })
+        case 'gmail': return t('The mail server refused this authorization. Try again and choose the account {email} on Google’s sign-in screen. If you already did, check that IMAP is turned on for this mailbox.', { email: account.email })
         case 'microsoft': return t('The mail server refused this authorization. Try again and choose the account {email} on Microsoft’s sign-in screen. If you already did, check that IMAP is turned on for this mailbox.', { email: account.email })
-        default: return t('The mail server refused this authorization. Try again and choose the account {email} on the provider’s sign-in screen.', { email: account.email })
+        default: return t('The mail server refused this authorization. Try again and choose the account {email} on the provider’s sign-in screen. If you already did, check that IMAP is turned on for this mailbox.', { email: account.email })
       }
     case REASON_UNPROVED:
       return t('The mail server could not be reached to check this authorization, so nothing was kept. Try again in a moment.')

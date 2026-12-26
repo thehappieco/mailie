@@ -34,6 +34,36 @@ type fakeSubmission struct {
 	mu       sync.Mutex
 	auths    []string // the mechanism of every AUTH, with whether it came over TLS
 	messages int
+	// refusal, when it is set, is what every AUTH is refused with, followed by
+	// the command itself, which refused keeps.
+	refusal string
+	refused string
+}
+
+// refuseAuth refuses every AUTH from now on with answer, the command repeated
+// after it.
+func (f *fakeSubmission) refuseAuth(answer string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refusal = answer
+}
+
+// refusedAuth is the last AUTH refused, as it was received.
+func (f *fakeSubmission) refusedAuth() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refused
+}
+
+// refuses is the answer to an AUTH it refuses, or "".
+func (f *fakeSubmission) refuses(line string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.refusal == "" {
+		return ""
+	}
+	f.refused = line
+	return f.refusal + " " + line
 }
 
 func (f *fakeSubmission) record(auth string) {
@@ -131,6 +161,10 @@ func (f *fakeSubmission) serve(conn net.Conn, mode submissionTLS, config *tls.Co
 		case "AUTH":
 			mechanism, initial, _ := strings.Cut(rest, " ")
 			f.record(mechanism + " tls=" + strconv.FormatBool(overTLS))
+			if refusal := f.refuses(line); refusal != "" {
+				say(refusal)
+				continue
+			}
 			if initial == "" {
 				say("334 ")
 				if _, err := r.ReadLine(); err != nil {

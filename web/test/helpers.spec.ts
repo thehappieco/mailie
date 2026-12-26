@@ -124,7 +124,7 @@ describe('account states', () => {
   })
   it('say what to do when the provider or the mail server refused the grant, on the card and in the sheet', () => {
     const refused = account({ email: 'ana@gmail.example', state: 'needs_reauth', state_reason: REASON_MAILBOX_REFUSED })
-    expect(stateDetail(refused)).toBe('The mail server refused this authorization. Try again and choose the account ana@gmail.example on Google’s sign-in screen.')
+    expect(stateDetail(refused)).toBe('The mail server refused this authorization. Try again and choose the account ana@gmail.example on Google’s sign-in screen. If you already did, check that IMAP is turned on for this mailbox.')
     expect(needsAuthorization(refused)).toBe(true)
     const notGranted = account({ state: 'error', state_reason: REASON_NOT_GRANTED })
     expect(stateDetail(notGranted)).toBe('Google did not give Mailie access to this mailbox. Try again and, on Google’s screen, allow access to Gmail (tick the box if one is shown).')
@@ -164,9 +164,9 @@ describe('the reasons the console explains itself', () => {
     { provider: 'gmail', state_reason: REASON_NOT_GRANTED, en: 'Google did not give Mailie access to this mailbox. Try again and, on Google’s screen, allow access to Gmail (tick the box if one is shown).' },
     { provider: 'microsoft', state_reason: REASON_NOT_GRANTED, en: 'Microsoft did not give Mailie access to this mailbox. Try again and accept every permission on Microsoft’s screen. For a work or school account, an administrator may have to allow Mailie first.' },
     { provider: 'imap', state_reason: REASON_NOT_GRANTED, en: 'The provider did not give Mailie access to this mailbox. Try again and allow access to the mailbox on the provider’s screen.' },
-    { provider: 'gmail', state_reason: REASON_MAILBOX_REFUSED, en: 'The mail server refused this authorization. Try again and choose the account ana@example.test on Google’s sign-in screen.' },
+    { provider: 'gmail', state_reason: REASON_MAILBOX_REFUSED, en: 'The mail server refused this authorization. Try again and choose the account ana@example.test on Google’s sign-in screen. If you already did, check that IMAP is turned on for this mailbox.' },
     { provider: 'microsoft', state_reason: REASON_MAILBOX_REFUSED, en: 'The mail server refused this authorization. Try again and choose the account ana@example.test on Microsoft’s sign-in screen. If you already did, check that IMAP is turned on for this mailbox.' },
-    { provider: 'imap', state_reason: REASON_MAILBOX_REFUSED, en: 'The mail server refused this authorization. Try again and choose the account ana@example.test on the provider’s sign-in screen.' },
+    { provider: 'imap', state_reason: REASON_MAILBOX_REFUSED, en: 'The mail server refused this authorization. Try again and choose the account ana@example.test on the provider’s sign-in screen. If you already did, check that IMAP is turned on for this mailbox.' },
   ] as const
 
   it('are fixed strings the daemon writes, matched exactly', () => {
@@ -242,7 +242,7 @@ describe('the reasons the console explains itself', () => {
   it('are in Portuguese what the person reads in the console', () => {
     locale.value = 'pt'
     expect(reasonText(account({ state: 'error', state_reason: REASON_NOT_GRANTED }))).toBe('O Google não deu ao Mailie acesso a esta caixa de email. Tente novamente e, na tela do Google, permita o acesso ao Gmail (marque a caixa, se aparecer uma).')
-    expect(reasonText(account({ email: 'ana@gmail.example', state: 'needs_reauth', state_reason: REASON_MAILBOX_REFUSED }))).toBe('O servidor de email recusou esta autorização. Tente novamente e escolha a conta ana@gmail.example na tela de acesso do Google.')
+    expect(reasonText(account({ email: 'ana@gmail.example', state: 'needs_reauth', state_reason: REASON_MAILBOX_REFUSED }))).toBe('O servidor de email recusou esta autorização. Tente novamente e escolha a conta ana@gmail.example na tela de acesso do Google. Se você já fez isso, verifique se o IMAP está ativado para esta caixa de email.')
   })
 })
 

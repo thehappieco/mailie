@@ -5,9 +5,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -87,15 +89,15 @@ func (m *Mailbox) Open(ctx context.Context, role provider.Role) (provider.Sessio
 func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh bool) (provider.Session, error) {
 	events := make(chan provider.IdleEvent, idleEventBuffer)
 	sess := &session{
-		role:    role,
-		profile: m.profile,
-		spool:   m.cfg.SpoolDir,
-		events:  events,
+		role:     role,
+		profile:  m.profile,
+		spool:    m.cfg.SpoolDir,
+		password: !m.cfg.Credentials.UsesOAuth(),
+		events:   events,
 	}
 
 	options := &imapclient.Options{
-		TLSConfig:   m.tlsConfig(),
-		DebugWriter: m.cfg.DebugWriter,
+		TLSConfig: m.tlsConfig(),
 		// Without this, a subject encoded in anything but UTF-8 arrives as
 		// mojibake and stays that way in the index.
 		WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader},
@@ -103,6 +105,10 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 		// check when the account was added and resolves somewhere private now
 		// is still refused.
 		Dialer: &net.Dialer{Timeout: dialTimeout, Control: m.cfg.DialControl},
+	}
+	if m.cfg.DebugWriter != nil {
+		sess.trace = &trace{to: m.cfg.DebugWriter}
+		options.DebugWriter = sess.trace
 	}
 	if role == provider.RoleIdle {
 		options.UnilateralDataHandler = sess.unilateralHandler()
@@ -114,16 +120,46 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 	}
 	sess.client = client
 
-	if err := m.authenticate(ctx, sess, forceRefresh); err != nil {
-		// Never reuse a connection that failed to authenticate: it may be
-		// sitting mid-exchange, and the next command would be read as a SASL
+	// Nobody else holds this connection yet, so a caller that gives up has
+	// it closed at once instead of waiting for the server's answer, which
+	// run would do for a connection other callers share. It is also what
+	// ends the CAPABILITY go-imap sends on its own.
+	stop := context.AfterFunc(ctx, func() {
+		//nolint:errcheck // the end of the context is what gets reported
+		_ = client.Close()
+	})
+	err = m.authenticate(ctx, sess, forceRefresh)
+	if err == nil {
+		err = m.negotiate(ctx, sess)
+	}
+	if !stop() && err == nil {
+		err = wrap(provider.ErrConnClosed, ctx.Err(), "the request was cancelled")
+	}
+	if err != nil {
+		// Never reuse a connection that failed to open: it may be sitting
+		// mid-exchange, and the next command would be read as a SASL
 		// response.
-		//nolint:errcheck // the authentication error is the one to report
+		//nolint:errcheck // what failed is the error to report
 		_ = client.Close()
 		return nil, err
 	}
+	return sess, nil
+}
 
-	sess.caps = capsFrom(client.Caps())
+// negotiate asks the server what it can do, once signed in, and enables the
+// one thing this client enables. Bounded as the login is: a server that takes
+// the login and then says nothing would otherwise hold the caller, and the
+// account's connection with it, for as long as the socket stayed open.
+func (m *Mailbox) negotiate(ctx context.Context, sess *session) error {
+	var caps imap.CapSet
+	err := sess.runOpening(ctx, func() (err error) {
+		caps, err = sess.capabilities()
+		return err
+	})
+	if err != nil {
+		return sess.classify(err)
+	}
+	sess.caps = capsFrom(caps)
 
 	// UTF8=ACCEPT, and only that, when the server offers it.
 	//
@@ -142,14 +178,28 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 	// fixes the names and leaves expunge reporting alone.
 	//
 	// Nothing else is ever enabled. QRESYNC is the other route to VANISHED.
-	if client.Caps().Has(imap.CapUTF8Accept) {
-		if _, err := client.Enable(imap.CapUTF8Accept).Wait(); err != nil {
-			//nolint:errcheck // the enable error is the one to report
-			_ = client.Close()
-			return nil, classify(err, nil)
-		}
+	if !caps.Has(imap.CapUTF8Accept) {
+		return nil
 	}
-	return sess, nil
+	err = sess.runOpening(ctx, func() error {
+		_, err := sess.client.Enable(imap.CapUTF8Accept).Wait()
+		return err
+	})
+	return sess.classify(err)
+}
+
+// capabilities asks the server what it can do. Asked every time, never read
+// from what go-imap keeps (Client.Caps): for a moment after the login that is
+// still the greeting's list, and most servers offer more once signed in, so a
+// connection would now and then go without MOVE or IDLE for its whole life. A
+// server that refuses to say is one with no extensions.
+func (s *session) capabilities() (imap.CapSet, error) {
+	caps, err := s.client.Capability().Wait()
+	var refused *imap.Error
+	if errors.As(err, &refused) {
+		return imap.CapSet{}, nil
+	}
+	return caps, err
 }
 
 func (m *Mailbox) tlsConfig() *tls.Config {
@@ -199,10 +249,17 @@ func (m *Mailbox) authenticate(ctx context.Context, sess *session, forceRefresh 
 	creds := m.cfg.Credentials
 
 	if !creds.UsesOAuth() {
-		err := sess.run(ctx, opTimeout, func() error {
+		// Its answer may repeat it, so the trace hears nothing until the
+		// login was taken, and never when it was not.
+		sess.trace.mute(true)
+		err := sess.runOpening(ctx, func() error {
 			return sess.client.Login(creds.User, creds.Password).Wait()
 		})
-		return classifyAuth(err, nil, m.profile.AuthFailureShape)
+		if err != nil {
+			return withoutReply(classifyAuth(err, nil, m.profile.AuthFailureShape))
+		}
+		sess.trace.mute(false)
+		return nil
 	}
 
 	if forceRefresh {
@@ -216,8 +273,38 @@ func (m *Mailbox) authenticate(ctx context.Context, sess *session, forceRefresh 
 	}
 
 	xo := xoauth2.NewClient(creds.User, token)
-	authErr := sess.run(ctx, opTimeout, func() error { return sess.client.Authenticate(xo) })
+	authErr := sess.runOpening(ctx, func() error { return sess.client.Authenticate(xo) })
+	// The provider's own servers keep their words, unlike a password's: they
+	// were sent a token that lasts an hour, and what they say is what tells
+	// one refusal from another.
 	return classifyAuth(authErr, xo, m.profile.AuthFailureShape)
+}
+
+// trace is the raw protocol of one connection on its way to the log
+// (Config.DebugWriter), without the login that carries a password.
+type trace struct {
+	to    io.Writer
+	muted atomic.Bool
+}
+
+// mute stops the trace, saying so, or starts it again. A connection that is
+// not traced has none.
+func (t *trace) mute(on bool) {
+	if t == nil {
+		return
+	}
+	if on {
+		//nolint:errcheck // a trace that cannot be written fails no login
+		_, _ = io.WriteString(t.to, "[a login with a password, left out of this trace]\r\n")
+	}
+	t.muted.Store(on)
+}
+
+func (t *trace) Write(p []byte) (int, error) {
+	if t.muted.Load() {
+		return len(p), nil
+	}
+	return t.to.Write(p)
 }
 
 // unilateralHandler feeds the idle session's event channel.

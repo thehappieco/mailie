@@ -54,6 +54,9 @@ const (
 	// start being dropped. Dropping is safe — every signal means the same
 	// thing, "look again" — but the consumer must learn it happened.
 	idleEventBuffer = 64
+	// abandonAfter is how long a command that opens a connection has to
+	// return once the connection has closed, before it is left behind.
+	abandonAfter = 2 * time.Second
 )
 
 // session is one authenticated connection.
@@ -63,6 +66,9 @@ type session struct {
 	role    provider.Role
 	profile provider.Profile
 	spool   string
+	// password is a connection signed in with a password, whose errors keep
+	// no word of the server's (classify).
+	password bool
 
 	mu       sync.Mutex
 	selected *provider.FolderStatus
@@ -72,6 +78,9 @@ type session struct {
 
 	events   chan provider.IdleEvent
 	overflow atomic.Bool
+
+	// trace is this connection's raw protocol trace, nil when it has none.
+	trace *trace
 
 	closeOnce sync.Once
 	// closedBy is why this side closed the connection, once it has
@@ -140,9 +149,10 @@ func (s *session) runCommand(ctx context.Context, timeout time.Duration, write b
 		// Nothing can be sent: what the caller learns is why.
 		return cause
 	}
+	untilDeadline := false
 	if deadline, ok := ctx.Deadline(); ok {
 		if remaining := time.Until(deadline); remaining < timeout {
-			timeout = remaining
+			timeout, untilDeadline = remaining, true
 		}
 	}
 	if timeout <= 0 {
@@ -170,6 +180,12 @@ func (s *session) runCommand(ctx context.Context, timeout time.Duration, write b
 	}()
 
 	err := fn()
+	if untilDeadline && timedOut.Load() {
+		// The timer and the context end at the same moment, the context at
+		// times a hair later: what ended the command is the context, and it
+		// is reported as such every time.
+		<-ctx.Done()
+	}
 	ctxErr := ctx.Err()
 	if ctxErr == nil {
 		if err != nil && timedOut.Load() {
@@ -200,6 +216,46 @@ func (s *session) runCommand(ctx context.Context, timeout time.Duration, write b
 	return wrap(provider.ErrConnClosed, ctxErr, "the request was cancelled")
 }
 
+// runOpening is run for a command that opens the connection, which may leave
+// fn behind once the connection has closed. Closing it fails every command
+// go-imap has pending, and is how run ends one; but go-imap also waits, with no
+// way to be woken, for a server to say "go ahead" with the next part of a
+// command that same server has already refused: one that answers the first part
+// of a login and refuses the whole of it in the same breath. fn, and with it
+// one goroutine and a closed client, is then lost for as long as the daemon
+// runs, and nothing else is. What fn sets is read only when it returned.
+func (s *session) runOpening(ctx context.Context, fn func() error) error {
+	return s.run(ctx, opTimeout, func() error {
+		done := make(chan error, 1)
+		go func() { done <- fn() }()
+		select {
+		case err := <-done:
+			return err
+		case <-s.client.Closed():
+		}
+		// What was pending has failed by now, with the server's answer when
+		// there was one.
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(abandonAfter):
+			return io.ErrUnexpectedEOF
+		}
+	})
+}
+
+// classify is classify for what a command of this connection failed with. A
+// server that lost its place may still answer a later command by repeating the
+// login, so on a connection signed in with a password no command's error keeps
+// its words (withoutReply).
+func (s *session) classify(err error) error {
+	classified := classify(err, nil)
+	if s.password {
+		return withoutReply(classified)
+	}
+	return classified
+}
+
 func (s *session) ListFolders(ctx context.Context, withStatus bool) ([]provider.Folder, error) {
 	var options imap.ListOptions
 	// Never SelectSpecialUse: Exchange Online rejects the LIST-EXTENDED
@@ -225,7 +281,7 @@ func (s *session) ListFolders(ctx context.Context, withStatus bool) ([]provider.
 		return err
 	})
 	if err != nil {
-		return nil, classify(err, nil)
+		return nil, s.classify(err)
 	}
 
 	out := make([]provider.Folder, 0, len(data))
@@ -268,7 +324,7 @@ func (s *session) Select(ctx context.Context, name string, readOnly bool, expect
 		s.mu.Lock()
 		s.selected = nil
 		s.mu.Unlock()
-		return provider.FolderStatus{}, classify(err, nil)
+		return provider.FolderStatus{}, s.classify(err)
 	}
 
 	status := provider.FolderStatus{
@@ -332,7 +388,7 @@ func (s *session) Status(ctx context.Context, name string) (provider.FolderStatu
 		return err
 	})
 	if err != nil {
-		return provider.FolderStatus{}, classify(err, nil)
+		return provider.FolderStatus{}, s.classify(err)
 	}
 	return *statusFromData(data), nil
 }
@@ -342,7 +398,7 @@ func (s *session) Create(ctx context.Context, name string) error {
 		return s.client.Create(name, nil).Wait()
 	})
 	if err != nil {
-		return classify(err, nil)
+		return s.classify(err)
 	}
 	return nil
 }
@@ -382,7 +438,7 @@ func (s *session) UIDs(ctx context.Context, set imap.UIDSet, since time.Time) ([
 		return err
 	})
 	if err != nil {
-		return nil, classify(err, nil)
+		return nil, s.classify(err)
 	}
 	return data.AllUIDs(), nil
 }
@@ -399,7 +455,7 @@ func (s *session) UIDCount(ctx context.Context, set imap.UIDSet) (uint32, error)
 		return err
 	})
 	if err != nil {
-		return 0, classify(err, nil)
+		return 0, s.classify(err)
 	}
 	return data.Count, nil
 }
@@ -433,7 +489,7 @@ func (s *session) FetchSummaries(ctx context.Context, set imap.UIDSet, changedSi
 			}
 			buf, err := msg.Collect()
 			if err != nil {
-				return classify(err, nil)
+				return s.classify(err)
 			}
 			if callbackErr != nil {
 				continue
@@ -443,7 +499,7 @@ func (s *session) FetchSummaries(ctx context.Context, set imap.UIDSet, changedSi
 			}
 		}
 		if err := cmd.Close(); err != nil {
-			return classify(err, nil)
+			return s.classify(err)
 		}
 		return callbackErr
 	})
@@ -464,7 +520,7 @@ func (s *session) FetchFlags(ctx context.Context, set imap.UIDSet, changedSince 
 		return err
 	})
 	if err != nil {
-		return nil, classify(err, nil)
+		return nil, s.classify(err)
 	}
 
 	return flagUpdates(buffers), nil
@@ -497,7 +553,7 @@ func (s *session) FetchHeader(ctx context.Context, uid imap.UID) ([]byte, error)
 		return err
 	})
 	if err != nil {
-		return nil, classify(err, nil)
+		return nil, s.classify(err)
 	}
 	if len(buffers) == 0 {
 		return nil, fmt.Errorf("%w: uid %d", provider.ErrMessageGone, uid)
@@ -593,7 +649,7 @@ func (s *session) fetchSection(ctx context.Context, uid imap.UID, info provider.
 		return cmd.Close()
 	})
 	if err != nil {
-		return provider.Part{}, classify(err, nil)
+		return provider.Part{}, s.classify(err)
 	}
 	if !found {
 		return provider.Part{}, fmt.Errorf("%w: uid %d", provider.ErrMessageGone, uid)
@@ -644,7 +700,7 @@ func (s *session) StoreFlags(ctx context.Context, set imap.UIDSet, op provider.F
 		return err
 	})
 	if err != nil {
-		return nil, classify(err, nil)
+		return nil, s.classify(err)
 	}
 
 	// The server's echo, not our guess at the outcome: a flag the server
@@ -693,7 +749,7 @@ func (s *session) moveNative(ctx context.Context, set imap.UIDSet, dest string) 
 		return err
 	})
 	if err != nil {
-		return provider.MoveResult{}, classify(err, nil)
+		return provider.MoveResult{}, s.classify(err)
 	}
 	return moveResultFrom(data), nil
 }
@@ -720,7 +776,7 @@ func (s *session) moveByCopy(ctx context.Context, set imap.UIDSet, dest string) 
 	}
 	err = s.runWrite(rest, opTimeout, func() error { return s.client.UIDExpunge(set).Close() })
 	if err != nil {
-		return provider.MoveResult{}, classify(err, nil)
+		return provider.MoveResult{}, s.classify(err)
 	}
 	return result, nil
 }
@@ -742,7 +798,7 @@ func (s *session) copyTo(ctx context.Context, set imap.UIDSet, dest string) (pro
 		return err
 	})
 	if err != nil {
-		return provider.MoveResult{}, classify(err, nil)
+		return provider.MoveResult{}, s.classify(err)
 	}
 	result := provider.MoveResult{}
 	if data != nil {
@@ -771,7 +827,7 @@ func (s *session) SearchMessageID(ctx context.Context, messageID string) ([]imap
 		return err
 	})
 	if err != nil {
-		return nil, classify(err, nil)
+		return nil, s.classify(err)
 	}
 	return data.AllUIDs(), nil
 }
@@ -832,7 +888,7 @@ func (s *session) Append(ctx context.Context, folder string, r io.Reader, size i
 		return err
 	})
 	if err != nil {
-		return provider.AppendResult{}, classify(err, nil)
+		return provider.AppendResult{}, s.classify(err)
 	}
 	if data == nil {
 		return provider.AppendResult{}, nil
@@ -849,25 +905,26 @@ func (s *session) Idle(ctx context.Context) (provider.IdleHandle, error) {
 	}
 	cmd, err := s.client.Idle()
 	if err != nil {
-		return nil, classify(err, nil)
+		return nil, s.classify(err)
 	}
-	return &idleHandle{cmd: cmd}, nil
+	return &idleHandle{session: s, cmd: cmd}, nil
 }
 
 type idleHandle struct {
-	cmd  *imapclient.IdleCommand
-	once sync.Once
-	err  error
+	session *session
+	cmd     *imapclient.IdleCommand
+	once    sync.Once
+	err     error
 }
 
 func (h *idleHandle) Stop() error {
 	h.once.Do(func() {
 		if err := h.cmd.Close(); err != nil {
-			h.err = classify(err, nil)
+			h.err = h.session.classify(err)
 			return
 		}
 		if err := h.cmd.Wait(); err != nil {
-			h.err = classify(err, nil)
+			h.err = h.session.classify(err)
 		}
 	})
 	return h.err
@@ -876,7 +933,7 @@ func (h *idleHandle) Stop() error {
 func (s *session) Noop(ctx context.Context) error {
 	err := s.run(ctx, noopTimeout, func() error { return s.client.Noop().Wait() })
 	if err != nil {
-		return classify(err, nil)
+		return s.classify(err)
 	}
 	return nil
 }
@@ -945,12 +1002,13 @@ func (s *session) CloseCause() error {
 	if err == nil || errors.Is(err, net.ErrClosed) {
 		return wrap(provider.ErrServerEnded, io.EOF, "the server closed the connection")
 	}
-	if cause := classify(err, nil); errors.Is(cause, provider.ErrConnClosed) {
-		return cause
+	cause := classify(err, nil)
+	if !errors.Is(cause, provider.ErrConnClosed) {
+		// A read cut short in a response reads as a command that failed;
+		// the connection is gone all the same.
+		cause = wrap(provider.ErrConnClosed, err, "the connection failed")
 	}
-	// A read cut short in a response reads as a command that failed; the
-	// connection is gone all the same.
-	return wrap(provider.ErrConnClosed, err, "the connection failed")
+	return s.classify(cause)
 }
 
 // referencesSection is BODY.PEEK[HEADER.FIELDS (REFERENCES)]: the one

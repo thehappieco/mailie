@@ -856,7 +856,10 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   from another source changed is marked by triggers in the same transaction (`workspace_changes`).
   A notice never goes to whoever acted, and a stream says `event: notice` (no `id`) only after the
   commit that gave one.
-- **Secrets.** Never in plain text in the database, in logs (`obs` redacts) or in URLs. What must be
+- **Secrets.** Never in plain text in the database, in logs (`obs` redacts) or in URLs. A server may
+  repeat the login, then or later, so no error of a mailbox that signs in with a password keeps a word
+  of the server's, only the status and a known response code (`withoutReply`,
+  `internal/provider/imap`), and the raw trace leaves that login out. What must be
   opened again goes through a `secrets.Sealer`, with its binding and the caller's context: the
   credentials, the send-hash root (`meta.send_hash_root`, random, made at the first start, never
   derived from a key) and the salt key (`meta.kdf_salt_key`, K_salt of the key scheme, the same way,
@@ -1009,9 +1012,14 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   `invalid_client` is a configuration error, not a dead grant, and so is a client whose sealed
   secret has not opened, which is asked for nothing. A new grant, a first one or a
   re-authorization's, is stored only once one login with it worked (`checkGrant`): a refusal is
-  `ErrMailboxRefused`, and a check that could not run (a server down, slow or throttling) is
+  `ErrMailboxRefused`, IMAP turned off for the account included, and a check that could not run (a
+  server down, slow or throttling) is
   `ErrGrantUnproved`, `internal` "upstream: …" with a `Retry` of 30 s, storing nothing either;
-  the mailbox keeps the grant it had.
+  the mailbox keeps the grant it had. Every failed attempt is recorded on a live mailbox still
+  waiting, unless a newer one was started since, open or finishing (`failAttempt`); one that cannot
+  start leaves the open one as it was; and the start, before anything listens, ends the ones a stop
+  cut off (`EndInterruptedAttempts`: once connected, `pending_auth`, no attempt open), as a recovery
+  does the one its removal did.
 - **A private account host is refused at dial time**, via `netguard.Control` on the IMAP and SMTP
   dialers, unless `MAIL_ACCOUNT_ALLOW_PRIVATE`. A password account logs in once before it is saved,
   and so does its new password (`PUT /v1/accounts/{id}/password`): whoever manages the mailbox gives

@@ -425,7 +425,7 @@ describe('finishing a return', () => {
     returns.captureOAuthReturn()
     await accounts.finishOAuthReturn()
     expect(accounts.accounts.notice).toMatchObject({ kind: 'failed', failure: { op: 'complete-auth', account: { state: 'needs_reauth', state_reason: REASON_MAILBOX_REFUSED } } })
-    expect(noticeText(accounts.accounts.notice!)).toBe('suporte@example.test was not connected. The mail server refused this authorization. Try again and choose the account suporte@example.test on Google’s sign-in screen.')
+    expect(noticeText(accounts.accounts.notice!)).toBe('suporte@example.test was not connected. The mail server refused this authorization. Try again and choose the account suporte@example.test on Google’s sign-in screen. If you already did, check that IMAP is turned on for this mailbox.')
   })
 
   it('posts nothing for a malformed return and says so', async () => {

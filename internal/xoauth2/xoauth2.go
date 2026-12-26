@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/emersion/go-sasl"
 )
@@ -104,8 +105,9 @@ type Client struct {
 	token string
 
 	// challenge records what the server said when it refused, for the caller
-	// to inspect after the command fails.
-	challenge *Challenge
+	// to inspect after the command fails. Atomic, since a caller that gave up
+	// on the exchange may read it while the exchange still holds the client.
+	challenge atomic.Pointer[Challenge]
 }
 
 // NewClient builds an XOAUTH2 client. The token is the access token, without
@@ -135,12 +137,12 @@ func (c *Client) Start() (string, []byte, error) {
 // empty response — which the IMAP and SMTP layers encode as "=" — lets the
 // exchange finish so the real error arrives through the command itself.
 func (c *Client) Next(challenge []byte) ([]byte, error) {
-	c.challenge = parseChallenge(challenge)
+	c.challenge.Store(parseChallenge(challenge))
 	return []byte{}, nil
 }
 
 // Challenge returns what the server said when it refused, or nil.
-func (c *Client) Challenge() *Challenge { return c.challenge }
+func (c *Client) Challenge() *Challenge { return c.challenge.Load() }
 
 // Encode builds the initial response as it travels on the wire, base64 of Raw.
 // Transports produce it from what Start returns; it is here for callers that

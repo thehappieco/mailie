@@ -74,6 +74,8 @@ type Service struct {
 	// sendRetry is how long to wait before each new attempt at a send the
 	// server said to try later.
 	sendRetry []time.Duration
+	// readBack is readBackTimeout, shorter only in the package's tests.
+	readBack time.Duration
 	// pacer keeps each account under its provider's submission rate.
 	pacer *sendPacer
 	// newPasswords bounds, per mailbox, the new passwords its mail server
@@ -317,7 +319,7 @@ func New(d Deps) *Service {
 		publicURL: d.PublicURL, localConsole: local,
 		downloads: newDownloadBudget(d.DownloadSpoolBytes, d.DownloadsPerCaller),
 		spoolDir:  d.SpoolDir, sendSpool: newSendBudget(d.SendSpoolBytes),
-		sendRetry: defaultSendRetry, pacer: newSendPacer(), sendHashKey: hashKey,
+		sendRetry: defaultSendRetry, readBack: readBackTimeout, pacer: newSendPacer(), sendHashKey: hashKey,
 		consent: d.ConsentVersions.OrDefaults(), externalSignInOnly: d.ExternalSignInOnly,
 		passwordSignIn:      d.PasswordSignIn,
 		nameFollowsIdentity: d.NameFollowsIdentity,
@@ -640,8 +642,7 @@ func fromProvider(err error) error {
 		return needsReauth(err)
 	case errors.Is(err, provider.ErrNotConnected):
 		return E(CodeConflict,
-			"the server authenticated the account but refused to open the mailbox; "+
-				"check that IMAP is enabled for it", err)
+			"the mail server refused to open the mailbox for this account; check that IMAP is enabled for it", err)
 	case errors.Is(err, provider.ErrAuthFailed):
 		return E(CodeConflict, "the mail server rejected the stored credentials", err)
 	case errors.Is(err, provider.ErrTooManyConnections):

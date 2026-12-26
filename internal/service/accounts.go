@@ -228,6 +228,22 @@ func (s *Service) GetAccount(ctx context.Context, p Principal, id string) (Accou
 // the account to fix, and an account just added or authorised must be
 // returned whatever the engine says.
 func (s *Service) present(ctx context.Context, p Principal, accounts ...account.Account) []Account {
+	return s.presentWith(ctx, p, workspace.Flags{}, accounts...)
+}
+
+// presentDone renders the mailbox a write of the caller's has just changed,
+// under a time of its own (afterCommit), whatever reading it back took of
+// another. held is the access that write asked them for, or gave them: what
+// is shown of it when it cannot be read.
+func (s *Service) presentDone(ctx context.Context, p Principal, held workspace.Flags, a account.Account) Account {
+	readCtx, cancel := s.afterCommit(ctx)
+	defer cancel()
+	return s.presentWith(readCtx, p, held, a)[0]
+}
+
+// presentWith is present, showing unread as the caller's access to each
+// account when that cannot be read.
+func (s *Service) presentWith(ctx context.Context, p Principal, unread workspace.Flags, accounts ...account.Account) []Account {
 	out := make([]Account, 0, len(accounts))
 	if len(accounts) == 0 {
 		return out
@@ -243,10 +259,13 @@ func (s *Service) present(ctx context.Context, p Principal, accounts ...account.
 	}
 	grants, err := s.grantsOf(ctx, p, ids...)
 	if err != nil {
-		// Shown as no access, which is what the caller is then allowed:
+		// Shown as no access, but for what a write proved a moment ago:
 		// every use asks again, and would refuse the same way.
-		s.log.Warn("reading the caller's access failed; showing none", "err", err)
-		grants = map[string]workspace.Flags{}
+		s.log.Warn("reading the caller's access failed; showing none but what their change needed", "err", err)
+		grants = make(map[string]workspace.Flags, len(ids))
+		for _, id := range ids {
+			grants[id] = unread
+		}
 	}
 	// The mailbox keys and who waits for one, for a person signed in only:
 	// a key seals and opens nothing (docs/key-scheme.md section 12.15).
@@ -427,7 +446,9 @@ func (s *Service) checkAddRequest(p Principal, req AddAccountRequest) (account.A
 		return account.AddRequest{}, E(CodeBadRequest, "an email address is required", nil)
 	}
 	if parsed, err := mail.ParseAddress(email); err != nil || parsed.Name != "" || parsed.Address != email {
-		return account.AddRequest{}, E(CodeBadRequest, "that is not a valid email address", err)
+		// Without the parser's error, which repeats what was typed: a password
+		// typed in the wrong field would reach the log with it.
+		return account.AddRequest{}, E(CodeBadRequest, "that is not a valid email address", nil)
 	}
 	kind, icloud, err := chooseProvider(email, req.Provider)
 	if err != nil {
@@ -766,11 +787,34 @@ func (s *Service) ReplacePassword(ctx context.Context, p Principal, id string, r
 		return Account{}, fromNewPassword(err)
 	}
 	s.log.Info("mailbox password replaced", "account", a.ID, "workspace", a.WorkspaceID, "by", p.Actor())
-	replaced, err := s.accounts.Repo().Get(ctx, a.ID)
-	if err != nil {
-		return Account{}, E(CodeInternal, "the new password was saved, but reading the mailbox failed", err)
+	readCtx, cancel := s.afterCommit(ctx)
+	defer cancel()
+	replaced, err := s.accounts.Repo().Get(readCtx, a.ID)
+	switch {
+	case errors.Is(err, account.ErrNotFound):
+		// Removed meanwhile.
+		return Account{}, errNoAccount
+	case err != nil:
+		s.log.Warn("a mailbox's password was replaced, but reading it back failed", "account", a.ID, "err", err)
+		// As the write left it: active, and nothing of the old password's
+		// refusals (store.EndRefusalTx).
+		replaced = a
+		replaced.State, replaced.StateReason = account.StateActive, ""
+		replaced.LastError, replaced.ConsecutiveFailures, replaced.NextRetryAt = "", 0, time.Time{}
 	}
-	return s.present(ctx, p, replaced)[0], nil
+	return s.presentDone(ctx, p, workspace.Flags{Manage: true}, replaced), nil
+}
+
+// readBackTimeout bounds each step of reading a mailbox back after a write
+// that is done: the mailbox, then what is shown of it.
+const readBackTimeout = 5 * time.Second
+
+// afterCommit is the context a mailbox is read back under once what was asked
+// is written: its own time, and none of the request's. What was done is done
+// whether or not the caller still waits, and an error would say it was not,
+// which sends a person to do it again.
+func (s *Service) afterCommit(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), s.readBack)
 }
 
 // What a new password is refused for before anything is dialled.
@@ -934,7 +978,7 @@ func (s *Service) CompleteOAuth(ctx context.Context, p Principal, req CompleteOA
 	if err != nil {
 		return Account{}, fromCompletion(err)
 	}
-	return s.present(ctx, p, a)[0], nil
+	return s.presentDone(ctx, p, workspace.Flags{Manage: true}, a), nil
 }
 
 // fromCompletion renders a consent attempt that could not be finished. The
@@ -971,8 +1015,8 @@ func completionError(err error) error {
 			"the provider did not grant access to the mailbox; start again and allow access to email", err)
 	case errors.Is(err, account.ErrMailboxRefused):
 		return E(CodeBadRequest,
-			"the mail server refused this authorization for the mailbox; "+
-				"start again and sign in as the address being connected", err)
+			"the mail server refused this authorization for the mailbox; start again and sign in as "+
+				"the address being connected, or check that IMAP is turned on for it", err)
 	case errors.Is(err, account.ErrGrantUnproved):
 		// Nothing was stored: the account keeps the grant it had, and the
 		// person starts again once the mail server answers.
