@@ -60,6 +60,29 @@ type tokenSource struct {
 	mu      sync.Mutex
 	current *oauth2.Token
 	inner   oauth2.TokenSource
+	// held is the token inner was last built around or last returned. It
+	// parts from current after an Invalidate, whose copy has no access
+	// token, and after a refreshed token that could not be stored: a source
+	// built again around it, once its client's secret opened, forgets
+	// neither.
+	held *oauth2.Token
+	// unusable is a client whose sealed secret has not opened
+	// (OAuthClient.Unusable): held's access token is used until it ends, and
+	// the provider is asked nothing. It ends with the secret handed over in
+	// opened.
+	unusable bool
+
+	// kind is the provider whose web client this source's grant came from,
+	// empty for any other client's, and heard what is told of every answer
+	// the provider gives that client (Registry.hearWebClient). Set before
+	// the source is shared.
+	kind  provider.Kind
+	heard func(provider.Kind, WebClientState)
+
+	// opened is a client secret that opened after this source was built
+	// (Registry.OpenWebClient), taken under mu at the next use: handed over
+	// without mu, which a refresh holds while the provider answers.
+	opened atomic.Pointer[string]
 
 	// retired is set once the account stops using this source's grant — a
 	// new consent replaced it, the mail server refused it, the account was
@@ -74,8 +97,31 @@ var _ provider.TokenSource = (*tokenSource)(nil)
 // newTokenSource builds a source for one account.
 func newTokenSource(ctx context.Context, accountID string, config *oauth2.Config, token *oauth2.Token, store TokenStore) *tokenSource {
 	s := &tokenSource{accountID: accountID, config: config, store: store, ctx: ctx, current: token}
-	s.inner = oauth2.ReuseTokenSourceWithExpiry(token, config.TokenSource(ctx, token), refreshWindow)
+	s.rebuild(token)
 	return s
+}
+
+// rebuild makes inner a source that starts from token, held from now on.
+func (s *tokenSource) rebuild(token *oauth2.Token) {
+	s.held = token
+	s.inner = oauth2.ReuseTokenSourceWithExpiry(token, s.config.TokenSource(s.ctx, token), refreshWindow)
+}
+
+// open hands over the client's secret, which opened after the source was
+// built. It never waits: see opened.
+func (s *tokenSource) open(secret string) { s.opened.Store(&secret) }
+
+// takeOpened takes a secret handed over since the last use: the client is
+// usable, and the next refresh is made with it. Called under mu.
+func (s *tokenSource) takeOpened() {
+	secret := s.opened.Swap(nil)
+	if secret == nil {
+		return
+	}
+	config := *s.config
+	config.ClientSecret = *secret
+	s.config, s.unusable = &config, false
+	s.rebuild(s.held)
 }
 
 // persistTimeout bounds writing a refreshed token down: sealing it, which a
@@ -87,32 +133,112 @@ const persistTimeout = 10 * time.Second
 func (s *tokenSource) Token(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.takeOpened()
+	if s.unusable {
+		return s.withoutClient()
+	}
 
 	token, err := s.inner.Token()
 	if err != nil {
 		return "", s.classifyRefresh(ctx, err)
 	}
-
-	// A new pointer means the library refreshed, and the refresh token may
-	// have rotated with it.
-	if s.current == nil || token.AccessToken != s.current.AccessToken || token.RefreshToken != s.current.RefreshToken {
-		if s.retired.Load() {
-			s.current = token
-			return token.AccessToken, nil
-		}
-		// Detached from the caller's context on purpose. By the time this
-		// runs the provider has already rotated the token: the old refresh
-		// token is spent, and the new one exists only in memory. A cancelled
-		// request must not be able to discard it — that loses the account,
-		// silently, until the next restart.
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
-		defer cancel()
-		if err := s.store.SaveToken(writeCtx, s.accountID, token); err != nil {
-			return "", fmt.Errorf("account: persist refreshed token: %w", err)
-		}
-		s.current = token
+	// A new pointer means the library refreshed: the provider took this
+	// client.
+	if token != s.held {
+		s.held = token
+		s.hear(WebClientProved)
+	}
+	if err := s.keep(ctx, token); err != nil {
+		return "", err
 	}
 	return token.AccessToken, nil
+}
+
+// keep stores token if it is not the one the account holds, a refresh token
+// that rotated with it included, before anybody is handed it. Called under
+// mu.
+func (s *tokenSource) keep(ctx context.Context, token *oauth2.Token) error {
+	if s.current != nil && token.AccessToken == s.current.AccessToken && token.RefreshToken == s.current.RefreshToken {
+		return nil
+	}
+	if s.retired.Load() {
+		s.current = token
+		return nil
+	}
+	// Detached from the caller's context on purpose. By the time this
+	// runs the provider has already rotated the token: the old refresh
+	// token is spent, and the new one exists only in memory. A cancelled
+	// request must not be able to discard it — that loses the account,
+	// silently, until the next restart.
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+	defer cancel()
+	if err := s.store.SaveToken(writeCtx, s.accountID, token); err != nil {
+		return fmt.Errorf("account: persist refreshed token: %w", err)
+	}
+	s.current = token
+	return nil
+}
+
+// expiryMargin is how long an access token must still last to be handed out
+// while no other can be asked for: the library's own margin, not
+// refreshWindow, which is for choosing to refresh early.
+const expiryMargin = 10 * time.Second
+
+// withoutClient is Token while the client's secret has not opened: the access
+// token held, until it ends, and after that the answer a rejected client
+// gets, temporary and written nowhere, with the provider asked nothing. A
+// token the mail server refused (Invalidate) is not handed out again: a
+// second refusal would read as the grant's end.
+func (s *tokenSource) withoutClient() (string, error) {
+	if t := s.held; t != nil && t.AccessToken != "" && (t.Expiry.IsZero() || time.Until(t.Expiry) > expiryMargin) {
+		return t.AccessToken, nil
+	}
+	return "", fmt.Errorf("%w: %w: %s", provider.ErrTemporary, ErrClientRejected, notOpened)
+}
+
+// notOpened is why a client is unusable, in the errors that refuse to use it.
+const notOpened = "its sealed secret has not opened"
+
+// errRetired is a source whose grant the account stopped using.
+var errRetired = errors.New("account: the account no longer uses that authorization")
+
+// proveTimeout bounds one proof's request to the provider: no caller waits
+// for it, but every use of the mailbox's token does meanwhile.
+const proveTimeout = 15 * time.Second
+
+// prove refreshes now, whatever the access token held is still worth, to
+// show that the provider takes this source's client. A refreshed token is
+// stored and handed out from then on exactly as Token's are. A failure leaves
+// the access token held in use, and is classified, and written, as an
+// ordinary refresh's is (classifyRefresh). A source already retired asks
+// nothing (errRetired).
+func (s *tokenSource) prove(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retired.Load() || s.current == nil {
+		return errRetired
+	}
+	s.takeOpened()
+	if s.unusable {
+		return fmt.Errorf("%w: %w: %s", provider.ErrTemporary, ErrClientRejected, notOpened)
+	}
+	askCtx, cancel := context.WithTimeout(ctx, proveTimeout)
+	defer cancel()
+	token, err := s.config.TokenSource(askCtx, stale(s.held)).Token()
+	if err != nil {
+		return s.classifyRefresh(ctx, err)
+	}
+	s.rebuild(token)
+	s.hear(WebClientProved)
+	return s.keep(ctx, token)
+}
+
+// hear tells the registry what the provider's answer says of the web client;
+// nothing for another client's source, or one nobody listens to.
+func (s *tokenSource) hear(state WebClientState) {
+	if s.heard != nil && s.kind != "" {
+		s.heard(s.kind, state)
+	}
 }
 
 // retire stops the source writing to the account; see retired.
@@ -131,12 +257,18 @@ func (s *tokenSource) Invalidate() {
 	if s.current == nil {
 		return
 	}
-	stale := &oauth2.Token{
-		RefreshToken: s.current.RefreshToken,
-		TokenType:    s.current.TokenType,
+	s.takeOpened()
+	s.rebuild(stale(s.current))
+}
+
+// stale is token without its access token and long expired: what a source is
+// built around to refresh at once.
+func stale(token *oauth2.Token) *oauth2.Token {
+	return &oauth2.Token{
+		RefreshToken: token.RefreshToken,
+		TokenType:    token.TokenType,
 		Expiry:       time.Now().Add(-time.Hour),
 	}
-	s.inner = oauth2.ReuseTokenSourceWithExpiry(stale, s.config.TokenSource(s.ctx, stale), refreshWindow)
 }
 
 // classifyRefresh decides whether a failed refresh is fatal for the account.
@@ -158,6 +290,7 @@ func (s *tokenSource) classifyRefresh(ctx context.Context, err error) error {
 		// client fails the same way and every one recovers the moment the
 		// configuration is fixed, so nothing is written to the account.
 		// Temporary, so whatever retries keeps retrying until then.
+		s.hear(WebClientRejected)
 		return fmt.Errorf("%w: %w (%s%s): check the OAuth client id and secret in the environment",
 			provider.ErrTemporary, ErrClientRejected, retrieve.ErrorCode, microsoftDetail(retrieve))
 	}

@@ -123,11 +123,17 @@ const daemonStart = 30 * time.Second
 // and returns once it answers.
 func startDaemon(t *testing.T, cfg config.Config, opts Options) *daemon {
 	t.Helper()
+	return startDaemonWith(t, cfg, opts, parts{sealer: NewSealer, waits: defaultClientWaits})
+}
+
+// startDaemonWith is startDaemon with some of the daemon's parts replaced.
+func startDaemonWith(t *testing.T, cfg config.Config, opts Options, with parts) *daemon {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &daemon{base: "http://" + cfg.HTTPAddr, logs: &lockedBuffer{}, stop: cancel, returned: make(chan struct{})}
 	go func() {
 		defer close(d.returned)
-		d.err = Run(ctx, cfg, obs.NewLoggerTo(d.logs, "info", "text"), opts)
+		d.err = run(ctx, cfg, obs.NewLoggerTo(d.logs, "info", "text"), opts, with)
 	}()
 	t.Cleanup(func() {
 		d.stop()

@@ -65,9 +65,15 @@ type Config struct {
 	// loopback flow needs a client that allows loopback redirects.
 	GoogleWeb    OAuthClient
 	MicrosoftWeb OAuthClient
-	Cache        Cache
-	Webhooks     Webhooks
-	Log          Log
+	// CredentialsDir is CREDENTIALS_DIRECTORY, where a service manager puts
+	// the files it hands the daemon at its start (systemd's LoadCredential=
+	// and ImportCredential=): a client's sealed secret is one of them
+	// (OAuthClient.SecretSealed). Empty anywhere else, a command run beside
+	// the daemon with the same environment file included.
+	CredentialsDir string
+	Cache          Cache
+	Webhooks       Webhooks
+	Log            Log
 
 	// DownloadSpoolBytes bounds what originals and attachments being
 	// downloaded hold in the spool under DataDir at once. Each is fetched
@@ -220,10 +226,26 @@ func (c Credentials) Sealer() string {
 type OAuthClient struct {
 	ClientID     string
 	ClientSecret string
+	// SecretSealed names the file under CredentialsDir that holds the
+	// client's secret sealed (secrets.OAuthClient), in place of
+	// ClientSecret: a web client's alone, and only where the credentials are
+	// sealed by a key service. A name, never a secret, and Load never opens
+	// the file: only the daemon does, at its start.
+	SecretSealed string
 	Tenant       string // Microsoft only; "common" covers work and personal accounts
 }
 
 func (c OAuthClient) Configured() bool { return c.ClientID != "" }
+
+// describe says whether a web client is configured and how its secret is
+// kept, for String: never the secret, nor the file's name, which is a value
+// somebody may have pasted a secret into.
+func (c OAuthClient) describe() string {
+	if c.Configured() && c.SecretSealed != "" {
+		return "sealed"
+	}
+	return configured(c.Configured())
+}
 
 type Cache struct {
 	// BodyMaxBytes bounds the cached message bodies held in the database.
@@ -277,8 +299,9 @@ func Load() (Config, error) {
 		Credentials:                credentials(&errs),
 		Google:                     OAuthClient{ClientID: str("MAIL_GOOGLE_CLIENT_ID", ""), ClientSecret: str("MAIL_GOOGLE_CLIENT_SECRET", "")},
 		Microsoft:                  OAuthClient{ClientID: str("MAIL_MICROSOFT_CLIENT_ID", ""), Tenant: str("MAIL_MICROSOFT_TENANT", "common")},
-		GoogleWeb:                  OAuthClient{ClientID: str("MAIL_GOOGLE_WEB_CLIENT_ID", ""), ClientSecret: str("MAIL_GOOGLE_WEB_CLIENT_SECRET", "")},
-		MicrosoftWeb:               OAuthClient{ClientID: str("MAIL_MICROSOFT_WEB_CLIENT_ID", ""), ClientSecret: str("MAIL_MICROSOFT_WEB_CLIENT_SECRET", ""), Tenant: str("MAIL_MICROSOFT_TENANT", "common")},
+		GoogleWeb:                  webClient("MAIL_GOOGLE_WEB_CLIENT", ""),
+		MicrosoftWeb:               webClient("MAIL_MICROSOFT_WEB_CLIENT", str("MAIL_MICROSOFT_TENANT", "common")),
+		CredentialsDir:             str("CREDENTIALS_DIRECTORY", ""),
 		WebDir:                     webDir(&errs),
 		PublicURL:                  publicURL(env, &errs),
 		ConnectSrc:                 connectSrc(env, &errs),
@@ -323,7 +346,8 @@ func Load() (Config, error) {
 	// A web client is a confidential client: without its secret the token
 	// endpoint refuses every code, and without an origin there is nowhere to
 	// redirect to. Half a configuration is an error rather than a flow that
-	// fails at the last step of somebody's consent.
+	// fails at the last step of somebody's consent. The secret comes in one
+	// of two forms, never both: which one the daemon used would be a guess.
 	for _, web := range []struct {
 		prefix string
 		client OAuthClient
@@ -331,8 +355,27 @@ func Load() (Config, error) {
 		{"MAIL_GOOGLE_WEB_CLIENT", cfg.GoogleWeb},
 		{"MAIL_MICROSOFT_WEB_CLIENT", cfg.MicrosoftWeb},
 	} {
-		if (web.client.ClientID == "") != (web.client.ClientSecret == "") {
-			bad("%s_ID and %s_SECRET: set both or neither", web.prefix, web.prefix)
+		switch inClear, sealed := web.client.ClientSecret != "", web.client.SecretSealed != ""; {
+		case inClear && sealed:
+			bad("%s_SECRET and %s_SECRET_SEALED: set only one", web.prefix, web.prefix)
+		case web.client.ClientID == "" && (inClear || sealed):
+			bad("%s_ID is unset: a client's secret needs the client's ID", web.prefix)
+		case web.client.ClientID != "" && !inClear && !sealed:
+			bad("%s_ID needs %s_SECRET or %s_SECRET_SEALED", web.prefix, web.prefix, web.prefix)
+		}
+		if web.client.SecretSealed != "" {
+			// The value is never repeated: a secret pasted here by mistake
+			// would be printed.
+			if !ValidCredentialName(web.client.SecretSealed) {
+				bad("%s_SECRET_SEALED: want the name of a file in CREDENTIALS_DIRECTORY, 1 to 128 of "+
+					"[A-Za-z0-9._-] not starting with a dot, never the secret itself", web.prefix)
+			}
+			// Beside a keyring the environment holds the key that opens it:
+			// the secret would be no better kept than in clear.
+			if cfg.Credentials.Sealer() != SealerAWSKMS {
+				bad("%s_SECRET_SEALED: only where a key service seals the credentials "+
+					"(MAIL_CREDENTIAL_KMS_KEY_ARN); use %s_SECRET", web.prefix, web.prefix)
+			}
 		}
 		// Only when it is unset: a malformed one has its own complaint already,
 		// and a second one here would send the operator looking for a
@@ -356,6 +399,40 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: %w", errors.Join(errs...))
 	}
 	return cfg, nil
+}
+
+// webClient reads a console's OAuth client from the variables that start with
+// prefix: its id, and its secret in clear (_SECRET) or sealed in a file whose
+// name _SECRET_SEALED is.
+func webClient(prefix, tenant string) OAuthClient {
+	return OAuthClient{
+		ClientID:     str(prefix+"_ID", ""),
+		ClientSecret: str(prefix+"_SECRET", ""),
+		SecretSealed: str(prefix+"_SECRET_SEALED", ""),
+		Tenant:       tenant,
+	}
+}
+
+// googleSecretPrefix is what every secret Google makes for an OAuth client
+// starts with.
+const googleSecretPrefix = "GOCSPX-"
+
+// ValidCredentialName reports whether name is one a file of the credentials
+// directory has here: 1 to 128 of [A-Za-z0-9._-], not starting with a dot, so
+// it names a file of that directory alone and nothing hidden. A file's name
+// is logged, and a secret of Google's pasted in its place is spelt as one, so
+// what starts as those do is refused (Microsoft's hold a '~').
+func ValidCredentialName(name string) bool {
+	if name == "" || len(name) > 128 || name[0] == '.' || strings.HasPrefix(name, googleSecretPrefix) {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // retiredVariables are the variables of an earlier release's MCP server, in
@@ -759,7 +836,7 @@ func (c Config) String() string {
 		c.Env, c.HTTPAddr, orDefault(c.MetricsAddr, "inline"), c.DataDir,
 		c.Credentials.describeSealer(), orDefault(strings.Join(keys, ","), "none"),
 		configured(c.Google.Configured()), configured(c.Microsoft.Configured()), c.Microsoft.Tenant,
-		configured(c.GoogleWeb.Configured()), configured(c.MicrosoftWeb.Configured()),
+		c.GoogleWeb.describe(), c.MicrosoftWeb.describe(),
 		orDefault(c.PublicURL, "unset"), orDefault(c.WebDir, "off"), c.AccountAllowPrivate,
 		c.MicrosoftDeviceCode, c.AdminAPI, c.PasswordSignIn, c.KeysMaySend,
 		c.Consent.Sync, c.Consent.Actions, c.Consent.Send, c.Consent.Keys,

@@ -135,6 +135,40 @@ func (m *Metrics) Handler() http.Handler {
 // (app.Deps.Metrics).
 func (m *Metrics) Registry() *prometheus.Registry { return m.reg }
 
+// WatchOAuthClients serves mailserver_oauth_client_state: for every client
+// current names, 1 for the state it answers and 0 for each of the others in
+// states. current is called at every scrape, so a client is never seen in two
+// states, or in none, while it moves between them.
+func (m *Metrics) WatchOAuthClients(states []string, current func() map[string]string) error {
+	return m.reg.Register(&oauthClients{
+		desc: prometheus.NewDesc(namespace+"_oauth_client_state",
+			"1 for where this server's OAuth web client stands with its provider, 0 for every other state.",
+			[]string{"client", "state"}, nil),
+		states: states, current: current,
+	})
+}
+
+// oauthClients is WatchOAuthClients' collector.
+type oauthClients struct {
+	desc    *prometheus.Desc
+	states  []string
+	current func() map[string]string
+}
+
+func (c *oauthClients) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+func (c *oauthClients) Collect(ch chan<- prometheus.Metric) {
+	for client, now := range c.current() {
+		for _, state := range c.states {
+			value := 0.0
+			if state == now {
+				value = 1
+			}
+			ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, value, client, state)
+		}
+	}
+}
+
 const namespace = "mailserver"
 
 type factory struct{ reg *prometheus.Registry }

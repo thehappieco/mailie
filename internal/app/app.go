@@ -1,8 +1,9 @@
 // Package app assembles the daemon and runs it until its context ends: the
-// data directory's lock, the store, the sealer and the send-hash root, the
-// account registry and the sync engine, the service, REST, a console when
-// one is given, metrics, the listeners, the startup hints, the sweeps that
-// enforce retention, and a shutdown that gives the listeners fifteen seconds
+// data directory's lock, the store, the sealer, the send-hash root and the
+// web clients' secrets, the account registry and the sync engine, the
+// service, REST, a console when one is given, metrics, the listeners, the
+// startup hints, the proof of each web client, the sweeps that enforce
+// retention, and a shutdown that gives the listeners fifteen seconds
 // and waits for the rest. It serves no MCP: internal/mcp is a library no
 // part of this assembly mounts, and /mcp answers the API's 404.
 //
@@ -50,7 +51,9 @@ import (
 	"github.com/thehappieco/mailie/internal/events"
 	"github.com/thehappieco/mailie/internal/lockfile"
 	"github.com/thehappieco/mailie/internal/obs"
+	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/ratelimit"
+	"github.com/thehappieco/mailie/internal/secrets"
 	"github.com/thehappieco/mailie/internal/service"
 	"github.com/thehappieco/mailie/internal/store"
 	syncengine "github.com/thehappieco/mailie/internal/sync"
@@ -187,9 +190,24 @@ type Options struct {
 var ErrKeyIssuer = errors.New("app: a key issuer needs people to sign in only through an extension (ExternalSignInOnly)")
 
 // Run runs the daemon until ctx ends or a listener fails, and then shuts it
-// down: its listeners within fifteen seconds, then, each waited for, the
-// background work of its extensions, the sync engine, and the database.
+// down: its listeners within fifteen seconds, then, each waited for, its own
+// background work and its extensions', the sync engine, and the database.
 func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Options) error {
+	return run(ctx, cfg, logger, opts, parts{sealer: NewSealer, waits: defaultClientWaits})
+}
+
+// parts are what a test of the whole daemon replaces, and nothing else does:
+// a sealer over a stand-in for the key service, the provider's endpoints,
+// and shorter waits.
+type parts struct {
+	sealer func(context.Context, config.Config) (secrets.Sealer, error)
+	waits  clientWaits
+	// registry changes the account registry's options; nil in the daemon.
+	registry func(*account.RegistryOptions)
+}
+
+// run is Run with its parts.
+func run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Options, with parts) error {
 	// What the binary asks of the console's pages is checked before
 	// anything starts: a page it cannot have is its mistake, never the
 	// console's absence.
@@ -230,7 +248,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 	// Built before the database is opened: a KMS key the daemon cannot use
 	// (DescribeKey refused, the instance role not reached) stops it here,
 	// having changed nothing.
-	sealer, err := NewSealer(ctx, cfg)
+	sealer, err := with.sealer(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -299,6 +317,11 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 		clear(saltKey)
 	}
 
+	// The web clients' secrets, where the environment names a sealed one:
+	// read before the registry is built, which uses them from its first
+	// refresh. One that does not open stops nothing (openWebClients).
+	webClients := openWebClients(ctx, sealer, cfg, with.waits, logger)
+
 	metrics := obs.NewMetrics()
 	keys := auth.NewKeys(db)
 	bus := events.NewBus(events.NewJournal(db))
@@ -315,13 +338,9 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 	// The registry holds one token source per account for as long as the
 	// daemon runs: oauth2 reuses the context it was given for every later
 	// refresh, so anything shorter-lived would stop refreshing silently.
-	accounts := account.NewRegistry(ctx, repo, account.RegistryOptions{
-		Google:    account.OAuthClient{ClientID: cfg.Google.ClientID, ClientSecret: cfg.Google.ClientSecret},
-		Microsoft: account.OAuthClient{ClientID: cfg.Microsoft.ClientID, Tenant: cfg.Microsoft.Tenant},
-		GoogleWeb: account.OAuthClient{ClientID: cfg.GoogleWeb.ClientID, ClientSecret: cfg.GoogleWeb.ClientSecret},
-		MicrosoftWeb: account.OAuthClient{
-			ClientID: cfg.MicrosoftWeb.ClientID, ClientSecret: cfg.MicrosoftWeb.ClientSecret, Tenant: cfg.MicrosoftWeb.Tenant,
-		},
+	registry := account.RegistryOptions{
+		Google:       account.OAuthClient{ClientID: cfg.Google.ClientID, ClientSecret: cfg.Google.ClientSecret},
+		Microsoft:    account.OAuthClient{ClientID: cfg.Microsoft.ClientID, Tenant: cfg.Microsoft.Tenant},
 		PublicURL:    cfg.PublicURL,
 		DeviceCode:   cfg.MicrosoftDeviceCode,
 		AllowPrivate: cfg.AccountAllowPrivate,
@@ -330,7 +349,19 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 		SpoolDir:        cfg.SpoolDir(),
 		Debug:           imapDebug,
 		Log:             logger,
-	})
+	}
+	for _, c := range webClients {
+		switch c.kind {
+		case provider.KindGmail:
+			registry.GoogleWeb = c.registered()
+		case provider.KindMicrosoft:
+			registry.MicrosoftWeb = c.registered()
+		}
+	}
+	if with.registry != nil {
+		with.registry(&registry)
+	}
+	accounts := account.NewRegistry(ctx, repo, registry)
 	//nolint:contextcheck // shutdown paths make their own bounded contexts
 	defer func() {
 		if err := accounts.Close(); err != nil {
@@ -360,6 +391,10 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 		stopEngine()
 		<-engineDone
 	}()
+
+	if err := watchWebClients(metrics, accounts); err != nil {
+		return err
+	}
 
 	workspaces := workspace.NewRepository(db, opts.WorkspaceSource)
 	if made, err := workspaces.RepairPersonal(ctx); err != nil {
@@ -600,6 +635,13 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 		stopHousekeeping()
 		<-housekeeping
 	}()
+
+	// Each web client is proved by one refresh, and one whose sealed secret
+	// has not opened tried again, beside everything else; waited for on the
+	// way out, so that a refreshed token is stored before the database
+	// closes.
+	stopClients := tendWebClients(ctx, webClients, sealer, cfg.CredentialsDir, accounts, with.waits, logger)
+	defer stopClients()
 
 	errCh := make(chan error, 2)
 	go func() {

@@ -107,8 +107,8 @@ func TestAWebClientNeedsBothHalvesAndAnOrigin(t *testing.T) {
 		t.Fatal("want an error")
 	}
 	for _, want := range []string{
-		"MAIL_GOOGLE_WEB_CLIENT_ID and MAIL_GOOGLE_WEB_CLIENT_SECRET: set both or neither",
-		"MAIL_MICROSOFT_WEB_CLIENT_ID and MAIL_MICROSOFT_WEB_CLIENT_SECRET: set both or neither",
+		"MAIL_GOOGLE_WEB_CLIENT_ID needs MAIL_GOOGLE_WEB_CLIENT_SECRET or MAIL_GOOGLE_WEB_CLIENT_SECRET_SEALED",
+		"MAIL_MICROSOFT_WEB_CLIENT_ID is unset: a client's secret needs the client's ID",
 		"MAIL_GOOGLE_WEB_CLIENT_ID: a web client needs MAIL_PUBLIC_URL",
 	} {
 		if !strings.Contains(err.Error(), want) {

@@ -369,7 +369,10 @@ both providers.
   `MAIL_PUBLIC_URL`) are for an edition that serves a web page, whose redirect is a page of its
   own. A self-hosted server has none, but a mailbox the open console of an earlier release linked
   through one refreshes only with it: keep them until such mailboxes are linked again
-  ([Moving from the open console](../README.md#moving-from-the-open-console)).
+  ([Moving from the open console](../README.md#moving-from-the-open-console)). Give the secret in
+  clear (`_SECRET`): its other form, `_SECRET_SEALED`, names a file that holds it sealed under the
+  credentials' KMS key, is refused without one, and is not for a self-hosted server, since nothing
+  in Mailie's own command line seals such a file.
 
 ## No MCP
 
@@ -385,7 +388,8 @@ variable brings at start, and what to remove from a client configured for an ear
   once the daemon serves. Check it from the host (`curl -fsS http://127.0.0.1:8080/v1/healthz`),
   through the proxy, or from your monitoring.
 - **Metrics.** Prometheus at `/metrics`, on the main listener or on `MAIL_METRICS_ADDR`. Keep it
-  off the public proxy.
+  off the public proxy. `mailserver_oauth_client_state` is about the web clients:
+  `unset` for both on a server that has none.
 - **Logs** go to standard output and error: `journalctl -u mailie` or `docker compose logs`. They
   carry ids, never subjects, addresses, bodies, tokens or passwords. `MAIL_ENV=prod` writes them as
   JSON.
@@ -430,11 +434,12 @@ release holds one), and the ref is the mailbox's id (random, never derived from 
 meta row of the root or of the salt key. An envelope opens only for its own context, so one moved to another mailbox, field or env
 does not. A fifth purpose, `extension/secret`, is only for a binary that embeds the daemon with an
 extension that keeps a secret of its own outside the database, and a sixth, `extension/key`, only
-for one whose extension keeps a key sealed in its own state in the database; a seventh,
-`credential/oauth-client`, is an OAuth client's own credential, which only a binary that seals its
-clients' credentials under a key service asks for (`mailserver serve` seals none: its clients'
-secrets, such as `MAIL_GOOGLE_CLIENT_SECRET`, stay in its environment). `mailserver serve` never
-asks KMS for any of the three, and the policy below need not allow them.
+for one whose extension keeps a key or a credential sealed in its own state in the database; a
+seventh, `credential/oauth-client`, is an OAuth client's own credential, sealed by a command that
+only another binary has and opened where a web client's `_SECRET_SEALED` names its file. The
+clients' secrets of a self-hosted server, such as `MAIL_GOOGLE_CLIENT_SECRET`, stay in its
+environment, so its daemon never asks KMS for any of the three, and the policy below need not allow
+them.
 
 - **The key.** A symmetric KMS key (`SYMMETRIC_DEFAULT`, `ENCRYPT_DECRYPT`). Give the daemon its
   full ARN, `arn:aws:kms:<region>:<account>:key/<id>`, never an alias, which whoever may update

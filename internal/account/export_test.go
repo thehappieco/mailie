@@ -76,6 +76,12 @@ func (r *Registry) LinkTakeTimeoutForTest(d time.Duration) {
 	r.linkTakeTimeout = d
 }
 
+// ProofWaitsForTest sets the waits between a proof's tries, so a test need
+// not wait them out.
+func (r *Registry) ProofWaitsForTest(waits ...time.Duration) {
+	r.proofWaits = waits
+}
+
 // RefusalForTest is the error a redirect carrying error=code stands for, and
 // the state_reason a flow ended by it leaves on the account.
 func RefusalForTest(code, description string) (reason string, err error) {

@@ -51,6 +51,13 @@ type OAuthClient struct {
 	ClientID     string
 	ClientSecret string
 	Tenant       string
+	// Unusable says the client is configured and its secret is not known: it
+	// is kept sealed, and did not open (Registry.OpenWebClient ends it). No
+	// consent begins with such a client (Availability), and the mailboxes it
+	// authorized keep the access token they hold until it ends; a refresh is
+	// then a client the provider refused (ErrClientRejected), which asks the
+	// provider nothing and writes nothing on the mailbox.
+	Unusable bool
 	// Endpoint replaces the provider's authorization and token URLs. Nothing
 	// in the daemon sets it: it exists so tests can put a fake identity
 	// provider behind a real flow and count what reaches it.
@@ -250,13 +257,13 @@ var (
 	// workspace — while it was under way. Nothing is stored.
 	ErrStarterLostAccess = errors.New("account: whoever started the consent no longer manages the account")
 	// ErrScopeMissing is a grant the token endpoint says does not cover the
-	// mailbox. Google lets a person untick a scope only on the granular
-	// screen it shows apps that ask for more than one scope besides its
-	// sign-in ones, which this server does not: it asks for one, and a link
-	// at the provider for the sign-in ones beside it. Entra returns what was
-	// consented. Either way the response is the provider saying what the
-	// token is for, and a token without the mailbox refreshes like any other
-	// and fails at every login, so it is refused before anything is stored.
+	// mailbox. Google may let a person untick a scope whenever it shows its
+	// consent boxes, which it may do for a request with the sign-in scopes
+	// plus a single other one, as a link at the provider's is, and Entra
+	// returns what was consented. Either way the response is the provider
+	// saying what the token is for, and a token without the mailbox
+	// refreshes like any other and fails at every login, so it is refused
+	// before anything is stored.
 	ErrScopeMissing = errors.New("account: the provider did not grant access to the mailbox")
 	// ErrMailboxRefused is a grant the mail server would not log in with,
 	// even after a refresh: most often a token for another account than the

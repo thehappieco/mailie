@@ -21,6 +21,14 @@ import (
 // and nobody gains access. Nothing kept here could tell them apart without
 // keeping an identifier of the Google account, which Mailie does not.
 
+// CanonicalAddress is the form two addresses of mailboxes of kind share
+// exactly when they name one mailbox: canonicalAddress, for an extension that
+// must tell whether the account a provider named is a mailbox's own, or two
+// grants one account's, by the rule a link is held to.
+func CanonicalAddress(kind provider.Kind, email string) string {
+	return canonicalAddress(kind, email)
+}
+
 // canonicalAddress is the form two addresses of mailboxes of kind share
 // exactly when they name one mailbox: lowercased as the database compares
 // addresses (ASCII only, as COLLATE NOCASE and lower() do), and for a Gmail

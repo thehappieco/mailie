@@ -51,8 +51,6 @@ type Registry struct {
 	repo         *Repository
 	google       OAuthClient
 	microsoft    OAuthClient
-	googleWeb    OAuthClient
-	microsoftWeb OAuthClient
 	publicURL    string
 	deviceCode   bool
 	allowPrivate bool
@@ -70,6 +68,12 @@ type Registry struct {
 	mu        sync.Mutex
 	mailboxes map[string]provider.Mailbox
 	sources   map[string]*tokenSource
+	// googleWeb and microsoftWeb are guarded by mu, unlike the installed
+	// clients: a sealed secret may open while the daemon runs
+	// (OpenWebClient). webStates is where each stands (webclient.go).
+	googleWeb    OAuthClient
+	microsoftWeb OAuthClient
+	webStates    map[provider.Kind]WebClientState
 	// forgets counts the calls to forget, guarded by mu: a mailbox built
 	// while one ran is built again, never cached (Mailbox).
 	forgets uint64
@@ -107,6 +111,9 @@ type Registry struct {
 	// linkTakeTimeout is how long a link's return waits for the writer to
 	// take its link: LinkTakeTimeout, shorter only in the package's tests.
 	linkTakeTimeout time.Duration
+	// proofWaits are the waits between a proof's tries: proofWaits, shorter
+	// only in the package's tests.
+	proofWaits []time.Duration
 }
 
 // waiter is one attempt the daemon is completing by itself.
@@ -179,12 +186,16 @@ func NewRegistry(ctx context.Context, repo *Repository, opts RegistryOptions) *R
 		}
 	}
 	return &Registry{
-		redirect:        redirect,
-		repo:            repo,
-		google:          opts.Google,
-		microsoft:       opts.Microsoft,
-		googleWeb:       opts.GoogleWeb,
-		microsoftWeb:    opts.MicrosoftWeb,
+		redirect:     redirect,
+		repo:         repo,
+		google:       opts.Google,
+		microsoft:    opts.Microsoft,
+		googleWeb:    opts.GoogleWeb,
+		microsoftWeb: opts.MicrosoftWeb,
+		webStates: map[provider.Kind]WebClientState{
+			provider.KindGmail:     startingState(opts.GoogleWeb),
+			provider.KindMicrosoft: startingState(opts.MicrosoftWeb),
+		},
 		publicURL:       strings.TrimSuffix(opts.PublicURL, "/"),
 		deviceCode:      opts.DeviceCode,
 		allowPrivate:    opts.AllowPrivate,
@@ -198,6 +209,7 @@ func NewRegistry(ctx context.Context, repo *Repository, opts RegistryOptions) *R
 		sources:         map[string]*tokenSource{},
 		waiting:         map[string]*waiter{},
 		linkTakeTimeout: LinkTakeTimeout,
+		proofWaits:      proofWaits,
 	}
 }
 
@@ -338,7 +350,8 @@ type Availability struct {
 	// flows.
 	Installed bool
 	// Web is the console's web client together with a public origin to
-	// redirect to.
+	// redirect to. A client whose sealed secret has not opened is none: a
+	// consent begun with it could not end.
 	Web bool
 	// Device is the device-code flow: Microsoft only, and only when the
 	// deployment turned it on.
@@ -350,16 +363,18 @@ func (a Availability) OAuth() bool { return a.Installed || a.Web || a.Device }
 
 // Availability reports what the configured clients allow for a provider.
 func (r *Registry) Availability(kind provider.Kind) Availability {
+	state := r.WebClientState(kind)
+	web := state != WebClientUnset && state != WebClientUnopened && r.publicURL != ""
 	switch kind {
 	case provider.KindGmail:
 		return Availability{
 			Installed: r.google.ClientID != "",
-			Web:       r.googleWeb.ClientID != "" && r.publicURL != "",
+			Web:       web,
 		}
 	case provider.KindMicrosoft:
 		return Availability{
 			Installed: r.microsoft.ClientID != "",
-			Web:       r.microsoftWeb.ClientID != "" && r.publicURL != "",
+			Web:       web,
 			Device: r.deviceCode && r.microsoft.ClientID != "" &&
 				provider.ProfileFor(kind).DeviceCodeSupported,
 		}
@@ -1102,6 +1117,7 @@ func (r *Registry) finish(ctx context.Context, pending PendingFlow, rd Redirect)
 		return Account{}, err
 	}
 	token, err := exchange(ctx, config, rd.Code, pending.Verifier)
+	r.hearExchange(a.Provider, client, err)
 	if err != nil {
 		r.fail(ctx, a.ID, err)
 		return Account{}, err
@@ -1551,7 +1567,26 @@ func (r *Registry) credentials(ctx context.Context, a Account) (provider.Credent
 	// The client that issued the grant, never simply the default one: a
 	// refresh token only works with the registration it came from, and the
 	// console's web client and the CLI's installed client are two.
-	config, err := r.clientConfig(a, a.OAuthClient, "")
+	//
+	// Read under the lock the source is registered under, so that a secret
+	// that opens meanwhile (OpenWebClient) reaches this source one way or the
+	// other. An unusable client is no reason to refuse the mailbox: the
+	// source uses the access token it has.
+	r.mu.Lock()
+	config, unusable, err := r.grantConfig(a)
+	source, ok := r.sources[a.ID]
+	if err == nil && !ok {
+		// Built on the daemon's context, not the caller's: oauth2 reuses that
+		// context for every future refresh, so a request-scoped one would
+		// make refreshes fail the moment that request ended.
+		//nolint:contextcheck // the daemon's lifetime is the correct scope
+		source = newTokenSource(r.baseCtx, a.ID, config, token, r.repo)
+		if a.OAuthClient == ClientWeb {
+			source.kind, source.unusable, source.heard = a.Provider, unusable, r.hearWebClient
+		}
+		r.sources[a.ID] = source
+	}
+	r.mu.Unlock()
 	if err != nil {
 		if errors.Is(err, ErrNotConfigured) {
 			// Its client was taken out of the environment. The account can
@@ -1567,18 +1602,6 @@ func (r *Registry) credentials(ctx context.Context, a Account) (provider.Credent
 		//nolint:errcheck // a stale reason is cosmetic; the credentials are good
 		_, _ = r.repo.Transition(ctx, a.ID, []State{StateError}, StateActive, "")
 	}
-
-	r.mu.Lock()
-	source, ok := r.sources[a.ID]
-	if !ok {
-		// Built on the daemon's context, not the caller's: oauth2 reuses that
-		// context for every future refresh, so a request-scoped one would
-		// make refreshes fail the moment that request ended.
-		//nolint:contextcheck // the daemon's lifetime is the correct scope
-		source = newTokenSource(r.baseCtx, a.ID, config, token, r.repo)
-		r.sources[a.ID] = source
-	}
-	r.mu.Unlock()
 
 	return provider.Credentials{User: a.LoginUser, Tokens: source}, nil
 }
@@ -1693,8 +1716,8 @@ func (r *Registry) closeLoopback(l *loopbackServer) {
 	}
 }
 
-// clientConfig builds the OAuth configuration for one of an account's
-// provider's clients: ClientInstalled or ClientWeb.
+// clientConfig builds the OAuth configuration a consent runs under, for one
+// of an account's provider's clients: ClientInstalled or ClientWeb.
 func (r *Registry) clientConfig(a Account, client, redirect string) (*oauth2.Config, error) {
 	registration, err := r.registration(a.Provider, client, a.Tenant)
 	if err != nil {
@@ -1706,10 +1729,45 @@ func (r *Registry) clientConfig(a Account, client, redirect string) (*oauth2.Con
 	return configFor(a.Provider, registration, client, redirect, false)
 }
 
+// grantConfig is the OAuth configuration an account's grant refreshes under,
+// that of the client that issued it, and whether that client is unusable:
+// the configuration then has no secret, and nothing may be asked with it.
+// For a caller holding mu.
+func (r *Registry) grantConfig(a Account) (config *oauth2.Config, unusable bool, err error) {
+	registration, err := r.registered(a.Provider, a.OAuthClient, a.Tenant)
+	if err != nil {
+		return nil, false, err
+	}
+	which := ClientInstalled
+	if a.OAuthClient == ClientWeb {
+		which = ClientWeb
+	}
+	config, err = configFor(a.Provider, registration, which, "", false)
+	return config, registration.Unusable, err
+}
+
 // registration is a provider's registration for one of its clients,
 // ClientInstalled or ClientWeb, with tenant in place of its own for
-// Microsoft when tenant is not empty.
+// Microsoft when tenant is not empty, for a consent to run under. A web
+// client whose sealed secret has not opened is ErrClientRejected, with the
+// provider asked nothing: no consent starts under one (Availability), so
+// this is the return of one that started before a restart.
 func (r *Registry) registration(kind provider.Kind, client, tenant string) (OAuthClient, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	registration, err := r.registered(kind, client, tenant)
+	if err != nil {
+		return OAuthClient{}, err
+	}
+	if registration.Unusable {
+		return OAuthClient{}, fmt.Errorf("%w: %s", ErrClientRejected, notOpened)
+	}
+	return registration, nil
+}
+
+// registered is registration for a caller holding mu, a client that is
+// unusable included.
+func (r *Registry) registered(kind provider.Kind, client, tenant string) (OAuthClient, error) {
 	var registration OAuthClient
 	switch kind {
 	case provider.KindGmail:

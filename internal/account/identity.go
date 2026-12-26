@@ -240,6 +240,24 @@ func identityOf(kind provider.Kind, client OAuthClient, token *oauth2.Token, now
 	return linkIdentity{Address: address, Subject: subject, Tenant: tenant}, nil
 }
 
+// IdentityAddress checks the ID token in token as a link at the provider does
+// (identityOf: the audience, the issuer, the times, Google's verification,
+// Microsoft's tenant, a subject) and returns only the address it names, for
+// an extension that sent a person to a provider under a client of its own.
+// client is that client, now the wall clock. The account's identifiers at the
+// provider are checked and dropped: a caller that never gets them cannot keep
+// them. Every refusal is ErrNoAddress, naming only its check.
+//
+// As for a link, the token must be the token endpoint's own answer to the
+// caller's code and PKCE verifier, over TLS: nothing here checks a signature.
+func IdentityAddress(kind provider.Kind, client OAuthClient, token *oauth2.Token, now time.Time) (string, error) {
+	id, err := identityOf(kind, client, token, now)
+	if err != nil {
+		return "", err
+	}
+	return id.Address, nil
+}
+
 // linkSubject is an ID token's sub as a link returns it: exactly as the
 // provider wrote it, never trimmed nor folded (OpenID Connect compares it
 // case-sensitively), and refused unless it is there, at most maxSubject

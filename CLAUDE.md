@@ -55,7 +55,12 @@ the long form of this file.
   route is mounted, its context ended at the stop and awaited without a bound before the engine,
   the registry and the database close; a `Go` once the start has begun is dropped, logged at
   error), open its own secrets with the daemon's sealer (`OpenSecret`, only
-  `secrets.ExtensionSecret(ref)`), register its metrics beside the core's (`Metrics`), keep its
+  `secrets.ExtensionSecret(ref)`), seal and open the keys and credentials it keeps in its state
+  (`SealKey`/`OpenKey`, only `secrets.ExtensionKey(ref)`), open the credential of an OAuth client of
+  its own from a file of `$CREDENTIALS_DIRECTORY` (`OpenOAuthClient(ref, name)`, only
+  `secrets.OAuthClient(ref)`, never a ref of the core's clients, `ErrOAuthClientRef`; no file is
+  `ErrNoEnvelope`, and `ClientSecretLost` tells what asking again does not change; there is no
+  method that seals one), register its metrics beside the core's (`Metrics`), keep its
   own small state in the database it describes (`State(name)`, `extension_state`: restored with it,
   never ahead of it) and hand back what a route of its takes below a prefix and does not answer
   (`Console`: what the core mounts at `/`, the console with `Options.Pages`, or without one
@@ -126,9 +131,25 @@ the long form of this file.
   `personal_live`, `personal_removed`, `team_live` and `team_removed`, and a hint naming the
   README's "Moving from the open console"; counts only, never an address, a label or an id;
   nothing when there are none, and never where people sign in, under `ExternalSignInOnly` or
-  `MAIL_PASSWORD_SIGN_IN`; a count that fails is logged and never stops the start).
+  `MAIL_PASSWORD_SIGN_IN`; a count that fails is logged and never stops the start). A web OAuth
+  client's sealed secret (`clientsecrets.go`, `webclients.go`; `GoogleWebClientRef` `google/web`,
+  `MicrosoftWebClientRef` `microsoft/web`) is opened after the send-hash root and before the
+  registry, from a regular file of 4 KiB at most through `os.Root`, within 10 s, and **never stops
+  the start** once the root opened: an envelope the key service refused or did not answer for
+  leaves the client `Unusable` and is tried again at 5 s doubling to 5 minutes, then handed to
+  `Registry.OpenWebClient`; one missing, or that does not open (`secrets.DoesNotOpen`), leaves it so
+  until a restart. Each is said at error at start and hourly with `client`, `variable`, `file`,
+  `reason` (`no_envelope`, `sealed_elsewhere`, `does_not_open`, `key_service`) and the key service's
+  `service_code` when it is one word, never its message, which names its key and this server's role.
+  Each web client is then proved once in the background (`ProveWebClient`, below).
 - `internal/config` — env only (`MAIL_*`) plus `.env`; `Load()` returns every error at once;
-  `String()` redacts secrets, and names the credentials' sealer, never a KMS key's ARN.
+  `String()` redacts secrets, and names the credentials' sealer, never a KMS key's ARN. A web
+  OAuth client's `_ID` needs exactly one of `_SECRET` and `_SECRET_SEALED`
+  (`OAuthClient.SecretSealed`: a file's name in `$CREDENTIALS_DIRECTORY`, `CredentialsDir`, 1 to 128
+  of `[A-Za-z0-9._-]`, starting neither with a dot nor as a Google secret does,
+  `ValidCredentialName`; refused unless a key service seals the credentials), and either needs the
+  `_ID`; `Load` never opens the file, which the commands that load the same environment are not
+  handed, and `String()` says `unset`, `set` or `sealed`.
   `PasswordSignIn` (`MAIL_PASSWORD_SIGN_IN`, default false, beside `KeysMaySend`; `password_sign_in`
   in `String()`): whether people sign in with a password here; off, the server has no people.
   `RetiredMCP` names, in order, `MAIL_MCP_HTTP`, `MAIL_MCP_KEY` and `MAIL_MCP_ELICIT_SEND` where the
@@ -136,7 +157,8 @@ the long form of this file.
   `strconv.ParseBool` reads false; empty is unset): read by nothing else, refused by nothing.
 - `internal/obs` — `log/slog` with redaction of addresses and credentials (an own key's secret
   after its prefix, and the generic shape of an issued key's after its selector), Prometheus
-  metrics.
+  metrics (`WatchOAuthClients`: `mailserver_oauth_client_state{client, state}`, read at every
+  scrape, exactly one state per client 1).
 - `internal/lockfile` — the data directory's lock: two daemons on one database corrupt the index.
 - `internal/store` — SQLite (modernc, no cgo): a writer pool with `_txlock=immediate` and
   `MaxOpenConns(1)`, a reader pool with `query_only`, embedded `.sql` migrations plus
@@ -290,12 +312,15 @@ the long form of this file.
   seven purposes, `credential/oauth-token`, `credential/password`, `send/hash-root`,
   `auth/kdf-salt-key`, `extension/secret` (`ExtensionSecret(ref)`: an extension's secret outside
   the database, which `serve` never seals, never rewrapped: sealed again and re-installed),
-  `extension/key` (`ExtensionKey(ref)`: a key an extension keeps sealed in its own state in the
-  database, restored with it, which `serve` never seals and `rewrap-credentials` never reaches, so
+  `extension/key` (`ExtensionKey(ref)`: a key or a credential an extension keeps sealed in its own
+  state in the database, through `Deps.SealKey`/`OpenKey`, restored with it, which `serve` never
+  seals and `rewrap-credentials` never reaches, so
   it opens only under the key that sealed it, a keyring key by its id (a rotation or a move to KMS
   that drops it loses it) or a key service's key with the `MAIL_ENV` that sealed it) and
   `credential/oauth-client` (`OAuthClient(ref)`: an OAuth client's own credential at its provider,
-  its ref the client, never a mailbox, which `Credential` never makes and nothing here seals yet),
+  its ref the client, never a mailbox, which `Credential` never makes, `rewrap-credentials` never
+  reaches and nothing here seals: the daemon opens its web clients' from the files the service
+  manager hands it),
   and a ref, a credential's account id, a meta row, an extension's name for its secret or key, or a
   client's name, both held to a key service's encryption-context rule by every sealer;
   `Knows`/`Current` read only the header) and a `Composite` that seals with its active sealer and
@@ -315,7 +340,7 @@ the long form of this file.
   only: account wraps bound to the seal id (never the address), the server's salt, the wrap under
   the product key, the browser vault's AAD, the seal domain `ML`/`mlv1` and kinds, grants at
   `GrantRow(namespace, namespace, seal id, epoch)`. The profile is the kit's `profiles/mailie`
-  (v0.7.0), which `keyscheme.go` gives the core's names as aliases and forwarders, and
+  (v0.14.0), which `keyscheme.go` gives the core's names as aliases and forwarders, and
   `web/src/crypto/mailie.ts` re-exports from `@thehappieco/kit/profiles/mailie`; only the server's
   helpers stay here (`server.go`: the address as stored, the salt it hands out, drawing seal ids),
   and in the console `normaliseAddress`, `newNamespace` and `openBrowserVaultKey`. Its vectors
@@ -457,7 +482,20 @@ the long form of this file.
   found the IMAP server to be (`ServerKind`, `ServerKindOf`: the send path's
   `provider.IsGmailServer`) is kept with the mailbox (`accounts.server_kind`, migration 0027): a
   password mailbox's login check records it when it is added, and every sync login when it changes
-  (`SetServerKind`); only a report reads it.
+  (`SetServerKind`); only a report reads it. Where a web client stands with its provider
+  (`webclient.go`, `WebClientState`: `unset`, `unopened`, `unproved`, `proved`, `rejected`,
+  `no_mailbox`): a client whose sealed secret has not opened is `OAuthClient.Unusable`, which harms
+  no mailbox — `Availability` offers no web consent, an access token held is used until it ends, and
+  a refresh is then `provider.ErrTemporary` with `ErrClientRejected`, the provider asked nothing and
+  nothing written on the mailbox (never `ErrNotConfigured`'s path, which writes `StateError`);
+  `OpenWebClient` gives it the secret later, to every token source already built too.
+  `ProveWebClient` refreshes one live, active mailbox of the client now, once per start, through its
+  own token source (`tokenSource.prove`; up to three when a grant of its own ended, again after 10 s
+  and 30 s without an answer, never one of a closed or withheld team), stored as any refresh and any
+  other failure leaving the token and the state alone; every later refresh and code exchange keeps the
+  state true (`hearWebClient`), its line naming the client and the state alone. For an extension:
+  `CanonicalAddress`, the one-mailbox rule, and `IdentityAddress`, a link's checks of an ID token,
+  which returns the address alone.
 - `internal/workspace` — workspaces (personal, team, the one operator workspace), members and
   per-mailbox grants (`read`, `act`, `send`, `manage`, which owners and admins hold by their role
   and members only as a stored flag), the protections each write keeps (last owner, last reader)
@@ -953,7 +991,8 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   code is exchanged; another owner's is `not_found` and the row stays. The web flow's redirect is `MAIL_PUBLIC_URL + /oauth/return` (a
   console route), never derived from `Host`; a console that is not on loopback is never offered
   `loopback`. Refresh uses the client that issued the token (`accounts.oauth_client`);
-  `invalid_client` is a configuration error, not a dead grant. A new grant, a first one or a
+  `invalid_client` is a configuration error, not a dead grant, and so is a client whose sealed
+  secret has not opened, which is asked for nothing. A new grant, a first one or a
   re-authorization's, is stored only once one login with it worked (`checkGrant`): a refusal is
   `ErrMailboxRefused`, and a check that could not run (a server down, slow or throttling) is
   `ErrGrantUnproved`, `internal` "upstream: …" with a `Retry` of 30 s, storing nothing either;

@@ -57,8 +57,10 @@ type Extension func(ctx context.Context, r *Router, d Deps) error
 // and account ownership included. An extension that signs people in through
 // an identity provider calls Service.SignInExternal, and Service.PinIdentityKey
 // for the keys it pins, under SignInLimits. Nor does it hold the daemon's
-// sealer: OpenSecret opens an extension's own secrets with it, and nothing
-// else; nor the database: State keeps the extension's own state there, and
+// sealer: OpenSecret opens an extension's own secrets with it, SealKey and
+// OpenKey seal and open the keys it keeps in its own state, OpenOAuthClient
+// opens its own OAuth clients' secrets, and nothing opens anything of the
+// core's; nor the database: State keeps the extension's own state there, and
 // nothing else.
 type Deps struct {
 	// Config is the daemon's configuration, as loaded.
@@ -88,12 +90,13 @@ type Deps struct {
 	// Deps that Run made.
 	Console http.Handler
 
-	// run is what Go, OpenSecret and State reach. Only Run makes one.
+	// run is what Go, OpenSecret, SealKey, OpenKey, OpenOAuthClient and State
+	// reach. Only Run makes one.
 	run *extensionRun
 }
 
-// ErrNoSealer says OpenSecret was called on Deps that Run did not make, which
-// have no sealer to open with.
+// ErrNoSealer says OpenSecret, SealKey, OpenKey or OpenOAuthClient was called
+// on Deps that Run did not make, which have no sealer to seal or open with.
 var ErrNoSealer = errors.New("app: no sealer: these Deps were not made by the daemon")
 
 // ErrNoState says State was called on Deps that Run did not make, which have
@@ -141,6 +144,58 @@ func (d Deps) OpenSecret(ctx context.Context, ref string, envelope []byte) ([]by
 		return nil, ErrNoSealer
 	}
 	return d.run.sealer.Open(ctx, secrets.ExtensionSecret(ref), envelope)
+}
+
+// SealKey seals a key or a credential the extension keeps in its own state
+// (State), for secrets.ExtensionKey(ref) and for nothing else, with what the
+// daemon's sealer seals with now. ref is the extension's name for it: part of
+// what the envelope authenticates, so one moved to another name does not open
+// there. A ref no key service would take is secrets.ErrBinding, and Deps that
+// Run did not make have no sealer: ErrNoSealer.
+//
+// `rewrap-credentials` reaches no extension's state, so the envelope opens
+// only while the key that sealed it is configured (secrets.ExtensionKey).
+func (d Deps) SealKey(ctx context.Context, ref string, plaintext []byte) ([]byte, error) {
+	if d.run == nil || d.run.sealer == nil {
+		return nil, ErrNoSealer
+	}
+	return d.run.sealer.Seal(ctx, secrets.ExtensionKey(ref), plaintext)
+}
+
+// OpenKey opens what SealKey sealed for the same ref, and nothing else: an
+// envelope of another ref, or of another purpose (an extension's secret, a
+// credential, the send-hash root), does not open, and says so
+// (secrets.DoesNotOpen). Any other error, a key service not reached, says
+// nothing about the envelope. A ref no key service would take is
+// secrets.ErrBinding, and Deps that Run did not make have no sealer:
+// ErrNoSealer.
+func (d Deps) OpenKey(ctx context.Context, ref string, envelope []byte) ([]byte, error) {
+	if d.run == nil || d.run.sealer == nil {
+		return nil, ErrNoSealer
+	}
+	return d.run.sealer.Open(ctx, secrets.ExtensionKey(ref), envelope)
+}
+
+// OpenOAuthClient opens the credential of an OAuth client of the extension's
+// own: the file the service manager handed the daemon under name, in
+// Config.CredentialsDir, sealed for secrets.OAuthClient(ref). Nothing here
+// seals one: whatever puts the file there does. ClientSecretLost tells a file
+// that is missing or does not open, which asking again does not change, from
+// a key service that could not be asked. A ref of the core's own clients
+// (GoogleWebClientRef, MicrosoftWebClientRef) is ErrOAuthClientRef, whatever
+// the file holds; one no key service would take is secrets.ErrBinding, and
+// Deps that Run did not make have no sealer: ErrNoSealer.
+func (d Deps) OpenOAuthClient(ctx context.Context, ref, name string) ([]byte, error) {
+	if d.run == nil || d.run.sealer == nil {
+		return nil, ErrNoSealer
+	}
+	if ref == GoogleWebClientRef || ref == MicrosoftWebClientRef {
+		return nil, ErrOAuthClientRef
+	}
+	if err := secrets.OAuthClient(ref).Validate(); err != nil {
+		return nil, err
+	}
+	return openClientSecret(ctx, d.run.sealer, d.Config.CredentialsDir, name, ref)
 }
 
 // State is the extension's own small durable state, kept in the daemon's
@@ -204,9 +259,9 @@ func (e extensionState) Write(ctx context.Context, put map[string][]byte, del []
 	return e.svc.WriteExtensionState(ctx, e.name, put, del)
 }
 
-// extensionRun is the daemon's side of Deps.Go, Deps.OpenSecret and
-// Deps.State: its sealer, its service, and the background work the
-// extensions asked for.
+// extensionRun is the daemon's side of Deps.Go, of Deps.OpenSecret, SealKey,
+// OpenKey and OpenOAuthClient, and of Deps.State: its sealer, its service,
+// and the background work the extensions asked for.
 type extensionRun struct {
 	sealer  secrets.Sealer
 	service *service.Service

@@ -337,6 +337,7 @@ func (r *Registry) finishLink(ctx context.Context, link PendingLink, rd Redirect
 		return Account{}, "", err
 	}
 	token, err := exchange(ctx, config, rd.Code, link.verifier)
+	r.hearExchange(kind, ClientWeb, err)
 	if err != nil {
 		return Account{}, "", err
 	}
