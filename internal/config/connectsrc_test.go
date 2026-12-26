@@ -43,7 +43,7 @@ func TestConnectSrcIsAListOfOriginsAsABrowserWritesThem(t *testing.T) {
 	if !slices.Equal(cfg.ConnectSrc, want) {
 		t.Errorf("ConnectSrc = %q\nwant %q", cfg.ConnectSrc, want)
 	}
-	if !strings.Contains(cfg.String(), "connect_src="+strings.Join(want, ",")) {
+	if !strings.Contains(cfg.String(), "connect_src="+strings.Join(want, " ")) {
 		t.Errorf("String() does not list the origins:\n%s", cfg.String())
 	}
 }

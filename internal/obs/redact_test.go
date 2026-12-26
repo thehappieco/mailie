@@ -180,6 +180,12 @@ func TestAWebAddressLosesItsPasswordAndItsQuery(t *testing.T) {
 		{"postgres://user:LEAK@db.example.com:5432/mail", "postgres://[redacted]@db.example.com:5432/mail"},
 		{"https://LEAK@h.example.com/p", "https://[redacted]@h.example.com/p"},
 		{`parse "postgres://user:LEAK@h:bad/db": invalid port`, `parse "postgres://[redacted]": invalid port`},
+		// What net/url really says of such an address repeats a piece of it.
+		{
+			`parse "https://ana:LEAK/2@h.example.com": invalid port ":LEAK" after host`,
+			`parse "https://[redacted]": invalid port [redacted] after host`,
+		},
+		{`parse "https://ana:LE%zzAK@h/db": invalid URL escape "%zz"`, `parse "https://[redacted]@h/db": invalid URL escape [redacted]`},
 		// Passwords nobody escaped: each character that ends a part of an
 		// address, and a space, which ends the address itself.
 		{"postgres://user:LE/AK@h/db", "postgres://[redacted]"},
@@ -194,6 +200,18 @@ func TestAWebAddressLosesItsPasswordAndItsQuery(t *testing.T) {
 		// No scheme, or no address at all.
 		{"GET /oauth/return?code=LEAK&state=LEAK&page=2", "GET /oauth/return?code=[redacted]&state=[redacted]&page=2"},
 		{"body refresh_token=LEAK&client_id=abc", "body refresh_token=[redacted]&client_id=abc"},
+		// A header's value, two words, where one was expected.
+		{"access_token=Bearer LEAK", "access_token=[redacted]"},
+		{"password=Basic LEAK", "password=[redacted]"},
+		{"GET /p?key=bearer LEAK", "GET /p?key=[redacted]"},
+		// The header rule takes the scheme: it must find the password gone.
+		{"basic https://ana:LEAK@h/p", "basic [redacted]://[redacted]@h/p"},
+		{
+			`helper said {"AccessKeyId":"LEAK","SecretAccessKey": "LEAK","Version":1}`,
+			`helper said {"AccessKeyId":"[redacted]","SecretAccessKey": "[redacted]","Version":1}`,
+		},
+		// The daemon's own start line, with two origins that have a port.
+		{"connect_src=http://a.localhost:8290 http://b.localhost:8290", "connect_src=http://a.localhost:8290 http://b.localhost:8290"},
 	} {
 		got := obs.Redact(tc.in)
 		if got != tc.want {
@@ -230,6 +248,18 @@ func TestTheLogNeverHoldsAnAddressesCredentials(t *testing.T) {
 		if n := strings.Count(out, "h.example.com/p"); n != 5 {
 			t.Errorf("%s: %d of 5 lines still say where: %s", format, n, out)
 		}
+	}
+}
+
+func TestAKeyAnErrorQuotesNeverSurvivesAndADigestDoes(t *testing.T) {
+	key := strings.Repeat("0f", 32)
+	if got := obs.Redact(`MAIL_X: "` + key + `" is not one`); got != `MAIL_X: "[redacted]" is not one` {
+		t.Errorf("a quoted key: %s", got)
+	}
+	var buf bytes.Buffer
+	obs.NewLoggerTo(&buf, "info", "json").Info("uploaded", "sha256", key)
+	if !strings.Contains(buf.String(), key) {
+		t.Errorf("a digest is gone from its line: %s", buf.String())
 	}
 }
 

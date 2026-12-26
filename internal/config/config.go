@@ -389,8 +389,8 @@ func Load() (Config, error) {
 
 	if env.IsProd() {
 		if cfg.IMAPDebug {
-			bad("MAIL_IMAP_DEBUG: the raw IMAP trace contains the XOAUTH2 bearer token " +
-				"and is not allowed in prod")
+			bad("MAIL_IMAP_DEBUG: the raw IMAP trace contains access tokens, passwords " +
+				"and messages, and is not allowed in prod")
 		}
 		if cfg.Webhooks.AllowHTTP {
 			bad("MAIL_WEBHOOK_ALLOW_HTTP: refusing to deliver message metadata in cleartext in prod")
@@ -498,25 +498,25 @@ func publicURL(env Env, errs *[]error) string {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return bad("%q is not a URL", raw)
+		return bad("%s is not a URL", quoteOrigin(raw))
 	}
 	switch {
 	case u.Scheme != "http" && u.Scheme != "https":
-		return bad("want http:// or https://, got %q", raw)
+		return bad("want http:// or https://, got %s", quoteOrigin(raw))
 	case u.Host == "" || u.Hostname() == "":
-		return bad("%q has no host", raw)
+		return bad("%s has no host", quoteOrigin(raw))
 	case strings.HasSuffix(u.Host, ":"):
 		// url.Parse accepts it, and the redirect_uri built from it would
 		// then match no URI anyone registered.
-		return bad("%q has an empty port", raw)
+		return bad("%s has an empty port", quoteOrigin(raw))
 	case u.Port() != "" && !validPort(u.Port()):
-		return bad("%q: port must be 1-65535", raw)
+		return bad("%s: port must be 1-65535", quoteOrigin(raw))
 	case u.User != nil:
-		return bad("%q must not carry credentials", raw)
+		return bad("%s must not carry credentials", quoteOrigin(raw))
 	case u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(raw, "?") || strings.HasSuffix(raw, "#"):
-		return bad("%q must be an origin, without a query or fragment", raw)
+		return bad("%s must be an origin, without a query or fragment", quoteOrigin(raw))
 	case u.Path != "" && u.Path != "/":
-		return bad("%q must be an origin, without a path: the console is served at the root", raw)
+		return bad("%s must be an origin, without a path: the console is served at the root", quoteOrigin(raw))
 	case u.Scheme == "http" && !IsLoopbackHost(u.Hostname()) && !localhostName(u.Hostname()):
 		// A name under .localhost never leaves the machine either (RFC 6761,
 		// and browsers treat it as a secure context), as MAIL_CONNECT_SRC
@@ -535,6 +535,16 @@ func publicURL(env Env, errs *[]error) string {
 	return u.Scheme + "://" + host
 }
 
+// quoteOrigin quotes a value an origin was expected in, for a complaint about
+// it. One with an @ may hold a password, and with its scheme mistyped nothing
+// would recognise it in the log: it is not quoted.
+func quoteOrigin(raw string) string {
+	if strings.Contains(raw, "@") {
+		return "an address with an @"
+	}
+	return strconv.Quote(raw)
+}
+
 // connectSrc reads the origins the console may also connect to: a list
 // separated by spaces, each an origin as publicURL reads one, without a path,
 // a query, a fragment or credentials, and without the wildcards a CSP source
@@ -547,7 +557,7 @@ func connectSrc(env Env, errs *[]error) []string {
 	for _, raw := range strings.Fields(os.Getenv("MAIL_CONNECT_SRC")) {
 		origin, complaint := connectOrigin(env, raw)
 		if complaint != "" {
-			*errs = append(*errs, fmt.Errorf("MAIL_CONNECT_SRC: %q: %s", raw, complaint))
+			*errs = append(*errs, fmt.Errorf("MAIL_CONNECT_SRC: %s: %s", quoteOrigin(raw), complaint))
 			continue
 		}
 		if !slices.Contains(out, origin) {
@@ -717,7 +727,7 @@ func credentials(errs *[]error) Credentials {
 	if v := str("MAIL_CREDENTIAL_KEY_ID", ""); v != "" {
 		id, err := strconv.ParseUint(v, 10, 8)
 		if err != nil || id == 0 {
-			*errs = append(*errs, fmt.Errorf("MAIL_CREDENTIAL_KEY_ID: want a number between 1 and 255, got %q", v))
+			*errs = append(*errs, errors.New("MAIL_CREDENTIAL_KEY_ID: want a number between 1 and 255"))
 		} else {
 			out.ActiveKeyID = uint8(id)
 		}
@@ -746,19 +756,23 @@ func credentials(errs *[]error) Credentials {
 	// without MAIL_CREDENTIAL_KEY_HEX, no id is taken: every keyring key is a
 	// previous one.
 	activeTaken := raw != "" || !underKMS
-	for _, part := range strings.Split(str("MAIL_CREDENTIAL_PREVIOUS_KEYS", ""), ",") {
+	//
+	// No complaint here quotes what it refuses: a forgotten id, or one on the
+	// wrong side of the colon, would put a key in it, and from there in the
+	// log of whatever starts this program.
+	for i, part := range strings.Split(str("MAIL_CREDENTIAL_PREVIOUS_KEYS", ""), ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
 		idStr, keyStr, ok := strings.Cut(part, ":")
 		if !ok {
-			*errs = append(*errs, fmt.Errorf("MAIL_CREDENTIAL_PREVIOUS_KEYS: want <id>:<hex>, got %q", part))
+			*errs = append(*errs, fmt.Errorf("MAIL_CREDENTIAL_PREVIOUS_KEYS: entry %d is not <id>:<hex>", i+1))
 			continue
 		}
 		id, err := strconv.ParseUint(strings.TrimSpace(idStr), 10, 8)
 		if err != nil || id == 0 {
-			*errs = append(*errs, fmt.Errorf("MAIL_CREDENTIAL_PREVIOUS_KEYS: %q is not a key id between 1 and 255", idStr))
+			*errs = append(*errs, fmt.Errorf("MAIL_CREDENTIAL_PREVIOUS_KEYS: entry %d does not start with a key id between 1 and 255", i+1))
 			continue
 		}
 		key, err := decodeKey(strings.TrimSpace(keyStr))
@@ -847,12 +861,14 @@ func (c Config) String() string {
 }
 
 // connectSrcField is the console's extra origins for String, only when there
-// are some: without them the line is what it always was.
+// are some: without them the line is what it always was. Separated by spaces,
+// as the variable is: the log reads a comma after a port as part of a
+// malformed address, and masks all of it.
 func connectSrcField(origins []string) string {
 	if len(origins) == 0 {
 		return ""
 	}
-	return " connect_src=" + strings.Join(origins, ",")
+	return " connect_src=" + strings.Join(origins, " ")
 }
 
 func configured(ok bool) string {

@@ -45,7 +45,9 @@ func LoadDotEnv(path string) (err error) {
 
 		key, value, ok := strings.Cut(text, "=")
 		if !ok {
-			return fmt.Errorf("config: %s line %d: expected KEY=VALUE, got %q", path, line, text)
+			// Not quoted: what is there may be a secret with a colon where
+			// the equals sign belongs.
+			return fmt.Errorf("config: %s line %d: expected KEY=VALUE", path, line)
 		}
 		key = strings.TrimSpace(key)
 		if key == "" {

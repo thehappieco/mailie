@@ -63,10 +63,20 @@ var (
 	// urlRE is any other address, up to what cannot be in one.
 	urlRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^\s"'<>]+)`)
 	// paramRE is a parameter that carries a credential in an address with no
-	// scheme, a path alone.
-	paramRE = regexp.MustCompile(`(?i)([?&][a-z_-]*(?:key|code|state)=)[^&\s"'<>]+`)
+	// scheme, a path alone. A header's value written as one is two words.
+	paramRE = regexp.MustCompile(`(?i)([?&][a-z_-]*(?:key|code|state)=)(?:(?:bearer|basic)\s+)?[^&\s"'<>]+`)
 	// formRE is a value named as a credential in a form, wherever it starts.
-	formRE = regexp.MustCompile(`(?i)((?:token|secret|password|passwd|passphrase|verifier|assertion)=)[^&\s"'<>]+`)
+	formRE = regexp.MustCompile(`(?i)((?:token|secret|password|passwd|passphrase|verifier|assertion)=)(?:(?:bearer|basic)\s+)?[^&\s"'<>]+`)
+	// jsonRE is the same in a JSON document, as the AWS SDK quotes what a
+	// credential helper printed.
+	jsonRE = regexp.MustCompile(`(?i)("[a-z_]*(?:token|secret|password|accesskey)[a-z_]*"\s*:\s*")[^"]*`)
+	// invalidPartRE is what net/url says of an address it could not read: a
+	// piece of it, quoted on its own, which may be a password's.
+	invalidPartRE = regexp.MustCompile(`(invalid (?:port|URL escape) )\\*"(?:[^"\\]|\\.)*"`)
+	// quotedKeyRE is a 32-byte key in hexadecimal inside quotes, as an error
+	// says of a setting whose value it refuses. A digest logged as a value has
+	// no quotes here.
+	quotedKeyRE = regexp.MustCompile(`"[0-9A-Fa-f]{64}"`)
 )
 
 // secretKeys are attribute names whose value never reaches the log. Matched as
@@ -136,6 +146,13 @@ func Redact(s string) string {
 		s = paramRE.ReplaceAllString(s, "${1}"+redacted)
 		s = formRE.ReplaceAllString(s, "${1}"+redacted)
 	}
+	if strings.Contains(s, `"`) {
+		s = invalidPartRE.ReplaceAllString(s, "${1}"+redacted)
+		s = jsonRE.ReplaceAllString(s, "${1}"+redacted)
+		s = quotedKeyRE.ReplaceAllString(s, `"`+redacted+`"`)
+	}
+	// After the addresses, never before: "basic https://" would lose the
+	// scheme that says an address follows.
 	s = xoauth2RE.ReplaceAllString(s, "$1 $2 "+redacted)
 	s = bearerRE.ReplaceAllString(s, "$1 "+redacted)
 	s = issuedKeyRE.ReplaceAllString(s, "$1."+redacted)

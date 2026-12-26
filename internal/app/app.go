@@ -736,11 +736,11 @@ func coreRoutes(mux *http.ServeMux, rest *api.Handler, metrics http.Handler) {
 	}
 }
 
-// debugWriter sends the raw IMAP protocol to the log at debug level. The
-// logger redacts the XOAUTH2 line on the way out, and a login with a password
-// is left out of what gets here; but nothing recognises a password in the
-// words of a server that repeats it later, or a message's text. Configuration
-// refuses this outside development regardless.
+// debugWriter sends the raw IMAP protocol to the log at debug level: messages
+// and access tokens, of which the logger masks only an XOAUTH2 line that
+// arrives whole. A login with a password is left out of what gets here, but
+// nothing recognises one in the words of a server that repeats it later. So
+// configuration refuses this in prod.
 type debugWriter struct{ logger *slog.Logger }
 
 func (w debugWriter) Write(p []byte) (int, error) {
