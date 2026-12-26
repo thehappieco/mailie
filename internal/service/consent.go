@@ -564,13 +564,13 @@ func (s *Service) SetMailboxSync(ctx context.Context, p Principal, accountID str
 		if err != nil {
 			return AccountSync{}, err
 		}
-		return s.syncSwitched(ctx, a.ID, switched)
+		return s.syncSwitched(ctx, a, on, switched)
 	}
 	switched, err := s.switchSync(ctx, p, a, on, req.Version, check, nil)
 	if err != nil {
 		return AccountSync{}, err
 	}
-	return s.syncSwitched(ctx, a.ID, switched)
+	return s.syncSwitched(ctx, a, on, switched)
 }
 
 // stillLiveTx is a turn-off's check in its write that a mailbox read live
@@ -595,11 +595,17 @@ func stillLiveTx(ctx context.Context, accountID string) func(*sql.Tx) error {
 // sync as it stands, or off for a team mailbox its owner's turn-off found
 // removed (removed since they read it live), which is found only on the
 // removed mailboxes' paths now. Never not found for an act that committed.
-func (s *Service) syncSwitched(ctx context.Context, id string, switched store.MailboxSyncSwitch) (AccountSync, error) {
+// a is the mailbox as it was read before the switch.
+func (s *Service) syncSwitched(ctx context.Context, a account.Account, on bool, switched store.MailboxSyncSwitch) (AccountSync, error) {
 	if switched.Removed {
 		return AccountSync{State: syncOff}, nil
 	}
-	return s.currentSync(ctx, id)
+	left := AccountSync{State: syncOff}
+	if on {
+		// Switching on leaves a pause as it is.
+		left = withHold(AccountSync{Enabled: true, State: syncOff}, a)
+	}
+	return s.changedSync(ctx, a.ID, left)
 }
 
 // errLiveAgain is a removed mailbox's kept index asked to go once the
@@ -756,7 +762,8 @@ func (s *Service) liftPersonalHold(ctx context.Context, p Principal, a account.A
 	if _, err := s.liftHold(ctx, p, a, nil); err != nil {
 		return AccountSync{}, err
 	}
-	return s.currentSync(ctx, a.ID)
+	// Held no longer; whether it is on is its person's consent, unread here.
+	return s.changedSync(ctx, a.ID, AccountSync{State: syncOff})
 }
 
 // liftHold lifts the hold the operator's turn-off put on a personal
@@ -963,13 +970,36 @@ func (s *Service) StopMailboxSync(ctx context.Context, p Principal, accountID st
 	if len(switched.Told) > 0 {
 		s.noticesChanged()
 	}
+	left := AccountSync{State: syncOff}
 	if removed {
-		return AccountSync{State: syncOff}, nil
+		return left, nil
 	}
-	return s.currentSync(ctx, a.ID)
+	if a.OwnerUserID != "" {
+		// A personal one is held, since now if it was not yet.
+		if a.SyncHeldAt.IsZero() {
+			a.SyncHeldAt = s.now()
+		}
+		left.Held, left.HeldSince = true, a.SyncHeldAt.Unix()
+	}
+	return s.changedSync(ctx, a.ID, left)
 }
 
-// currentSync reads an account's sync again, after a change to it.
+// changedSync answers a mailbox's sync once a change to it has committed: as
+// it reads now, under a time of its own (afterCommit), or left, what the
+// change made of it, when it cannot be read. The change is done either way,
+// and an error would say it was not.
+func (s *Service) changedSync(ctx context.Context, id string, left AccountSync) (AccountSync, error) {
+	readCtx, cancel := s.afterCommit(ctx)
+	defer cancel()
+	st, err := s.currentSync(readCtx, id)
+	if err == nil || CodeOf(err) == CodeNotFound {
+		return st, err
+	}
+	s.log.Warn("a mailbox's sync was changed, but reading it back failed", "account", id, "err", err)
+	return left, nil
+}
+
+// currentSync reads an account's sync as it stands.
 func (s *Service) currentSync(ctx context.Context, id string) (AccountSync, error) {
 	a, err := s.accounts.Repo().Get(ctx, id)
 	switch {

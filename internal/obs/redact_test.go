@@ -37,6 +37,76 @@ func TestAnAddressInAnyScriptKeepsOnlyItsFirstLetterToo(t *testing.T) {
 	}
 }
 
+func TestAnAddressIsMaskedInEveryShapeAServerPrints(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"a quoted local part", `550 <"ana lima"@example.com> unknown`, `550 <a…@example.com> unknown`},
+		{"a quoted local part that starts a line", `"ana lima"@example.com: no such user`, `a…@example.com: no such user`},
+		{"a quoted local part with a quote in it", `to "ana \"li\" ma"@example.com`, `to a…@example.com`},
+		{"a quoted local part an error quotes again", `for \"ana lima\"@example.com`, `for a…@example.com`},
+		{"a quoted local part that starts with no letter", `to " ana"@example.com`, `to …@example.com`},
+		{"a quoted address before a domain", `to "ana@example.com"@relay.example.net`, `to a…@relay.example.net`},
+		{"two quoted ones", `"ana lima"@example.com, "bea sá"@example.org`, `a…@example.com, b…@example.org`},
+		{"a local part of another script", "refused анна.иванова@пример.рф", "refused а…@пример.рф"},
+		{"one with an accent of its own", "refused jose\u0301.lima@example.com", "refused j…@example.com"},
+		{"one with a picture in it", "refused ana\U0001F469\U0001F3FD\u200D\U0001F4BBlima@example.com", "refused a…@example.com"},
+		{"a domain in its ASCII form", "refused ana.lima@xn--e1afmkfd.xn--p1ai", "refused a…@xn--e1afmkfd.xn--p1ai"},
+		{"an escaped @", "GET /principals/ana.lima%40example.com/ 404", "GET /principals/a…%40example.com/ 404"},
+		{"an escaped @ in a web address", "at https://dav.example.com/u/ana.lima%40example.com/in", "at https://dav.example.com/u/a…%40example.com/in"},
+		{"an @ escaped twice", "login ana.lima%2540example.com", "login a…%2540example.com"},
+		{"escaped letters before it", "login jo%C3%A3o.lima%40example.com", "login j…%40example.com"},
+		{"a guest of a Microsoft tenant", "account 'ana.lima_example.com#EXT#@contoso.onmicrosoft.com' is", "account 'a…@contoso.onmicrosoft.com' is"},
+		{"a mark at the end of a local part", "refused ana.lima!@example.com", "refused a…@example.com"},
+		{"a mask of the server's own", "sent to an***ma@example.com and ana.l••••@example.com", "sent to a…@example.com and a…@example.com"},
+		{"a mask in brackets", "sent to ana.l[...]@example.com", "sent to a…@example.com"},
+		{"an @ in brackets", "write to ana.lima[at]example.com or ana.lima (at) example.com", "write to a…[at]example.com or a… (at) example.com"},
+		{"an address of a host's number", "ana.lima@[192.0.2.1] and ana.lima@[IPv6:2001:db8::1]", "a…@[192.0.2.1] and a…@[IPv6:2001:db8::1]"},
+	} {
+		got := obs.Redact(tc.in)
+		if got != tc.want {
+			t.Errorf("%s: Redact(%q)\n got %q\nwant %q", tc.name, tc.in, got, tc.want)
+		}
+		if again := obs.Redact(got); again != got {
+			t.Errorf("%s: not stable: %q became %q", tc.name, got, again)
+		}
+	}
+}
+
+func TestAnOrdinaryLineStaysAsItIs(t *testing.T) {
+	for _, line := range []string{
+		// Versions and module paths.
+		"built with a@v1.2.3",
+		"github.com/emersion/go-imap/v2@v2.0.0-beta.7 and golang.org/x/net@v0.47.0",
+		"modernc.org/sqlite@v1.40.1/lib/sqlite.go:123 +0x1c",
+		"example.com/mod@v0.0.0-20261226134200-9f3c0a7be41d",
+		`"vue@^3.5.0", "@types/node@24.1.0", typescript@5.9.2(vue@3.5.0)`,
+		"image alpine@sha256:9f3c0a7be41d2c58",
+		// Ids, selectors, digests and names.
+		"account acc_9f3c0a7be41d2c58 workspace wsp_operator user usr_0011223344556677",
+		"workspace 0b4a3c5e-0000-4000-8000-000000000001 selector tst_9f3c0a7be41d2c58",
+		"sha256 " + strings.Repeat("0f", 32),
+		"backup db/2026/12/26/mailie-20261226T134200Z-9f3c0a7be41d2c58.mlbk written",
+		"backup_mailie-2026-12-26-134200-9f3c0a7be41d2c58-9f3c0a7be41d2c58.db",
+		"mailserver_http_request_seconds_bucket and sync_passes_total_by_account_folder_and_outcome",
+		"index messages_account_folder_internal_date dropped, usage_messages_update_of_vanished_at kept",
+		// Times, addresses of hosts and numbers.
+		"2026-12-26T13:42:00.123456789Z took 1.5s, next at 13:45:00+01:00",
+		"listening on 127.0.0.1:8080 and [::1]:8080",
+		"92% done, 40% left, 100%4 of it",
+		// What a mail server says with no address in it.
+		`* OK [UIDVALIDITY 3857529045] UIDs valid @ 4392`,
+		`BAD "INBOX/a b" @ line 3`,
+		"dial tcp: lookup imap.example.com on 10.0.0.2:53: no such host",
+		"look at example.com, or (at) once, and at [at] most",
+		// Quotes that hold no address.
+		`origin "a", suffix "@example.com"`,
+		`{"kind":"suffix","value":"@example.com"}`,
+	} {
+		if got := obs.Redact(line); got != line {
+			t.Errorf("Redact(%q)\n got %q", line, got)
+		}
+	}
+}
+
 func TestAnAPIKeyKeepsItsPrefixAndLosesItsSecret(t *testing.T) {
 	// The prefix is a lookup selector, so keeping it makes a log line
 	// traceable to a caller; the rest authenticates and must not survive.
@@ -72,6 +142,43 @@ func TestTheLogNeverHoldsAnIssuedCredential(t *testing.T) {
 			"err", fmt.Errorf("checking %s.%s: refused", selector, secret))
 		if out := buf.String(); strings.Contains(out, secret[:12]) || !strings.Contains(out, selector) {
 			t.Errorf("%s: %s", format, out)
+		}
+	}
+}
+
+func TestTheLogNeverHoldsASecretBehindAPrefixOfTwoWords(t *testing.T) {
+	// A credential that names itself: two short words, each with its
+	// underscore, and 32 bytes in base64url, whatever letters they are.
+	const prefix = "tst_kind_"
+	for _, secret := range []string{
+		"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+		"ab_cd-efZGVhZGJlZWZkZWFkYmVlZmRlYWRiZWVmZGU",
+		strings.Repeat("a", 43),
+		strings.Repeat("_", 43),
+	} {
+		for in, want := range map[string]string{
+			prefix + secret: prefix + "[redacted]",
+			"refused " + prefix + secret + " at once": "refused " + prefix + "[redacted] at once",
+			`{"ticket":"` + prefix + secret + `"}`:    `{"ticket":"` + prefix + `[redacted]"}`,
+			"/v1/links/" + prefix + secret + "/open":  "/v1/links/" + prefix + "[redacted]/open",
+			// Nothing glued to it says where it ends.
+			prefix + secret + "-x": prefix + "[redacted]",
+		} {
+			got := obs.Redact(in)
+			if got != want {
+				t.Errorf("Redact(%q) = %q, want %q", in, got, want)
+			}
+			if again := obs.Redact(got); again != got {
+				t.Errorf("not stable: %q became %q", got, again)
+			}
+		}
+		for _, format := range []string{"json", "text"} {
+			var buf bytes.Buffer
+			obs.NewLoggerTo(&buf, "info", format).Warn("a credential "+prefix+secret, "presented", prefix+secret,
+				"err", fmt.Errorf("checking %s%s: refused", prefix, secret))
+			if out := buf.String(); strings.Contains(out, secret) || strings.Count(out, prefix+"[redacted]") != 3 {
+				t.Errorf("%s: %s", format, out)
+			}
 		}
 	}
 }

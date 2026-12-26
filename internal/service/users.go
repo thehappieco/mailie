@@ -402,6 +402,13 @@ func (s *Service) FinishPasswordChange(ctx context.Context, p Principal, req Pas
 	if err != nil {
 		return Session{}, false, err
 	}
+	// Read before the change, which moves nothing a session shows of its
+	// person: once it ended every session, a read that failed would lose the
+	// one that takes their place.
+	user, err := s.users.Get(ctx, p.UserID)
+	if err != nil {
+		return Session{}, false, fromUsers(err, "reading the account failed")
+	}
 	changed, err := s.users.FinishPasswordChange(ctx, p.UserID, p.SessionID, auth.NewPassword{
 		Ticket: req.Ticket, CurrentAuthKey: req.CurrentAuthKey, AuthKey: req.AuthKey, KDF: kdfOf(req.KDF), PasswordWrap: wrap,
 	}, userAgent)
@@ -410,10 +417,6 @@ func (s *Service) FinishPasswordChange(ctx context.Context, p Principal, req Pas
 	}
 	if !changed.Rotated {
 		return Session{}, false, nil
-	}
-	user, err := s.users.Get(ctx, p.UserID)
-	if err != nil {
-		return Session{}, false, fromUsers(err, "reading the account failed")
 	}
 	return presentSession(changed.Token, changed.Session, user), true, nil
 }

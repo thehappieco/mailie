@@ -1,6 +1,7 @@
 package account_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -8,12 +9,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"golang.org/x/oauth2"
 
 	"github.com/thehappieco/mailie/internal/account"
 	"github.com/thehappieco/mailie/internal/auth"
+	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/provider/providertest"
 	"github.com/thehappieco/mailie/internal/store"
@@ -287,6 +290,18 @@ func TestAListenerClosedAsSoonAsItWasOpenedIsClosed(t *testing.T) {
 			_ = conn.Close()
 			t.Fatal("a closed attempt's listener still answers")
 		}
+	}
+}
+
+func TestWhatAnAttemptsListenerComplainsOfIsRedacted(t *testing.T) {
+	var logs bytes.Buffer
+	if err := account.PanicAtLoopbackForTest(t.Context(), obs.NewLoggerTo(&logs, "info", "json"),
+		"no attempt of ana.lima@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.String(); !strings.Contains(got, "http: panic serving") || !strings.Contains(got, `"level":"WARN"`) ||
+		strings.Contains(got, "ana.lima") {
+		t.Errorf("logged %q", got)
 	}
 }
 

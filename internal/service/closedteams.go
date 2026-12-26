@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/thehappieco/mailie/internal/workspace"
 )
@@ -66,14 +67,29 @@ func (s *Service) closeLocal(ctx context.Context, p Principal, id string, closed
 	if err := s.workspaces.Source().Changeable(); err != nil {
 		return Workspace{}, fromWorkspace(err, "closing the team failed")
 	}
-	if _, err := s.setClosed(ctx, id, closed, p.Actor()); err != nil {
+	changed, err := s.setClosed(ctx, id, closed, p.Actor())
+	if err != nil {
 		return Workspace{}, err
 	}
-	w, err = s.workspaces.Get(ctx, id)
-	if err != nil {
-		return Workspace{}, E(CodeInternal, "reading the workspace failed", err)
+	readCtx, cancel := s.afterCommit(ctx)
+	defer cancel()
+	now, err := s.workspaces.Get(readCtx, id)
+	switch {
+	case errors.Is(err, workspace.ErrNotFound):
+		// Deleted meanwhile.
+		return Workspace{}, errNoWorkspace
+	case err != nil:
+		s.log.Warn("a team was closed or reopened, but reading it back failed", "workspace", id, "closed", closed, "err", err)
+		// As the write left it: the rest is as it was read before.
+		now = w
+		if changed {
+			now.ClosedAt = time.Time{}
+			if closed {
+				now.ClosedAt = s.now()
+			}
+		}
 	}
-	return s.presentWorkspace(w, false), nil
+	return s.presentWorkspace(now, false), nil
 }
 
 // CloseTeam closes a team, for an extension of the daemon that follows a

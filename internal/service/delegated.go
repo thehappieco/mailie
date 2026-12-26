@@ -495,7 +495,7 @@ func (a *PersonActs) Recover(ctx context.Context, accountID string) (ActOutcome,
 	}
 	return a.run(ctx, actRecover, accountID, false, func(req *store.Request) (store.RequestOutcome, error) {
 		for range 2 {
-			err := a.s.recoverAccount(ctx, a.p, accountID, req)
+			_, err := a.s.recoverAccount(ctx, a.p, accountID, req)
 			// Not found, or live as the write read it (ErrNotRemoved):
 			// recovered, or deleted for good, since it was read.
 			if err == nil || CodeOf(err) != CodeNotFound && !errors.Is(err, ErrNotRemoved) {

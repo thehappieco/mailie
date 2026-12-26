@@ -2,6 +2,9 @@ package account
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
@@ -146,9 +149,34 @@ func FinishForTest(ctx context.Context, r *Registry, pending PendingFlow, rd Red
 // for an attempt that ended before anything ran for it, and returns the
 // address its browser would have come back to.
 func ListenAndCloseForTest(kind provider.Kind) (string, error) {
-	listener, err := listenLoopback(kind, "/oauth/callback", "state")
+	listener, err := listenLoopback(kind, "/oauth/callback", "state", slog.New(slog.DiscardHandler))
 	if err != nil {
 		return "", err
 	}
 	return listener.listener.Addr().String(), listener.Close()
+}
+
+// PanicAtLoopbackForTest opens an attempt's listener over log and has a
+// handler of it panic with said, which net/http complains of.
+func PanicAtLoopbackForTest(ctx context.Context, log *slog.Logger, said string) (err error) {
+	listener, err := listenLoopback(provider.KindGmail, "/oauth/callback", "state", log)
+	if err != nil {
+		return err
+	}
+	//nolint:contextcheck // Close bounds its own shutdown
+	defer func() { err = errors.Join(err, listener.Close()) }()
+	mux, ok := listener.server.Handler.(*http.ServeMux)
+	if !ok {
+		return errors.New("account: the listener's handler is no mux")
+	}
+	mux.HandleFunc("/panics", func(http.ResponseWriter, *http.Request) { panic(said) })
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+listener.listener.Addr().String()+"/panics", http.NoBody)
+	if err != nil {
+		return err
+	}
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+		return errors.New("account: the listener answered a handler that panicked")
+	}
+	return nil
 }

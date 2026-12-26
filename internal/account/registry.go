@@ -820,7 +820,7 @@ func (r *Registry) startBrowserFlow(ctx context.Context, a Account, kind FlowKin
 	// connection fails, the address bar holds the code, and the person pastes
 	// it back. Inventing a redirect nothing listens on would give the
 	// provider a URI with no port, which Google rejects.
-	listener, err := listenLoopback(a.Provider, "/oauth/callback", state)
+	listener, err := listenLoopback(a.Provider, "/oauth/callback", state, r.log)
 	if err != nil {
 		return nil, err
 	}

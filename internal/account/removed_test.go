@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -379,6 +380,33 @@ func TestRemovingDeletesWhatKeysHeldAndNeverWidensAnInstanceKey(t *testing.T) {
 	}
 	if n := countOf(t, db, `SELECT count(*) FROM key_access WHERE account_id = ?`, own.ID); n != 0 {
 		t.Errorf("the workspace key holds the recovered mailbox again (%d rows)", n)
+	}
+}
+
+func TestARecoveryIsAnsweredAsOneThoughItsMailboxCannotBeReadBack(t *testing.T) {
+	repo, db := newRepo(t)
+	registry := account.NewRegistry(t.Context(), repo, account.RegistryOptions{})
+	t.Cleanup(func() { _ = registry.Close() })
+	a := connected(t, repo, "first@example.com")
+	if _, err := registry.Remove(t.Context(), a.ID, "cli", nil); err != nil {
+		t.Fatal(err)
+	}
+	var back func()
+	repo.OnChange(func(string) {
+		if back == nil {
+			back = accountsAway(t, db)
+		}
+	})
+	got, err := registry.Recover(t.Context(), a.ID, "cli", nil)
+	if back == nil {
+		t.Fatal("nothing was recovered")
+	}
+	back()
+	if err != nil {
+		t.Fatalf("recovered, and answered as %v", err)
+	}
+	if want, err := repo.Get(t.Context(), a.ID); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("answered\n%+v\nand it is\n%+v (%v)", got, want, err)
 	}
 }
 

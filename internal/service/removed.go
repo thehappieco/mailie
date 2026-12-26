@@ -161,41 +161,35 @@ func (s *Service) RecoverAccount(ctx context.Context, p Principal, id string) (A
 	if err := refuseDelegated(p); err != nil {
 		return Account{}, err
 	}
-	if err := s.recoverAccount(ctx, p, id, nil); err != nil {
+	recovered, err := s.recoverAccount(ctx, p, id, nil)
+	if err != nil {
 		return Account{}, err
 	}
-	recovered, err := s.accounts.Repo().Get(ctx, id)
-	switch {
-	case errors.Is(err, account.ErrNotFound):
-		// Removed again, or deleted for good, since it was recovered.
-		return Account{}, errNoAccount
-	case err != nil:
-		return Account{}, E(CodeInternal, "reading the recovered mailbox failed", err)
-	}
-	return s.present(ctx, p, recovered)[0], nil
+	return s.presentDone(ctx, p, workspace.Flags{Manage: true}, recovered), nil
 }
 
 // recoverAccount is RecoverAccount's act, for a request an extension carries
-// for a person too (req: recorded in the recovery's write). It shows nothing
-// of the mailbox: whoever shows it reads it again.
-func (s *Service) recoverAccount(ctx context.Context, p Principal, id string, req *store.Request) error {
+// for a person too (req: recorded in the recovery's write). It returns the
+// mailbox as that write left it: nothing read after it can make a recovery
+// that happened an error.
+func (s *Service) recoverAccount(ctx context.Context, p Principal, id string, req *store.Request) (account.Account, error) {
 	if err := s.authorize(p, auth.ScopeAdmin); err != nil {
-		return err
+		return account.Account{}, err
 	}
 	a, err := s.removedFor(ctx, p, id, false)
 	if err != nil {
-		return err
+		return account.Account{}, err
 	}
-	err = s.accounts.RecoverFor(ctx, req, id, p.Actor(), func(tx *sql.Tx) error {
+	recovered, err := s.accounts.RecoverFor(ctx, req, id, p.Actor(), func(tx *sql.Tx) error {
 		return s.ownsRemovedTx(ctx, tx, p, a)
 	})
 	if err != nil {
-		return fromRemoved(err, "recovering the mailbox failed")
+		return account.Account{}, fromRemoved(err, "recovering the mailbox failed")
 	}
 	s.accessChanged()
 	s.log.Info("removed mailbox recovered", "account", a.ID, "workspace", a.WorkspaceID, "by", p.Actor())
 	s.reconcile(a.ID)
-	return nil
+	return recovered, nil
 }
 
 // PurgeAccount deletes a removed mailbox for good, before its 30 days are

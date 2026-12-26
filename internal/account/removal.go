@@ -161,10 +161,17 @@ func (r *Repository) remove(ctx context.Context, req *store.Request, id, actor s
 // (ReasonExpired). ErrNotFound for a mailbox nobody knows,
 // ErrNotRemoved for a live one, ErrRemovalOver once its 30 days are over,
 // workspace.ErrClosed in a closed team, and ErrNoReaderLeft for a team
-// mailbox nobody who could read it is left to read, now or once resumed.
-func (r *Repository) recoverRemoved(ctx context.Context, req *store.Request, id, actor string, check func(*sql.Tx) error) error {
+// mailbox nobody who could read it is left to read, now or once resumed. It
+// returns the mailbox as its transaction left it, so that nothing is read
+// once it committed.
+func (r *Repository) recoverRemoved(ctx context.Context, req *store.Request, id, actor string,
+	check func(*sql.Tx) error,
+) (Account, error) {
 	at := r.now().UTC().Truncate(time.Second)
-	var evs []events.Event
+	var (
+		out Account
+		evs []events.Event
+	)
 	err := r.store.WriteRequest(ctx, req, id, func(tx *sql.Tx) error {
 		var (
 			workspaceID, kind     string
@@ -238,13 +245,17 @@ func (r *Repository) recoverRemoved(ctx context.Context, req *store.Request, id,
 		_, _, err = store.JournalMailboxTx(ctx, tx, store.MailboxEvent{
 			Kind: store.MailboxRecovered, AccountID: id, Actor: actor, At: at.Unix(),
 		}, readers, false)
+		if err != nil {
+			return err
+		}
+		out, err = scanAccount(tx.QueryRowContext(ctx, `SELECT `+accountColumns+` FROM accounts WHERE id = ?`, id))
 		return err
 	}, func() store.RequestOutcome { return store.RequestOutcome{Changed: true} })
 	if err != nil {
-		return err
+		return Account{}, err
 	}
 	r.committed(evs, id)
-	return nil
+	return out, nil
 }
 
 // purgeRemoved deletes a removed mailbox for good, as actor, after check (nil
@@ -515,22 +526,21 @@ func (r *Registry) RemoveFor(ctx context.Context, req *store.Request, accountID,
 }
 
 // Recover recovers a removed mailbox, as actor, after check (nil checks
-// nothing), and returns it: live again, its sync paused until someone who
-// may resumes it (or off, where its consent is off, or held, where the
-// operator's turn-off holds a personal one). See recoverRemoved for what
-// refuses it.
+// nothing), and returns it as the recovery left it: live again, its sync
+// paused until someone who may resumes it (or off, where its consent is off,
+// or held, where the operator's turn-off holds a personal one). An error is
+// always a recovery that did not happen: nothing is read once it committed.
+// See recoverRemoved for what refuses it.
 func (r *Registry) Recover(ctx context.Context, accountID, actor string, check func(*sql.Tx) error) (Account, error) {
-	if err := r.RecoverFor(ctx, nil, accountID, actor, check); err != nil {
-		return Account{}, err
-	}
-	return r.repo.Get(ctx, accountID)
+	return r.RecoverFor(ctx, nil, accountID, actor, check)
 }
 
 // RecoverFor is Recover as a request an extension carries for a person
-// decides it (store.Request): recorded in the recovery's transaction, and
-// returning nothing of the mailbox, which the caller reads if it shows it. A
-// nil request recovers it as Recover does.
-func (r *Registry) RecoverFor(ctx context.Context, req *store.Request, accountID, actor string, check func(*sql.Tx) error) error {
+// decides it (store.Request): recorded in the recovery's transaction. A nil
+// request is Recover.
+func (r *Registry) RecoverFor(ctx context.Context, req *store.Request, accountID, actor string,
+	check func(*sql.Tx) error,
+) (Account, error) {
 	return r.repo.recoverRemoved(ctx, req, accountID, actor, check)
 }
 

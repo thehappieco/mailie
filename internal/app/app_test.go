@@ -16,6 +16,7 @@ import (
 	"github.com/thehappieco/mailie/internal/account"
 	"github.com/thehappieco/mailie/internal/api"
 	"github.com/thehappieco/mailie/internal/auth"
+	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/secrets"
 	"github.com/thehappieco/mailie/internal/service"
@@ -431,4 +432,26 @@ func (s sweptRequests) SweepRequests(ctx context.Context) (int, error) {
 	default:
 	}
 	return n, err
+}
+
+func TestWhatTheMetricsServerComplainsOfIsRedacted(t *testing.T) {
+	var logs bytes.Buffer
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config = metricsServer("127.0.0.1:0", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("no metric of ana.lima@example.com")
+	}), obs.NewLoggerTo(&logs, "info", "json"))
+	srv.Start()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := srv.Client().Do(req); err == nil {
+		_ = resp.Body.Close()
+		t.Error("a handler that panicked was answered")
+	}
+	srv.Close()
+	if got := logs.String(); !strings.Contains(got, "http: panic serving") || !strings.Contains(got, `"level":"WARN"`) ||
+		strings.Contains(got, "ana.lima") {
+		t.Errorf("logged %q", got)
+	}
 }

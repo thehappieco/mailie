@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -509,13 +510,14 @@ const (
 // says how it ended rather than that it is still going.
 const outcomeWait = finishTimeout + 5*time.Second
 
-// listenLoopback starts a one-shot server on an ephemeral port.
+// listenLoopback starts a one-shot server on an ephemeral port, whose own
+// complaints go to log.
 //
 // Inside the daemon rather than the command line tool: the daemon is what
 // holds the flow's state and what will own the account afterwards, and a
 // listener in a short-lived CLI process would be gone before a slow consent
 // screen came back.
-func listenLoopback(kind provider.Kind, path, state string) (*loopbackServer, error) {
+func listenLoopback(kind provider.Kind, path, state string, log *slog.Logger) (*loopbackServer, error) {
 	host := redirectHost(kind)
 	// A listener, not a dialler: there is no context to honour, and the
 	// caller's deadline governs how long the flow stays open.
@@ -538,7 +540,11 @@ func listenLoopback(kind provider.Kind, path, state string) (*loopbackServer, er
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(path, s.handle)
-	s.server = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	s.server = &http.Server{
+		Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+		// Through the daemon's redaction, as the main server's.
+		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
 
 	// Serve always ends with an error, and the only one that can happen here
 	// is the shutdown this flow asked for.

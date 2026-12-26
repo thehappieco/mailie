@@ -660,7 +660,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 	if cfg.MetricsAddr != "" {
 		metricsMux := http.NewServeMux()
 		metricsMux.Handle("GET /metrics", metrics.Handler())
-		metricsSrv = &http.Server{Addr: cfg.MetricsAddr, Handler: metricsMux, ReadHeaderTimeout: 10 * time.Second}
+		metricsSrv = metricsServer(cfg.MetricsAddr, metricsMux, logger)
 		go func() {
 			logger.Info("serving metrics", "addr", cfg.MetricsAddr)
 			if err := metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -690,6 +690,15 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 		return fmt.Errorf("http shutdown: %w", err)
 	}
 	return nil
+}
+
+// metricsServer is the listener that answers the metrics alone, its own
+// complaints redacted as the main server's are.
+func metricsServer(addr string, handler http.Handler, logger *slog.Logger) *http.Server {
+	return &http.Server{
+		Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second,
+		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+	}
 }
 
 // routes is everything the daemon's listener answers: the core's routes (see

@@ -70,10 +70,15 @@ func (s *Service) PauseMailboxSync(ctx context.Context, p Principal, accountID s
 	if err := refuseDelegated(p); err != nil {
 		return AccountSync{}, err
 	}
-	if _, err := s.pauseSync(ctx, p, accountID, nil); err != nil {
+	switched, err := s.pauseSync(ctx, p, accountID, nil)
+	if err != nil {
 		return AccountSync{}, err
 	}
-	return s.currentSync(ctx, accountID)
+	if !switched.Changed {
+		return s.currentSync(ctx, accountID)
+	}
+	return s.changedSync(ctx, accountID,
+		AccountSync{Enabled: true, State: syncOff, Paused: true, PausedSince: s.now().Unix()})
 }
 
 // pauseSync is PauseMailboxSync's act, for a request an extension carries
@@ -163,10 +168,14 @@ func (s *Service) ResumeMailboxSync(ctx context.Context, p Principal, accountID 
 	if err := refuseDelegated(p); err != nil {
 		return AccountSync{}, err
 	}
-	if _, err := s.resumeSync(ctx, p, accountID, req, nil); err != nil {
+	switched, err := s.resumeSync(ctx, p, accountID, req, nil)
+	if err != nil {
 		return AccountSync{}, err
 	}
-	return s.currentSync(ctx, accountID)
+	if !switched.Changed {
+		return s.currentSync(ctx, accountID)
+	}
+	return s.changedSync(ctx, accountID, AccountSync{Enabled: true, State: syncOff})
 }
 
 // resumeSync is ResumeMailboxSync's act, for a request an extension carries

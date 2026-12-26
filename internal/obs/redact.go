@@ -36,13 +36,33 @@ import (
 //
 // Message bodies and subjects are not redacted here because they are not
 // logged at all; see the project rules.
+
+// domainRE is the domain of an address: labels of any script, the last one
+// of letters alone, which a version such as "a@v1.2.3" does not have.
+const domainRE = `[\p{L}\p{M}\p{N}.-]+\.[\p{L}\p{M}]{2,}`
+
 var (
 	// emailRE is an address with a real domain. The prefix keeps one
 	// character so two different senders do not collapse into one line.
 	// Letters are any script's: with ASCII classes, "joão@exemplo.com.br"
 	// matched only from the "o" before the @, and "joão" reached the log
 	// whole — and net/mail, which checks every address here, accepts it.
-	emailRE = regexp.MustCompile(`([\p{L}\p{N}])[\p{L}\p{M}\p{N}._%+'-]*(@[\p{L}\p{M}\p{N}.-]+\.[\p{L}\p{M}]{2,})`)
+	//
+	// What stands between that letter and the @ is what servers print there:
+	// the marks a local part may hold ("ana_example.org#EXT#@", how Microsoft
+	// names a guest) and a mask of the server's own ("an***@", "an[...]@").
+	// The @ may be escaped as a web address has it (%40), or written in
+	// brackets ("[at]"), and an IP address in brackets stands for a domain.
+	// Left out: "/", "=", "&" and "?", which a local part may hold and a line
+	// far more often puts before an address, and a host with no dot, which is
+	// what an "a@b" of any other kind looks like.
+	emailRE = regexp.MustCompile(`([\p{L}\p{N}])[\p{L}\p{M}\p{N}\p{So}\p{Sk}\x{200D}._%+'!#$*^~•…-]*` +
+		`(?:[\[({<][^\s@]{0,64}[\])}>])?` +
+		`((?:@|%(?:25)?40| ?[\[(](?i:at)[\])] ?)` + domainRE + `|@\[(?:IPv6:)?[0-9A-Fa-f:.]+\])`)
+	// quotedEmailRE is one whose local part is quoted, as it must be when it
+	// holds a space. The quote opens it only where a value starts, so that
+	// what ends another quote is not taken for the start of one.
+	quotedEmailRE = regexp.MustCompile(`(^|[\s<(\[:=,;'])\\*"([\p{L}\p{N}]?)(?:[^"\\\r\n]|\\.){0,64}\\*"(@` + domainRE + `)`)
 	// apiKeyRE is this project's key format: an 8-hex lookup prefix, a dot,
 	// and 32 random bytes in base64url.
 	apiKeyRE = regexp.MustCompile(`\b([0-9a-f]{8})\.[A-Za-z0-9_-]{20,}`)
@@ -52,6 +72,10 @@ var (
 	// matches it (no word boundary before the selector's last 8 hex). The
 	// selector stays, as an own key's prefix does.
 	issuedKeyRE = regexp.MustCompile(`\b([a-z]{2,8}_[0-9a-f]{16})\.[A-Za-z0-9_-]{43}`)
+	// prefixedSecretRE is a credential that says what it is in a lower-case
+	// prefix of two short words, each with its underscore, before 32 random
+	// bytes in base64url. The prefix stays; nothing after it names anything.
+	prefixedSecretRE = regexp.MustCompile(`\b((?:[a-z]{2,8}_){2})[A-Za-z0-9_-]{43,}`)
 	// bearerRE catches a credential that arrived as a header value.
 	bearerRE = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
 	// xoauth2RE catches the SASL initial response, which is a base64 blob
@@ -157,7 +181,15 @@ func Redact(s string) string {
 	s = bearerRE.ReplaceAllString(s, "$1 "+redacted)
 	s = issuedKeyRE.ReplaceAllString(s, "$1."+redacted)
 	s = apiKeyRE.ReplaceAllString(s, "$1."+redacted)
-	return emailRE.ReplaceAllString(s, "$1…$2")
+	s = prefixedSecretRE.ReplaceAllString(s, "${1}"+redacted)
+	if strings.Contains(s, `"@`) {
+		s = quotedEmailRE.ReplaceAllString(s, "$1$2…$3")
+	}
+	// Every way emailRE knows to write an @ has one of these.
+	if strings.ContainsAny(s, "@%[(") {
+		s = emailRE.ReplaceAllString(s, "$1…$2")
+	}
+	return s
 }
 
 // isSecretKey reports whether an attribute name promises a credential.

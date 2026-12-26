@@ -155,10 +155,12 @@ the long form of this file.
   `RetiredMCP` names, in order, `MAIL_MCP_HTTP`, `MAIL_MCP_KEY` and `MAIL_MCP_ELICIT_SEND` where the
   environment sets one to ask for MCP (the key when non-empty, the two booleans unless
   `strconv.ParseBool` reads false; empty is unset): read by nothing else, refused by nothing.
-- `internal/obs` — `log/slog` with redaction of addresses and credentials (an own key's secret
-  after its prefix, and the generic shape of an issued key's after its selector), Prometheus
-  metrics (`WatchOAuthClients`: `mailserver_oauth_client_state{client, state}`, read at every
-  scrape, exactly one state per client 1).
+- `internal/obs` — `log/slog` with redaction of addresses (also as servers print them: masked,
+  quoted, with `%40` or `[at]`, at an IP address in brackets) and credentials (an own key's secret
+  after its prefix, and by shape alone an issued key's after its selector and any secret after a
+  prefix of two short words), Prometheus metrics (`WatchOAuthClients`:
+  `mailserver_oauth_client_state{client, state}`, read at every scrape, exactly one state per client
+  1).
 - `internal/lockfile` — the data directory's lock: two daemons on one database corrupt the index.
 - `internal/store` — SQLite (modernc, no cgo): a writer pool with `_txlock=immediate` and
   `MaxOpenConns(1)`, a reader pool with `query_only`, embedded `.sql` migrations plus
@@ -903,8 +905,9 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   checked again in the transaction that writes (a link at the provider's, whose key goes with its
   return, also before its code is taken, still fresh once its finish is over; a sign-in counts, the hosted one is id.'s
   `auth_time`, never the sign-in's moment); flags alone take none. The browser makes every mailbox
-  key and seals every grant (`web/src/crypto/mailbox.ts`); the server checks their shapes, writes
-  each key and grant once, and never receives a private key. Every enrolment
+  key and seals every grant (`web/src/crypto/mailbox.ts`), opening before each the
+  account key it keeps and sending nothing without it (`requireAccountKeyHere`, `no_account_key`);
+  the server checks their shapes, writes each key and grant once, and never receives a private key. Every enrolment
   is told the seal id and the target before it seals: `signup/open` (the seal id drawn once per
   invitation, which `signup` must name) and `reset/open`; a reset's new password is
   derived under what `reset/open` answers (the target the reset stores), never the challenge's
