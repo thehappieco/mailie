@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -122,7 +123,36 @@ func newIssuedHarness(t *testing.T, adjust func(*api.Handler)) *issuedHarness {
 		operator:   h.key(t, auth.ScopeAdmin),
 	}
 	ih.record(t, false, ih.reads())
+	openReaders(t, h)
 	return ih
+}
+
+// openReaders opens every connection the database's readers may use. The pool
+// opens one when more reads than it has connections run together, and the
+// change a test times is such a moment: the stream checks its caller while it
+// reads the journal. It costs nothing worth timing in a build that ships and
+// about 200 ms under the race detector, several times that on a loaded
+// machine, which is no part of what these tests time.
+func openReaders(t *testing.T, h *harness) {
+	t.Helper()
+	readers := h.store.Reader()
+	open := make([]*sql.Conn, 0, readers.Stats().MaxOpenConnections)
+	for range cap(open) {
+		conn, err := readers.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		open = append(open, conn)
+		var n int
+		if err := conn.QueryRowContext(t.Context(), `SELECT count(*) FROM events`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, conn := range open {
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // reads is the grant of read on the mailbox, by Ana.
@@ -173,8 +203,12 @@ func TestAStreamEndsWithinASecondOfItsKeysRevocation(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			h := newIssuedHarness(t, nil)
 			stream := h.openStream(t, "/v1/events?types=message.new&account="+h.box, h.key, "")
-			stopped := time.Now()
+			// Counted from the answer to the write that took the access: what
+			// comes before it, a key made for the operator and checked, is two
+			// passes of Argon2id, most of a second on a loaded machine under
+			// the race detector, and no part of what the stream takes.
 			stop(t, h)
+			stopped := time.Now()
 			// Read taken away says so first (event: access), then ends the
 			// stream, which follows nothing else.
 			f, ok := stream.next(t)
