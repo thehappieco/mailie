@@ -37,7 +37,8 @@ const (
 	// a secret that is wrong, or was deleted there.
 	WebClientRejected WebClientState = "rejected"
 	// WebClientNoMailbox is a client that works or does not, and no mailbox
-	// here to tell with: the first one connected does.
+	// here to tell with, none at all or none of its own: the first one
+	// connected, or authorized again, does.
 	WebClientNoMailbox WebClientState = "no_mailbox"
 )
 
@@ -169,14 +170,17 @@ var proofWaits = []time.Duration{10 * time.Second, 30 * time.Second}
 // one live, active mailbox connected through it. The refreshed token is
 // stored as any refresh's is, and a failure leaves the mailbox its access
 // token and, unless its own grant ended, its state. Where one's grant ended,
-// another is asked, proofDeadGrants at most. Without an answer it tries again
-// after proofWaits. It does nothing for a client that is unset or unopened,
-// or that a refresh already told of. It blocks: the daemon runs it in the
-// background, once per start and once after a secret that opened late.
+// another is asked, proofDeadGrants at most; where one's is an earlier Google
+// client's (errAnotherClients), another is asked however many there are of
+// those, each a request that ends nothing. Without an answer it tries again
+// after proofWaits, never asking again a mailbox that spoke for its own grant.
+// It does nothing for a client that is unset or unopened, or that a refresh
+// already told of. It blocks: the daemon runs it in the background, once per
+// start and once after a secret that opened late.
 func (r *Registry) ProveWebClient(ctx context.Context, kind provider.Kind) WebClientState {
-	dead := map[string]bool{}
+	proof := webProof{told: map[string]bool{}}
 	for attempt := 0; r.WebClientState(kind) == WebClientUnproved; attempt++ {
-		if r.tryProof(ctx, kind, dead) || attempt == len(r.proofWaits) {
+		if r.tryProof(ctx, kind, &proof) || attempt == len(r.proofWaits) {
 			break
 		}
 		wait := time.NewTimer(r.proofWaits[attempt])
@@ -196,8 +200,8 @@ func (r *Registry) ProveWebClient(ctx context.Context, kind provider.Kind) WebCl
 		r.log.Warn("could not show whether the identity provider takes this server's OAuth client; the next "+
 			"refresh of a mailbox will", "client", WebClientName(kind), "state", string(state))
 	case WebClientNoMailbox:
-		r.log.Info("no mailbox here to show whether the identity provider takes this server's OAuth client; the "+
-			"first one connected will", "client", WebClientName(kind), "state", string(state))
+		r.log.Info("no mailbox here can show whether the identity provider takes this server's OAuth client; the "+
+			"first one connected, or authorized again, will", "client", WebClientName(kind), "state", string(state))
 	default:
 		// Said when it was heard (hearWebClient), or by whoever holds the
 		// secret that has not opened.
@@ -205,10 +209,18 @@ func (r *Registry) ProveWebClient(ctx context.Context, kind provider.Kind) WebCl
 	return state
 }
 
+// webProof is what one proof has learned, across its tries.
+type webProof struct {
+	// told are the mailboxes that answered for their own grant alone, and
+	// have nothing more to say of the client.
+	told map[string]bool
+	// ended is how many of them had a grant that ended.
+	ended int
+}
+
 // tryProof asks the provider once, and reports whether there is nothing left
-// to ask for; false is no answer, worth trying again. dead are the mailboxes
-// whose grant ended in this proof, across its tries.
-func (r *Registry) tryProof(ctx context.Context, kind provider.Kind, dead map[string]bool) bool {
+// to ask for; false is no answer, worth trying again.
+func (r *Registry) tryProof(ctx context.Context, kind provider.Kind, proof *webProof) bool {
 	ids, err := r.repo.provable(ctx, kind)
 	if err != nil {
 		r.log.Warn("could not list the mailboxes an OAuth client is proved with",
@@ -217,19 +229,26 @@ func (r *Registry) tryProof(ctx context.Context, kind provider.Kind, dead map[st
 	}
 	left := false
 	for _, id := range ids {
-		if dead[id] {
+		if r.WebClientState(kind) != WebClientUnproved {
+			// Another refresh told of the client meanwhile.
+			return true
+		}
+		if proof.told[id] {
 			continue
 		}
-		if len(dead) == proofDeadGrants {
+		if proof.ended == proofDeadGrants {
 			left = true
 			break
 		}
 		err := r.proveWith(ctx, id)
 		switch {
+		case errors.Is(err, errAnotherClients):
+			proof.told[id] = true
 		case err == nil, errors.Is(err, ErrClientRejected):
 			return true
 		case errors.Is(err, provider.ErrNeedsReauth):
-			dead[id] = true
+			proof.told[id] = true
+			proof.ended++
 		case errors.Is(err, errRetired), errors.Is(err, ErrNotFound):
 			// Removed, or authorized again, meanwhile: another's turn.
 		case secrets.DoesNotOpen(err), errors.Is(err, ErrNoCredentials):

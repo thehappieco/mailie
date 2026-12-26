@@ -202,6 +202,13 @@ const notOpened = "its sealed secret has not opened"
 // errRetired is a source whose grant the account stopped using.
 var errRetired = errors.New("account: the account no longer uses that authorization")
 
+// errAnotherClients is a refresh Google refused because another client was
+// given the grant: a mailbox never authorized again since this server's client
+// was replaced by another registration. It goes with ErrClientRejected, as
+// every refusal that is not the grant's end does, and says nothing of whether
+// Google takes the client (ofAnotherClient).
+var errAnotherClients = errors.New("account: the authorization was given to another OAuth client")
+
 // proveTimeout bounds one proof's request to the provider: no caller waits
 // for it, but every use of the mailbox's token does meanwhile.
 const proveTimeout = 15 * time.Second
@@ -290,6 +297,10 @@ func (s *tokenSource) classifyRefresh(ctx context.Context, err error) error {
 		// client fails the same way and every one recovers the moment the
 		// configuration is fixed, so nothing is written to the account.
 		// Temporary, so whatever retries keeps retrying until then.
+		if s.ofAnotherClient(retrieve) {
+			return fmt.Errorf("%w: %w: %w (%s): authorize the mailbox again",
+				provider.ErrTemporary, ErrClientRejected, errAnotherClients, retrieve.ErrorCode)
+		}
 		s.hear(WebClientRejected)
 		return fmt.Errorf("%w: %w (%s%s): check the OAuth client id and secret in the environment",
 			provider.ErrTemporary, ErrClientRejected, retrieve.ErrorCode, microsoftDetail(retrieve))
@@ -312,6 +323,16 @@ func (s *tokenSource) classifyRefresh(ctx context.Context, err error) error {
 		return fmt.Errorf("%w (and recording it failed: %w)", provider.ErrNeedsReauth, markErr)
 	}
 	return fmt.Errorf("%w: %s", provider.ErrNeedsReauth, reason)
+}
+
+// ofAnotherClient reports whether a refusal of the web client is Google's of
+// this one grant, which it answers unauthorized_client once it has taken the
+// client's id and secret: one mailbox left from an earlier client must not
+// speak for the client, whose wrong secret is invalid_client. Google alone:
+// Microsoft answers the same words for an application it does not know, and
+// nothing else tells of a mistyped id there.
+func (s *tokenSource) ofAnotherClient(err *oauth2.RetrieveError) bool {
+	return s.kind == provider.KindGmail && err.ErrorCode == "unauthorized_client"
 }
 
 // transientErrorCodes are token-endpoint failures that pass on their own.

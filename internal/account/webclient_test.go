@@ -32,8 +32,11 @@ type clientIDP struct {
 
 	mu     sync.Mutex
 	secret string
-	// dead are the refresh tokens whose grant ended.
-	dead map[string]bool
+	// dead are the refresh tokens whose grant ended, and others the ones a
+	// client before this one was given.
+	dead, others map[string]bool
+	// silent are the ones it answers as a provider that is failing.
+	silent map[string]bool
 	// down answers every request as a provider that is failing.
 	down  bool
 	asked []url.Values
@@ -41,7 +44,7 @@ type clientIDP struct {
 
 func newClientIDP(t *testing.T, secret string, accept func(string)) *clientIDP {
 	t.Helper()
-	f := &clientIDP{secret: secret, dead: map[string]bool{}, accept: accept}
+	f := &clientIDP{secret: secret, dead: map[string]bool{}, others: map[string]bool{}, silent: map[string]bool{}, accept: accept}
 	f.server = httptest.NewServer(http.HandlerFunc(f.token))
 	t.Cleanup(f.server.Close)
 	return f
@@ -61,10 +64,12 @@ func (f *clientIDP) token(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(body)
 	}
 	switch refresh := r.Form.Get("refresh_token"); {
-	case f.down:
+	case f.down, f.silent[refresh]:
 		answer(http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable"})
 	case r.Form.Get("client_secret") != f.secret:
 		answer(http.StatusUnauthorized, map[string]any{"error": "invalid_client"})
+	case f.others[refresh]:
+		answer(http.StatusUnauthorized, map[string]any{"error": "unauthorized_client", "error_description": "Unauthorized"})
 	case f.dead[refresh]:
 		answer(http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
 	default:
@@ -95,10 +100,11 @@ func (f *clientIDP) refreshed() []string {
 
 const googleSecret = "the-right-secret"
 
-// webFixture is a registry whose Google web client asks clientIDP, over
-// mailboxes connected through it that log in to one in-process server.
+// webFixture is a registry whose web client at one provider asks clientIDP,
+// over mailboxes connected through it that log in to one in-process server.
 type webFixture struct {
 	t        *testing.T
+	kind     provider.Kind
 	db       *store.Store
 	repo     *account.Repository
 	idp      *clientIDP
@@ -107,11 +113,18 @@ type webFixture struct {
 	log      *lockedLog
 }
 
-// newWebFixture is the fixture under a client; its endpoint is the fake's.
+// newWebFixture is the fixture under a Google client; its endpoint is the
+// fake's.
 func newWebFixture(t *testing.T, client account.OAuthClient) *webFixture {
 	t.Helper()
+	return newWebFixtureAt(t, provider.KindGmail, client)
+}
+
+// newWebFixtureAt is the fixture under a provider's client.
+func newWebFixtureAt(t *testing.T, kind provider.Kind, client account.OAuthClient) *webFixture {
+	t.Helper()
 	repo, db := newRepo(t)
-	f := &webFixture{t: t, db: db, repo: repo,
+	f := &webFixture{t: t, kind: kind, db: db, repo: repo,
 		imap: providertest.NewIMAPServer(t, providertest.IMAPOptions{AnyUser: true})}
 	f.idp = newClientIDP(t, googleSecret, f.imap.AcceptToken)
 	f.restart(client)
@@ -128,22 +141,28 @@ func (f *webFixture) restart(client account.OAuthClient) {
 	client.ClientID = googleClient
 	client.Endpoint = oauth2.Endpoint{AuthURL: f.idp.server.URL + "/authorize", TokenURL: f.idp.server.URL + "/token"}
 	f.log = &lockedLog{}
-	registry := account.NewRegistry(f.t.Context(), f.repo, account.RegistryOptions{
-		GoogleWeb: client, PublicURL: publicURL, SpoolDir: f.t.TempDir(),
+	opts := account.RegistryOptions{
+		PublicURL: publicURL, SpoolDir: f.t.TempDir(),
 		AllowInsecureAuth: true, AllowPrivate: true,
 		RedirectIMAP: map[string]string{"imap.example.com:993": f.imap.Addr},
 		Log:          slog.New(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	})
+	}
+	if f.kind == provider.KindMicrosoft {
+		opts.MicrosoftWeb = client
+	} else {
+		opts.GoogleWeb = client
+	}
+	registry := account.NewRegistry(f.t.Context(), f.repo, opts)
 	registry.ProofWaitsForTest(time.Millisecond, time.Millisecond)
 	f.registry = registry
 	f.t.Cleanup(func() { _ = registry.Close() })
 }
 
-// connect is a Gmail mailbox connected through the web client, whose stored
-// access token the mail server takes and lasts for left.
+// connect is a mailbox connected through the web client, whose stored access
+// token the mail server takes and lasts for left.
 func (f *webFixture) connect(name string, left time.Duration) account.Account {
 	f.t.Helper()
-	a := seed(f.t, f.repo, name+"@example.com", provider.KindGmail)
+	a := seed(f.t, f.repo, name+"@example.com", f.kind)
 	f.imap.AcceptToken("stored-" + name)
 	if err := f.repo.SaveGrant(f.t.Context(), a.ID, &oauth2.Token{
 		AccessToken: "stored-" + name, RefreshToken: "grant-" + name, TokenType: "Bearer", Expiry: time.Now().Add(left),
@@ -192,7 +211,7 @@ func (f *webFixture) stands(a account.Account, state account.State, reason strin
 // client checks where the web client stands.
 func (f *webFixture) client(want account.WebClientState) {
 	f.t.Helper()
-	if got := f.registry.WebClientState(provider.KindGmail); got != want {
+	if got := f.registry.WebClientState(f.kind); got != want {
 		f.t.Errorf("the client is %s, want %s", got, want)
 	}
 }
@@ -539,6 +558,97 @@ func TestAProofWhoseMailboxsGrantEndedAsksAnotherAndThreeAtMost(t *testing.T) {
 			t.Errorf("the proof ended %s", got)
 		}
 	})
+}
+
+func TestAMailboxOfAnEarlierGoogleClientNeverSaysThatTheClientIsRefused(t *testing.T) {
+	// The server moved to another Google client, and these mailboxes were
+	// never authorized again: Google answers each unauthorized_client, for
+	// the grant it presents, whatever the client's secret is worth.
+	for name, c := range map[string]struct {
+		secret string
+		// stale is how many of them there are, all older than the one the
+		// client connected itself, where there is one.
+		stale int
+		good  bool
+		want  account.WebClientState
+		asked int
+	}{
+		"one ahead of a good one": {secret: googleSecret, stale: 1, good: true, want: account.WebClientProved, asked: 2},
+		// More of them than the ended grants a proof goes through.
+		"more ahead than a proof's dead grants": {secret: googleSecret, stale: 5, good: true, want: account.WebClientProved, asked: 6},
+		"nothing but them":                      {secret: googleSecret, stale: 5, want: account.WebClientNoMailbox, asked: 5},
+		// A secret that Google refuses is said by the first of them.
+		"a wrong secret": {secret: "deleted-there", stale: 5, good: true, want: account.WebClientRejected, asked: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newWebFixture(t, account.OAuthClient{ClientSecret: c.secret})
+			var stale []account.Account
+			for i := range c.stale {
+				who := "a-stale-" + strconv.Itoa(i)
+				stale = append(stale, f.connect(who, time.Hour))
+				f.idp.set(func(idp *clientIDP) { idp.others["grant-"+who] = true })
+			}
+			if c.good {
+				f.connect("b-good", time.Hour)
+			}
+
+			if got := f.registry.ProveWebClient(t.Context(), f.kind); got != c.want {
+				t.Errorf("the proof ended %s, want %s", got, c.want)
+			}
+			if asked := f.idp.refreshed(); len(asked) != c.asked {
+				t.Errorf("asked with %v, want %d of them", asked, c.asked)
+			}
+			// Nor does any later refresh of one, which goes on being refused
+			// for now, with nothing written on the mailbox.
+			f.imap.RejectToken("stored-a-stale-0")
+			if err := f.open(stale[0]); !errors.Is(err, provider.ErrTemporary) || !errors.Is(err, account.ErrClientRejected) {
+				t.Errorf("a login of a mailbox of the earlier client: %v", err)
+			}
+			f.client(c.want)
+			for _, a := range stale {
+				f.stands(a, account.StateActive, "")
+			}
+			if access, refresh := f.stored(stale[0]); access != "stored-a-stale-0" || refresh != "grant-a-stale-0" {
+				t.Errorf("the token stored changed: %q, %q", access, refresh)
+			}
+			if refused := strings.Contains(f.log.String(), "refuses this server's OAuth client"); refused != (c.want == account.WebClientRejected) {
+				t.Errorf("the log says that the client is refused: %t\n%s", refused, f.log)
+			}
+		})
+	}
+}
+
+func TestAProofAsksAMailboxOfAnEarlierGoogleClientOnceHoweverOftenItTries(t *testing.T) {
+	f := newWebFixture(t, account.OAuthClient{ClientSecret: googleSecret})
+	f.connect("a-stale", time.Hour)
+	f.connect("b-down", time.Hour)
+	f.idp.set(func(i *clientIDP) {
+		i.others["grant-a-stale"] = true
+		i.silent["grant-b-down"] = true
+	})
+	if got := f.registry.ProveWebClient(t.Context(), f.kind); got != account.WebClientUnproved {
+		t.Errorf("the proof ended %s", got)
+	}
+	if asked := f.idp.refreshed(); !slices.Equal(asked, []string{"grant-a-stale", "grant-b-down", "grant-b-down", "grant-b-down"}) {
+		t.Errorf("asked with %v", asked)
+	}
+}
+
+func TestAnUnauthorizedClientOfMicrosoftsIsARefusedClient(t *testing.T) {
+	// Nobody asks Microsoft about a client before it is installed, and it
+	// answers an application it does not know with these words: the daemon's
+	// is the only word there is of a client ID mistyped.
+	f := newWebFixtureAt(t, provider.KindMicrosoft, account.OAuthClient{ClientSecret: googleSecret})
+	a := f.connect("a-one", time.Hour)
+	f.connect("b-another", time.Hour)
+	f.idp.set(func(i *clientIDP) { i.others["grant-a-one"] = true })
+	if got := f.registry.ProveWebClient(t.Context(), f.kind); got != account.WebClientRejected {
+		t.Errorf("the proof ended %s", got)
+	}
+	if asked := f.idp.refreshed(); !slices.Equal(asked, []string{"grant-a-one"}) {
+		t.Errorf("asked with %v", asked)
+	}
+	f.stands(a, account.StateActive, "")
 }
 
 func TestAProofAsksOnlyALiveMailboxTheWebClientConnected(t *testing.T) {

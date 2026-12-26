@@ -231,7 +231,9 @@ repository ignores that directory (`.gitignore`, `go.mod`'s `ignore`, the `Makef
 - **A web client is proved by a real refresh.** A new secret would otherwise show only when the
   first access token ended. Once per start, in the background, the daemon has one live, active
   mailbox of each web client refresh its token now (another, three at most, when its own grant
-  ended; again after 10 s and 30 s without an answer), stored exactly as an ordinary refresh is; any
+  ended; another, however many there are, when Google answers `unauthorized_client`, which speaks of
+  a grant given to an earlier client and never of this one's secret, at Microsoft a refusal of the
+  client; again after 10 s and 30 s without an answer), stored exactly as an ordinary refresh is; any
   other failure leaves the mailbox's token and state alone. `mailserver_oauth_client_state` says where
   each client (`google_web`, `microsoft_web`) stands: `unset`, `unopened`, `unproved`, `proved`,
   `rejected` or `no_mailbox`, kept true by every later refresh and code exchange. Logs name the

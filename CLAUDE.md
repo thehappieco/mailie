@@ -498,7 +498,9 @@ the long form of this file.
   nothing written on the mailbox (never `ErrNotConfigured`'s path, which writes `StateError`);
   `OpenWebClient` gives it the secret later, to every token source already built too.
   `ProveWebClient` refreshes one live, active mailbox of the client now, once per start, through its
-  own token source (`tokenSource.prove`; up to three when a grant of its own ended, again after 10 s
+  own token source (`tokenSource.prove`; up to three when a grant of its own ended, on to the next past
+  every one whose grant is an earlier Google client's, `unauthorized_client`, which never moves the
+  client's state, `ofAnotherClient`, Microsoft's same word being a refused client; again after 10 s
   and 30 s without an answer, never one of a closed or withheld team), stored as any refresh and any
   other failure leaving the token and the state alone; every later refresh and code exchange keeps the
   state true (`hearWebClient`), its line naming the client and the state alone. For an extension:
