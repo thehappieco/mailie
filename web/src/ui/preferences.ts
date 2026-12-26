@@ -73,11 +73,14 @@ export function writePreference(name: PreferenceName, value: string): void {
  * storage, never in a cookie, so neither another host of the edition's domain
  * nor any request carries them, under a key that names the person by their
  * opaque user id (mailie_workspace:usr_…), so two people who share a browser
- * never open on each other's choice. Non-sensitive, like the others: the last
- * workspace shown, an identifier the server checks on every read. Without a
- * person (nobody signed in) nothing is read or kept.
+ * never open on each other's choice. The last workspace chosen: an identifier
+ * the server checks on every read. Without a person (nobody signed in) nothing
+ * is read or kept. Unlike the theme and the language, which are the browser's,
+ * they go with the person: state/session.ts forgets them wherever a session
+ * ends, by the account key's own rule (forgetPersonPreferences).
  */
-type PersonPreferenceName = 'workspace'
+const personPreferences = ['workspace'] as const
+type PersonPreferenceName = (typeof personPreferences)[number]
 
 const personKey = (name: PersonPreferenceName, person: string) => `${prefix}${name}:${person}`
 
@@ -92,6 +95,23 @@ export function writePersonPreference(name: PersonPreferenceName, person: string
     if (value) localStorage.setItem(personKey(name, person), value)
     else localStorage.removeItem(personKey(name, person))
   } catch { /* Private browsing can deny storage; the page still keeps it in memory. */ }
+}
+
+/**
+ * Forgets every person's preferences but those of the people named, whoever
+ * left them here: nobody else's outlive the last sign-out, those an earlier
+ * release kept for good included. Done when it returns, so a page that is
+ * leaving has nothing left to do; an entry the browser refuses to remove never
+ * keeps the others.
+ */
+export function forgetPersonPreferences(besides: readonly string[] = []): void {
+  const kept = new Set(besides.filter(Boolean).flatMap(person => personPreferences.map(name => personKey(name, person))))
+  let keys: (string | null)[] = []
+  try { keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)) } catch { /* No storage, so nothing was kept. */ }
+  for (const key of keys) {
+    if (key === null || kept.has(key) || !personPreferences.some(name => key.startsWith(personKey(name, '')))) continue
+    try { localStorage.removeItem(key) } catch { /* The others still go. */ }
+  }
 }
 
 export const theme = ref<ThemePreference>('system')

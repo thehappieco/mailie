@@ -865,17 +865,23 @@ used are below, for whatever draws them now.
   and the drawer on a phone) appears once the person belongs to more than one workspace, and the
   header's breadcrumb names the one shown on the sections that are a workspace's, never on the
   person's own, which an edition marks `scope: 'person'`.
-  It is kept in memory for the tab; the last one chosen is remembered for each person apart, in
-  this host's local storage under a key naming only their opaque user id
-  (`mailie_workspace:usr_…`, never a cookie, so no request and no other host carries it; someone
-  else signing in on the same browser does not open on it, and signing out, even everywhere,
-  clears no preference, this one included), and checked against `GET /v1/workspaces`, which is
-  read before any list: one the person is no longer in is never asked for, and the personal
-  workspace is shown instead. The mailboxes (`GET /v1/accounts`), storage (`GET /v1/me/storage`)
-  and the event stream (`GET /v1/events`) pass `?workspace=`; a mailbox of another workspace that
-  an answer names is left out of the list. Choosing another workspace reads its lists again and
-  opens its stream from now; an answer for the one before that lands later is dropped. A page whose
-  address names the workspace it shows asks for it instead (`requestWorkspace`, "Editions"), and
+  It is kept in memory for the tab; the last one chosen is remembered for whoever is signed in, so
+  that a reload and a new tab open on it, in this host's local storage under a key naming only
+  their opaque user id (`mailie_workspace:usr_…`, never a cookie, so no request and no other host
+  carries it). It goes when the account key this browser kept is wiped ([The console's
+  half](#the-consoles-half)), and as anybody signs in: at a sign-out in any tab, here or
+  everywhere, a session refused before its expiry, one given up on unchecked, a page that finds no
+  session to restore, and somebody else signing in on the same browser. Each time everybody's goes,
+  whoever left one here (earlier releases kept them for good), but the one of the person signed in
+  then; the theme and the language, which are the browser's, stay. It outlives a session only where
+  the account key does, past one that merely expired in an edition that keeps the key
+  (`Edition.accountKey`), for the same person's next sign-in. It is checked against
+  `GET /v1/workspaces`, which is read before any list: one the person is no longer in is never asked
+  for, and the personal workspace is shown instead. The mailboxes (`GET /v1/accounts`), storage
+  (`GET /v1/me/storage`) and the event stream (`GET /v1/events`) pass `?workspace=`; a mailbox of
+  another workspace that an answer names is left out of the list. Choosing another workspace reads
+  its lists again and opens its stream from now; an answer for the one before that lands later is
+  dropped. A page whose address names the workspace it shows asks for it instead (`requestWorkspace`, "Editions"), and
   remembers nothing of it. A server without workspaces (`404`) lists everything together. Any
   other failure to read them holds every list and the stream, and says why, rather than read them
   without `?workspace=`, which would show a team's mailboxes as the person's own: while the console
@@ -1049,8 +1055,8 @@ password, sign up or accept an invitation, change a password or create an invita
 
 There is no current workspace on the server: a session reaches the person's mailboxes in every
 workspace they belong to (a key, only what it holds in its own), and every account (and every storage entry) carries its
-`workspace_id`. The console keeps the workspace it shows itself — per tab, remembered for each
-person in local storage — and passes `?workspace=ID` to `GET /v1/accounts`, `GET /v1/messages`,
+`workspace_id`. The console keeps the workspace it shows itself — per tab, remembered in local
+storage for the person signed in — and passes `?workspace=ID` to `GET /v1/accounts`, `GET /v1/messages`,
 `GET /v1/me/storage`, `GET /v1/events` and `GET /v1/events/wait`, which narrows them to that
 workspace's mailboxes, so a view never fetches another workspace's data; a workspace the caller is
 not an active member of is `404`, and with `account` as well the account must be in it
@@ -1078,8 +1084,9 @@ connected ([Naming a mailbox](#naming-a-mailbox)); the server still takes both. 
 password and the OAuth paths alike; resuming an abandoned link (`POST /v1/accounts/{id}/oauth/start`)
 carries none, since the row has it. A password account is **tested before it
 is saved**: the daemon resolves the hosts, connects and logs in to IMAP (a 30-second budget). A
-refused password, an unreachable server and a host on a private network are `400` with different
-messages, and nothing is stored.
+refused password, a server that says IMAP is turned off for the mailbox, an unreachable server and a
+host on a private network are `400` with different messages, and nothing is stored. The console
+tells them by the code alone, so its one text names what to check, IMAP turned on included.
 
 **iCloud** is generic IMAP on Apple's servers (`imap.mail.me.com:993`, implicit TLS;
 `smtp.mail.me.com:587`, STARTTLS), stored as `imap` and shown as `"provider": "icloud"`. With
@@ -1222,12 +1229,12 @@ pause, a hold, its index, its key and its grants stay as they were. Otherwise no
 
 | Answer | When |
 |---|---|
-| `400` | the mail server refused the password; or none was given, or one longer than 4096 bytes; or the mailbox signs in with its provider |
+| `400` | the mail server refused the password; or it says IMAP is turned off for the mailbox, which says nothing of the password; or none was given, or one longer than 4096 bytes; or the mailbox signs in with its provider |
 | `500` "upstream: …", `Retry-After: 30` | the mail server could not be reached to check it, which says nothing of the password |
 | `403` | a member who sees the mailbox and does not manage it, or a workspace key |
 | `404` | a mailbox the caller does not see, or a removed one |
 | `409` | its server resolves to a private address, or its team closed meanwhile |
-| `429`, `Retry-After` | its mail server refused five passwords in the last minute or so: this one was not checked |
+| `429`, `Retry-After` | its mail server refused five passwords in the last minute or so (IMAP turned off is not a refusal, and never counts): this one was not checked |
 
 No answer, log line or error holds the password. Two fields of an `Account` go with it:
 
@@ -1450,7 +1457,11 @@ sign-in."
 
 The loopback listener knows the `state` it waits for: a request with another one gets an error page
 and the flow keeps waiting. Removing the mailbox closes the listener at once, and starting a new
-authorization replaces the old one: there is one attempt per mailbox.
+authorization replaces the old one: there is one attempt per mailbox, and of two started at the same
+moment the newer is the one that is listened for. An attempt ends with what whoever started it may do:
+disabled, suspended or deleted, out of the team, no longer administering it or managing the mailbox,
+or the team closed, its redirect finds nothing, and in the same write a mailbox that had connected
+says `error`, `the authorization attempt expired`, and is authorized again by whoever may.
 
 **A grant counts only once the mailbox opens.** In every flow, after exchanging the code the daemon
 checks two things before calling the account `active`:
@@ -1487,7 +1498,7 @@ fails, `state_reason` is one of these fixed texts, never the provider's:
 | `state_reason` | When |
 |---|---|
 | `consent was declined` | the person declined on the provider's page |
-| `the authorization attempt expired` | nobody came back within 10 minutes; or, of a mailbox that had connected, the server stopped, or the mailbox was removed and later recovered, while it was being authorized again |
+| `the authorization attempt expired` | nobody came back within 10 minutes; or, of a mailbox that had connected, the server stopped, the mailbox was removed and later recovered, or whoever started it could no longer finish it (disabled, out of the team, its team closed), while it was being authorized again |
 | `the provider refused the authorization` | the provider did not exchange the code |
 | `the provider issued no refresh token` | the grant came without one |
 | `the provider did not grant access to the mailbox` | the granted scope does not cover the mailbox |

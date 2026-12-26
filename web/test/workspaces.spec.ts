@@ -3,7 +3,7 @@
 // every list narrows to it with ?workspace=, read only once it is known (and
 // held, never read whole, while the workspaces cannot be read); a slow answer
 // for one workspace never lands in the next; the last one chosen is
-// remembered for each person apart, and never asked for once it is gone; a team's people and grants
+// remembered for whoever is signed in alone, and never asked for once it is gone; a team's people and grants
 // change only through the server, with a request that gives exactly what was
 // ticked, and are read again whole after any change, since the server works
 // out their protections across the team.
@@ -94,7 +94,7 @@ describe('the workspace shown', () => {
     expect(reads(next.requests, '/v1/accounts').map(request => request.query.workspace)).toEqual([TEAM])
   })
 
-  it('remembers the workspace shown for each person apart, under their opaque id alone', async () => {
+  it('remembers the workspace shown for whoever is signed in alone, under their opaque id', async () => {
     const BEA_PERSONAL = 'wsp_000000000000cccc'
     const beaUser: User = { id: BEA, email: 'bea@example.test', name: 'Bea Lima', role: 'member', created_at: 1_790_000_000 }
     const first = await page(listing)
@@ -109,16 +109,18 @@ describe('the workspace shown', () => {
     expect(bea.workspaces.workspaces.currentID).toBe(BEA_PERSONAL)
     expect(reads(bea.requests, '/v1/accounts').map(request => request.query.workspace)).toEqual([BEA_PERSONAL])
 
-    // Ana's is still hers.
+    // Ana's went as Bea's session began (lastWorkspace.spec.ts has every moment one goes), and nothing in
+    // storage names Bea but by id: no address, no name, nothing shared by the browser.
+    bea.workspaces.selectWorkspace(TEAM)
+    const kept = Array.from({ length: storage.length }, (_, index) => storage.key(index)!).filter(key => key.startsWith('mailie_workspace'))
+    expect(kept).toEqual([`mailie_workspace:${BEA}`])
+    expect(JSON.stringify(Object.fromEntries(kept.map(key => [key, storage.getItem(key)])))).not.toMatch(/@|Ana|Bea/)
+
+    // Ana signs in here again: she opens on her own too.
     vi.restoreAllMocks()
     const again = await page(listing)
     await again.accounts.loadAccounts()
-    expect(again.workspaces.workspaces.currentID).toBe(TEAM)
-
-    // Nothing in storage names either of them but by id: no address, no name, nothing shared by the browser.
-    const kept = Array.from({ length: storage.length }, (_, index) => storage.key(index)!).filter(key => key.startsWith('mailie_workspace'))
-    expect(kept).toEqual([`mailie_workspace:${ana.id}`])
-    expect(JSON.stringify(Object.fromEntries(kept.map(key => [key, storage.getItem(key)])))).not.toMatch(/@|Ana|Bea/)
+    expect(again.workspaces.workspaces.currentID).toBe(PERSONAL)
   })
 
   it('never asks for a remembered workspace the person is no longer in', async () => {

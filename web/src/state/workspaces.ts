@@ -6,10 +6,10 @@
 // in memory, for this tab, and every list it reads (mailboxes, storage, the
 // event stream) narrows to it with ?workspace=, so a view never reads another
 // workspace's data. The last one chosen is remembered as a preference of this
-// host and of this person (ui/preferences.ts, keyed by their user id: someone
-// else signing in on the same browser does not open on it), checked against
-// the list the server answers: a workspace the person is no longer in is
-// never asked for.
+// host and of this person (ui/preferences.ts, keyed by their user id), until
+// they sign out of this browser or someone else signs in on it (state/session.ts,
+// which forgets it with the account key), and checked against the list the
+// server answers: a workspace the person is no longer in is never asked for.
 //
 // A page whose address names the workspace it shows asks for that one
 // (requestWorkspace), for itself only: it is shown once the list holds it,

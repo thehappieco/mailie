@@ -177,14 +177,15 @@ export async function loadLocalSession(options: { expired?: boolean } = {}): Pro
  * The person the login this browser remembers is for, read without opening it
  * and changing nothing: '' when it remembers none, or only one that expired,
  * was cleared or is another origin's. Another tab's sign-in is remembered
- * here as soon as it is stored.
+ * here as soon as it is stored. besides is a login that is none here: one a
+ * page is ending, whose record may still be there.
  */
-export async function rememberedPerson(): Promise<string> {
+export async function rememberedPerson(options: { besides?: string } = {}): Promise<string> {
   const stored = await transaction<StoredLogin | undefined>('readonly', (store, done) => {
     const request = store.get(slot)
     request.onsuccess = () => done(request.result as StoredLogin | undefined)
   })
-  if (!stored || stored.origin !== currentOrigin() || !(stored.expiresAt > nowSeconds()) || typeof stored.userID !== 'string') return ''
+  if (!stored || stored.id === options.besides || stored.origin !== currentOrigin() || !(stored.expiresAt > nowSeconds()) || typeof stored.userID !== 'string') return ''
   return await localSessionWasCleared(stored.id) ? '' : stored.userID
 }
 

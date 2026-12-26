@@ -37,6 +37,7 @@ import {
   isMailieError, openAddressBookEnvelope, openBrowserVault, openBrowserVaultKey, sealAddressBookEnvelope, sealBrowserVault,
   type AddressBookBinding, type BrowserKeyEnvelope, type PrivateKey,
 } from '../crypto/mailie'
+import { forgetPersonPreferences } from '../ui/preferences'
 
 interface VaultRecord {
   version: 1
@@ -251,8 +252,15 @@ export async function openAddressBookKey(sealID: string, publicKey: string, book
   finally { accountKey.fill(0) }
 }
 
-/** wipeAccountKey forgets the account key this browser kept, in every tab: sign-out, and a session that is no longer valid (section 7). */
+/**
+ * wipeAccountKey forgets the account key this browser kept, in every tab:
+ * sign-out, and a session that is no longer valid (section 7). The workspace
+ * last chosen goes with it, whoever's (ui/preferences.ts), before anything is
+ * waited for, so it goes even where the browser refuses IndexedDB or the page
+ * leaves at once.
+ */
 export async function wipeAccountKey(): Promise<void> {
+  forgetPersonPreferences()
   held = null
   try {
     await transaction<void>(vaultStore, 'readwrite', (store, done) => { store.delete(slot); done(undefined) })

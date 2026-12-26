@@ -9,7 +9,8 @@
 // The ceremonies that start a session (signing in and up, a recovery, a
 // reset link) are state/account.ts's: each ends here, in
 // beginSession. Where a session ends without the person asking, the account
-// key this browser kept goes with it (docs/key-scheme.md section 7).
+// key this browser kept goes with it (docs/key-scheme.md section 7), and so
+// does the workspace the person last chose (ui/preferences.ts).
 
 import { reactive, watch } from 'vue'
 import * as auth from '../api/auth'
@@ -17,10 +18,11 @@ import { ApiError, checked } from '../api/http'
 import { enrolled, isSessionReply, type SessionReply, type User } from '../api/types'
 import { edition } from '../edition'
 import { clearPassing } from '../ui/passing'
+import { forgetPersonPreferences } from '../ui/preferences'
 import { uuid } from '../ui/uuid'
 import { serverNow } from './connection'
 import { forgetHeldAccountKey, holdsAccountKey, outlivedExpiry, sessionBegan, settleRecord, wipeAccountKey } from './accountVault'
-import { clearLocalSession, loadLocalSession, localSessionWasCleared, observeLocalSession, saveLocalSession, type BrowserLogin } from './sessionVault'
+import { clearLocalSession, loadLocalSession, localSessionWasCleared, observeLocalSession, rememberedPerson, saveLocalSession, type BrowserLogin } from './sessionVault'
 
 export type Phase = 'restoring' | 'signed-out' | 'ready'
 
@@ -66,12 +68,25 @@ export function identity(): string {
 // Registered here, not in ui/passing.ts, which imports nothing from state/.
 watch(identity, clearPassing, { flush: 'sync' })
 
-// Another tab signed out, or replaced this login with a newer one. That tab
-// wiped the account key the two shared, or kept the newer login's in its
-// place; this page lets go of its own copy.
+// Another tab signed out, or replaced this login with a newer one.
 observeLocalSession(change => {
-  if (change.id === loginID && session.phase === 'ready') { drop(''); forgetHeldAccountKey() }
+  if (change.id === loginID && session.phase === 'ready') void endedElsewhere()
 })
+
+/**
+ * endedElsewhere lets go of the session another tab ended or replaced. That
+ * tab wiped the account key the two shared, or kept the newer login's in its
+ * place; this page lets go of its own copy. It forgot the workspace last
+ * chosen too, but until this page heard of it the person could still choose
+ * one here: settled again, once nothing here writes one any more.
+ */
+async function endedElsewhere(): Promise<void> {
+  const id = loginID
+  const person = identity()
+  drop('')
+  forgetHeldAccountKey()
+  await settleWorkspaceChosen(id, person)
+}
 
 function drop(notice: SessionState['notice']): void {
   generation++
@@ -95,6 +110,12 @@ function drop(notice: SessionState['notice']): void {
 // since wrote, in this page or another tab. A page that stops halfway leaves
 // either the session's record, which the next page checks again, or an
 // unmarked key, which it wipes.
+//
+// The workspace last chosen (ui/preferences.ts) follows the key: it goes at
+// every wipe, everyone's at once (wipeAccountKey), and stays past an expiry
+// only beside a key that does. While someone is signed in theirs is the only
+// one kept: whoever used the browser before them is forgotten as their session
+// begins, or is restored.
 
 const keepsPastExpiry = (): boolean => edition().accountKey?.outlivesExpiry === true
 
@@ -114,6 +135,20 @@ async function expiredAtServer(refused: string, expiresAt: number): Promise<bool
   try { await auth.me(refused) }
   catch (error) { return error instanceof ApiError && error.code === 'unauthorized' && pastExpiry(expiresAt) }
   return false
+}
+
+/**
+ * settleWorkspaceChosen forgets the workspace last chosen in this browser once
+ * the session with this login id, person's, ended other than by a wipe of the
+ * account key: everyone's, but for whoever a session begun since signed in,
+ * here or in another tab, and, with nobody signed in since, the person's own
+ * beside an account key that outlived its session's expiry. After drop, when
+ * nothing in this page writes one for that session any more.
+ */
+async function settleWorkspaceChosen(id: string, person: string): Promise<void> {
+  const [since, keyStays] = await Promise.all([rememberedPerson({ besides: id }).catch(() => ''), outlivedExpiry()])
+  const here = identity()
+  forgetPersonPreferences(here || since ? [here, since] : keyStays ? [person] : [])
 }
 
 /** noSessionRecord settles the account key when this browser remembers no session it can use: kept only if marked as outliving an expiry. */
@@ -152,6 +187,7 @@ type Ending = 'reached' | 'dated' | 'undated'
 function expire(refused: string, ending: Ending): void {
   if (!token || refused !== token) return
   const id = loginID
+  const person = identity()
   const expiresAt = session.expiresAt
   drop('expired')
   const clear = () => id ? clearLocalSession(id).catch(() => { /* Nothing stored, nothing to clear. */ }) : Promise.resolve()
@@ -164,6 +200,7 @@ function expire(refused: string, ending: Ending): void {
   void (async () => {
     const expired = judged || (ending === 'undated' && await expiredAtServer(refused, expiresAt))
     if (id) await settleRecord(id, expired)
+    await settleWorkspaceChosen(id, person)
     await clear()
   })()
 }
@@ -183,6 +220,7 @@ async function adopt(login: BrowserLogin, user: User, expiresAt: number, authent
   // would pass user through null, and a new token for the same person (a
   // password change) would read as a sign-out to every store keyed on identity().
   Object.assign(session, { ...fresh('ready'), user, expiresAt, authenticatedAt, keyed })
+  forgetPersonPreferences([user.id])
   scheduleExpiry()
   await sessionBegan(login.id)
   try { await saveLocalSession(login) }
@@ -227,16 +265,19 @@ export async function restore(): Promise<void> {
       ...fresh('ready'), user: current.user, expiresAt: current.session.expires_at,
       authenticatedAt: current.session.authenticated_at ?? 0, keyed,
     })
+    forgetPersonPreferences([current.user.id])
     scheduleExpiry()
     await sessionBegan(login.id, { restored: true })
   } catch (error) {
     if (attempt !== generation) return
     if (error instanceof ApiError && error.code === 'unauthorized') {
       // The refusal's Date (state/connection.ts) says whether it came past the expiry.
-      const { id, expiresAt } = login
+      const { id, expiresAt, userID } = login
       drop('')
-      if (keepsPastExpiry()) await settleRecord(id, pastExpiry(expiresAt))
-      else await wipeAccountKey()
+      if (keepsPastExpiry()) {
+        await settleRecord(id, pastExpiry(expiresAt))
+        await settleWorkspaceChosen(id, userID)
+      } else await wipeAccountKey()
       await clearLocalSession(id).catch(() => {})
       return
     }
@@ -320,7 +361,7 @@ export async function adoptSession(reply: unknown): Promise<void> {
  * walk away believing a lost laptop was signed out.
  *
  * Either way the account key this browser kept is wiped, in every edition
- * (docs/key-scheme.md section 7).
+ * (docs/key-scheme.md section 7), and the workspace last chosen in it with it.
  */
 export async function signOut(options: { everywhere?: boolean } = {}): Promise<void> {
   const current = token
@@ -412,5 +453,5 @@ export async function updateProfile(name: string): Promise<void> {
 export async function recheckRemembered(): Promise<void> {
   const id = loginID
   if (!id || session.phase !== 'ready') return
-  try { if (await localSessionWasCleared(id) && id === loginID) drop('') } catch { /* Storage refused: the server still decides. */ }
+  try { if (await localSessionWasCleared(id) && id === loginID) await endedElsewhere() } catch { /* Storage refused: the server still decides. */ }
 }
