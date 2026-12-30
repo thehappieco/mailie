@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 
 	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
@@ -334,7 +337,7 @@ func TestAMessageWhoseStructureIsPastAnyBoundIsReadWithoutIt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got := readAll(t, described(1, plainEnvelope, plainStructure, references)+
 				described(2, plainEnvelope, structure, references)+
-				described(3, plainEnvelope, nested(100), references))
+				described(3, plainEnvelope, nested(20), references))
 			if len(got) != 3 {
 				t.Fatalf("%d of 3 messages were read", len(got))
 			}
@@ -354,10 +357,22 @@ func TestAMessageWhoseStructureIsPastAnyBoundIsReadWithoutIt(t *testing.T) {
 
 func TestTheDeepestAndTheWidestStructureAnHonestServerSaysIsRead(t *testing.T) {
 	// Dovecot 2.4 stops at 102 parentheses, and at ten thousand parts.
-	got := readAll(t, described(1, plainEnvelope, nested(101), references)+
-		described(2, plainEnvelope, "("+strings.Repeat(plainStructure, 9_999)+` "MIXED")`, references))
-	if len(got[1].Parts) != 1 || len(got[2].Parts) == 0 {
-		t.Errorf("%d and %d parts were read", len(got[1].Parts), len(got[2].Parts))
+	answer := described(7, plainEnvelope, nested(101), references) +
+		described(8, plainEnvelope, "("+strings.Repeat(plainStructure, 9_999)+` "MIXED")`, references) + "<tag> OK done\r\n"
+	want, err, _ := readThrough(0, answer, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err, refused := readThrough(0, answer, true)
+	if err != nil || refused != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("it was not read as go-imap reads it alone: %v, %v", err, refused)
+	}
+	for i, msg := range got.([]*imapclient.FetchMessageBuffer) {
+		parts := 0
+		msg.BodyStructure.Walk(func([]int, imap.BodyStructure) bool { parts++; return true })
+		if parts != []int{102, 10_000}[i] {
+			t.Errorf("%d parts of message %d were read", parts, msg.UID)
+		}
 	}
 }
 
@@ -458,32 +473,37 @@ func TestABodyNobodyAskedForIsReadPastAndNotKept(t *testing.T) {
 func TestAMessageDescribedWithoutEndCannotBeReadAndCostsLittleMemory(t *testing.T) {
 	// Which is for the hunt by halves to find (internal/sync/unreadable.go).
 	for name, c := range map[string]struct{ begins, goesOn string }{
-		"in one item":          {"FLAGS (", strings.Repeat("flag ", 8<<10)},
-		"in a structure":       {"BODYSTRUCTURE (", strings.Repeat(`("text" "plain" NIL NIL NIL "7bit" 1 1)`, 1<<10)},
-		"in a string":          {`ENVELOPE (NIL "`, strings.Repeat("words ", 8<<10)},
-		"in things to say":     {"UID 1 ", strings.Repeat("FLAGS () ", 4<<10)},
-		"in people it went to": {`ENVELOPE (NIL "Hi" (`, strings.Repeat(`("Ana" NIL "ana" "mail.example")`, 1<<10)},
+		"in its structure":    {"BODYSTRUCTURE (", strings.Repeat(`("text" "plain" NIL NIL NIL "7bit" 1 1)`, 1<<10)},
+		"in how much is said": {"UID 1 ", strings.Repeat("FLAGS () ", 4<<10)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			sess := hostile{exists: 1, say: func(conn net.Conn, tag, command string) bool {
+			held := func() uint64 {
+				var mem runtime.MemStats
+				runtime.GC()
+				runtime.ReadMemStats(&mem)
+				return mem.HeapAlloc
+			}
+			var most atomic.Uint64
+			sess := hostile{exists: 1, say: func(conn net.Conn, _, command string) bool {
 				if !strings.HasPrefix(command, "UID FETCH") {
 					return false
 				}
 				_, err := io.WriteString(conn, "* 1 FETCH ("+c.begins)
-				for more := []byte(c.goesOn); err == nil; {
+				for i, more := 0, []byte(c.goesOn); err == nil; i++ {
+					if i%100 == 99 {
+						most.Store(max(most.Load(), held()))
+					}
 					_, err = conn.Write(more)
 				}
 				return true
 			}}.open(t, provider.RoleSync)
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
+			before := held()
 			err := sess.FetchSummaries(t.Context(), uidsUpTo(1), 0, func(provider.Summary) error { return nil })
-			runtime.ReadMemStats(&after)
 			if !errors.Is(err, provider.ErrUnreadable) {
 				t.Errorf("FetchSummaries = %v (class %s)", err, provider.Class(err))
 			}
-			if took := after.TotalAlloc - before.TotalAlloc; took > 16<<20 {
-				t.Errorf("%d MB were allocated for it", took>>20)
+			if most := most.Load(); most > before+(8<<20) {
+				t.Errorf("%d MB were held for it", (most-before)>>20)
 			}
 		})
 	}

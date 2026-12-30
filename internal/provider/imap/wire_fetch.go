@@ -14,9 +14,9 @@ const (
 	// maxDepth is how deep the parts of a message are followed. Dovecot nests
 	// its answer 102 deep at most.
 	maxDepth = 200
-	// maxNodes is the most parts of a message, what holds them included.
+	// maxParts is the most parts of a message, what holds them included.
 	// Dovecot describes ten thousand.
-	maxNodes = 12_000
+	maxParts = 12_000
 	// maxStructure is the longest description of the parts of a message.
 	// Dovecot's longest is 740 kilobytes.
 	maxStructure = 1 << 20
@@ -291,7 +291,7 @@ func (w *wire) people(most int) {
 // of no structure at all. A message without one is what nothing honest
 // describes, so there is nothing a sender could write to look like it.
 func (w *wire) body(depth int) {
-	if w.nodes++; w.nodes > maxNodes || depth > maxDepth {
+	if w.nodes++; w.nodes > maxParts || depth > maxDepth {
 		w.mute, w.over = true, true
 	}
 	if depth > maxDepth {
