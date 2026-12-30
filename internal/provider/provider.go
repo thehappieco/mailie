@@ -455,9 +455,7 @@ type OutgoingAttachment struct {
 type SendResult struct {
 	// Copy is the message for the Sent folder when the Outgoing asked to
 	// keep one; nil otherwise. The caller discards it when it is done.
-	Copy *SentCopy
-	// ServerReply is the final 250 line, kept for the audit trail.
-	ServerReply string
+	Copy        *SentCopy
 	SubmittedAt time.Time
 }
 

@@ -111,8 +111,8 @@ func TestAnOAuthTokenTheServerRefusesIsRefreshedOnceBeforeTheSendGivesUp(t *test
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	if res.ServerReply == "" || res.Copy != nil {
-		t.Errorf("result = reply %q, copy %v; want the server's answer and no copy nobody asked for", res.ServerReply, res.Copy)
+	if res.Copy != nil {
+		t.Errorf("result = copy %v; want no copy nobody asked for", res.Copy)
 	}
 	if tokens.invalidated != 1 || len(smtp.Auths()) != 2 || len(smtp.Messages()) != 1 {
 		t.Fatalf("invalidated %d, AUTH %v, %d messages; want one refresh and one message",

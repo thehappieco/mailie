@@ -26,7 +26,18 @@ import (
 	"github.com/thehappieco/mailie/internal/provider"
 )
 
-const sendTimeout = 60 * time.Second
+const (
+	// sendTimeout is how long a submission may take before the message is on
+	// its way, and again from there.
+	sendTimeout = 60 * time.Second
+	// maxGreeting and maxReplies bound what a submission server says: before
+	// anything was said to it, and in all of what comes after. A reply is a
+	// line, of 512 bytes as SMTP has it, and a thousand recipients are refused
+	// in a hundred kilobytes; the certificates of a TLS handshake, which count
+	// too, are at most a quarter of a megabyte.
+	maxGreeting = 64 << 10
+	maxReplies  = 1 << 20
+)
 
 // maxWriting is how many messages the process writes out for the wire at
 // once. go-mail encodes each part of a message whole, in memory, before
@@ -123,12 +134,12 @@ func (s *Sender) Send(ctx context.Context, out provider.Outgoing) (provider.Send
 	if err := beforeDial(ctx, out); err != nil {
 		return provider.SendResult{}, err
 	}
-	reply, err := s.submit(ctx, out, wire, false)
+	err = s.submit(ctx, out, wire, false)
 	if err != nil && errors.Is(err, provider.ErrAuthFailed) && s.cfg.Credentials.UsesOAuth() {
 		if err := beforeDial(ctx, out); err != nil {
 			return provider.SendResult{}, err
 		}
-		reply, err = s.submit(ctx, out, wire, true)
+		err = s.submit(ctx, out, wire, true)
 		if err != nil && errors.Is(err, provider.ErrAuthFailed) {
 			err = wrap(provider.ErrAuthFailed, err, "the server rejected a freshly refreshed access token")
 		}
@@ -136,7 +147,7 @@ func (s *Sender) Send(ctx context.Context, out provider.Outgoing) (provider.Send
 	if err != nil {
 		return provider.SendResult{}, err
 	}
-	res := provider.SendResult{ServerReply: reply, SubmittedAt: time.Now().UTC()}
+	res := provider.SendResult{SubmittedAt: time.Now().UTC()}
 	if out.KeepCopy {
 		// The message went. A copy that cannot be made is a missing copy,
 		// which the caller sees as a nil Copy, and not a failed send.
@@ -157,8 +168,12 @@ func beforeDial(ctx context.Context, out provider.Outgoing) error {
 
 // submit makes one connection and one attempt: dial, TLS, authenticate, and
 // one mail transaction. forceRefresh discards the cached access token first.
-// It returns the server's answer to the message.
-func (s *Sender) submit(ctx context.Context, out provider.Outgoing, wire *wireCopy, forceRefresh bool) (string, error) {
+//
+// ctx, and sendTimeout, end one that has not begun the message: go-mail looks
+// at a context only to dial, so the connection is closed under it. Once the
+// message is on its way what the server makes of it has to be heard, and only
+// the connection's own deadline ends that.
+func (s *Sender) submit(ctx context.Context, out provider.Outgoing, wire *wireCopy, forceRefresh bool) error {
 	if forceRefresh {
 		s.cfg.Credentials.Tokens.Invalidate()
 	}
@@ -166,19 +181,26 @@ func (s *Sender) submit(ctx context.Context, out provider.Outgoing, wire *wireCo
 	// good way left to fail.
 	body, err := wire.open()
 	if err != nil {
-		return "", err
+		return err
 	}
 	//nolint:errcheck // a file only read
 	defer func() { _ = body.Close() }()
 
-	var conn net.Conn
-	client, err := s.client(ctx, func(c net.Conn) { conn = c })
-	if err != nil {
-		return "", err
-	}
-	dialCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+	setup, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	c, err := client.DialToSMTPClientWithContext(dialCtx)
+	var conn net.Conn
+	begun := func() bool { return true }
+	client, err := s.client(ctx, func(c net.Conn) {
+		conn = c
+		//nolint:errcheck // what ended is what gets reported
+		begun = context.AfterFunc(setup, func() { _ = c.Close() })
+	})
+	if err != nil {
+		return err
+	}
+	// Called before cancel is, or that would close the connection too.
+	defer func() { begun() }()
+	c, err := client.DialToSMTPClientWithContext(setup)
 	if err != nil {
 		if conn != nil {
 			// go-mail leaves the socket open when STARTTLS or AUTH fails.
@@ -191,7 +213,7 @@ func (s *Sender) submit(ctx context.Context, out provider.Outgoing, wire *wireCo
 			// the command it refuses.
 			err = withoutReply(err)
 		}
-		return "", err
+		return err
 	}
 	defer func() {
 		if !c.HasConnection() {
@@ -202,17 +224,52 @@ func (s *Sender) submit(ctx context.Context, out provider.Outgoing, wire *wireCo
 			_ = c.Close()
 		}
 	}()
-	return transact(c, out, body)
+	return transact(c, out, body, func() error {
+		if !begun() {
+			return wrap(provider.ErrConnClosed, setup.Err(), "the server took too long to take a message")
+		}
+		return nil
+	})
 }
 
+// metered is the connection of a submission. go-mail holds every reply whole,
+// however long it is, so what the server may say has a bound; the encryption,
+// when there is one, is over it, and counts. go-mail reads and writes on one
+// goroutine.
+type metered struct {
+	net.Conn
+	left   int64
+	spoken bool // anything was said to the server
+}
+
+func (m *metered) Read(p []byte) (int, error) {
+	if m.left <= 0 {
+		return 0, errTalkative
+	}
+	n, err := m.Conn.Read(p[:min(int64(len(p)), m.left)])
+	m.left -= int64(n)
+	return n, err
+}
+
+func (m *metered) Write(p []byte) (int, error) {
+	if !m.spoken {
+		m.spoken, m.left = true, maxReplies
+	}
+	return m.Conn.Write(p)
+}
+
+// errTalkative is a submission server that said more than any does.
+var errTalkative = wrap(provider.ErrConnClosed, errRefused, "the server said more than any submission server does")
+
 // transact runs one mail transaction on an authenticated connection and
-// classifies a failure by the step that failed.
-func transact(c *gomailsmtp.Client, out provider.Outgoing, body io.Reader) (string, error) {
+// classifies a failure by the step that failed. begin is asked right before the
+// message is, and nothing of it is sent when that fails.
+func transact(c *gomailsmtp.Client, out provider.Outgoing, body io.Reader, begin func() error) error {
 	if err := c.UpdateDeadline(sendTimeout); err != nil {
-		return "", classify(err, nil)
+		return classify(err, nil)
 	}
 	if err := c.Mail(envelopeAddress(out.From.Email)); err != nil {
-		return "", beforeData(err, "the server refused the sender")
+		return beforeData(err, "the server refused the sender")
 	}
 	var (
 		refused []provider.RejectedRecipient
@@ -224,7 +281,7 @@ func transact(c *gomailsmtp.Client, out provider.Outgoing, body io.Reader) (stri
 		switch {
 		case err == nil:
 		case reply == nil:
-			return "", beforeData(err, "the connection failed while naming the recipients")
+			return beforeData(err, "the connection failed while naming the recipients")
 		case reply.Code >= 500:
 			refused = append(refused, provider.RejectedRecipient{
 				Address: to, Code: reply.Code, Message: enhancedCode(reply),
@@ -238,16 +295,22 @@ func transact(c *gomailsmtp.Client, out provider.Outgoing, body io.Reader) (stri
 	}
 	switch {
 	case len(refused) > 0:
-		return "", &provider.RecipientError{Rejected: refused}
+		return &provider.RecipientError{Rejected: refused}
 	case notNow != nil:
-		return "", beforeData(notNow, "the server did not take a recipient")
+		return beforeData(notNow, "the server did not take a recipient")
 	}
 
 	w, err := c.Data()
 	if err != nil {
 		// The DATA command refused, or the connection lost before the
 		// server said to go ahead: not a byte of the message has left.
-		return "", beforeData(err, "the server refused to take the message")
+		return beforeData(err, "the server refused to take the message")
+	}
+	if err := begin(); err != nil {
+		// Nothing of it was sent, and to end it here would send an empty one.
+		//nolint:errcheck // dropping the connection is the point
+		_ = c.Close()
+		return err
 	}
 	if _, err := io.Copy(w, body); err != nil {
 		// Part of the message is on the wire. Ending it with the final dot
@@ -255,22 +318,18 @@ func transact(c *gomailsmtp.Client, out provider.Outgoing, body io.Reader) (stri
 		// it, so the connection is dropped instead.
 		//nolint:errcheck // dropping the connection is the point
 		_ = c.Close()
-		return "", wrap(provider.ErrOutcomeUnknown, err, "the connection failed while the message was being sent")
+		return wrap(provider.ErrOutcomeUnknown, err, "the connection failed while the message was being sent")
 	}
 	if err := w.Close(); err != nil {
 		reply := replyOf(err)
 		if reply == nil {
 			//nolint:errcheck // nothing more can be said on it
 			_ = c.Close()
-			return "", wrap(provider.ErrOutcomeUnknown, err, "no answer came once the message was sent")
+			return wrap(provider.ErrOutcomeUnknown, err, "no answer came once the message was sent")
 		}
-		return "", afterData(reply)
+		return afterData(reply)
 	}
-	answer := ""
-	if dc, ok := w.(*gomailsmtp.DataCloser); ok {
-		answer = dc.ServerResponse()
-	}
-	return answer, nil
+	return nil
 }
 
 // recipients are the envelope's: to, cc and bcc, in order.
@@ -292,18 +351,11 @@ func envelopeAddress(address string) string {
 
 func (s *Sender) client(ctx context.Context, opened func(net.Conn)) (*gomail.Client, error) {
 	creds := s.cfg.Credentials
-	dial := s.dialer()
 	options := []gomail.Option{
 		gomail.WithPort(s.cfg.SMTPPort),
 		gomail.WithTimeout(sendTimeout),
 		gomail.WithUsername(creds.User),
-		gomail.WithDialContextFunc(func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := dial(ctx, network, address)
-			if conn != nil {
-				opened(conn)
-			}
-			return conn, err
-		}),
+		gomail.WithDialContextFunc(s.dialer(opened)),
 	}
 	if s.cfg.SMTPHelo != "" {
 		options = append(options, gomail.WithHELO(s.cfg.SMTPHelo))
@@ -392,20 +444,35 @@ func offers(advertised []string, mechanism string) bool {
 
 // dialer is how the SMTP connection is made: always this function, never
 // go-mail's own, so the address check in DialControl applies to submission
-// exactly as it does to IMAP.
+// exactly as it does to IMAP, and what the server says is metered. opened is
+// told of the connection as soon as there is one, under any encryption.
 //
 // Handing go-mail a dial function also hands it the TLS handshake for port
 // 465: it only wraps the connection itself when it dials. So the implicit-TLS
-// case dials through a tls.Dialer here, with the settings go-mail would have
-// used, and go-mail recognises the *tls.Conn it gets back as encrypted.
-// STARTTLS on 587 is unchanged: go-mail upgrades the plain connection itself.
-func (s *Sender) dialer() gomail.DialContextFunc {
-	plain := &net.Dialer{Timeout: dialTimeout, Control: s.cfg.DialControl}
-	if !s.cfg.SMTPImplicitTLS || s.cfg.AllowInsecureAuth {
-		return plain.DialContext
+// case shakes hands here, with the settings go-mail would have used, and
+// go-mail recognises the *tls.Conn it gets back as encrypted. STARTTLS on 587
+// is unchanged: go-mail upgrades the plain connection itself.
+func (s *Sender) dialer(opened func(net.Conn)) gomail.DialContextFunc {
+	plain := &net.Dialer{Control: s.cfg.DialControl}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, dialTimeout) // the handshake too
+		defer cancel()
+		raw, err := plain.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		conn := &metered{Conn: raw, left: maxGreeting}
+		opened(conn)
+		if !s.cfg.SMTPImplicitTLS || s.cfg.AllowInsecureAuth {
+			return conn, nil
+		}
+		secure := tls.Client(conn, s.tlsConfig())
+		if err := secure.HandshakeContext(ctx); err != nil {
+			return nil, err // submit closes it
+		}
+		conn.left, conn.spoken = maxGreeting, false
+		return secure, nil
 	}
-	secure := &tls.Dialer{NetDialer: plain, Config: s.tlsConfig()}
-	return secure.DialContext
 }
 
 // tlsConfig is what submission verifies the server with, implicit TLS or

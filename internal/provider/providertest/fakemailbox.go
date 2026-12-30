@@ -1897,7 +1897,7 @@ func (f *FakeSender) Send(ctx context.Context, msg provider.Outgoing) (provider.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, msg)
-	return provider.SendResult{ServerReply: "250 2.0.0 OK", SubmittedAt: f.box.clock()}, nil
+	return provider.SendResult{SubmittedAt: f.box.clock()}, nil
 }
 
 // Sent returns what was submitted, oldest first.
