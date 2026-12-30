@@ -41,12 +41,21 @@ func bytesOf(b byte) []byte {
 	return out
 }
 
+// ownIMAP and ownSMTP are where a mailbox of each kind connects: a grant goes
+// to its provider's own servers alone.
+var (
+	ownIMAP = map[provider.Kind]string{provider.KindGmail: "imap.gmail.com", provider.KindMicrosoft: "outlook.office365.com",
+		provider.KindIMAP: "imap.example.com"}
+	ownSMTP = map[provider.Kind]string{provider.KindGmail: "smtp.gmail.com", provider.KindMicrosoft: "smtp.office365.com",
+		provider.KindIMAP: "smtp.example.com"}
+)
+
 func seed(t *testing.T, repo *account.Repository, email string, kind provider.Kind) account.Account {
 	t.Helper()
 	a, err := repo.Create(t.Context(), account.Account{
 		ID: "acc_" + strings.ReplaceAll(email, "@", "_"), Email: email, Provider: kind,
-		AuthKind: "oauth2", IMAPHost: "imap.example.com", IMAPPort: 993,
-		SMTPHost: "smtp.example.com", SMTPPort: 587, SMTPTLS: "starttls", LoginUser: email,
+		AuthKind: "oauth2", IMAPHost: ownIMAP[kind], IMAPPort: 993,
+		SMTPHost: ownSMTP[kind], SMTPPort: 587, SMTPTLS: "starttls", LoginUser: email,
 	}, "")
 	if err != nil {
 		t.Fatalf("Create: %v", err)

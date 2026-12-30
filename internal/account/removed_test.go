@@ -597,7 +597,7 @@ func TestANeverConnectedLinkRemovedInAFollowedWorkspaceIsJournaledPurged(t *test
 	link := func(id, email string) {
 		t.Helper()
 		if _, err := repo.Create(ctx, account.Account{ID: id, WorkspaceID: team, Email: email, Provider: provider.KindGmail,
-			AuthKind: "oauth2", IMAPHost: "imap.example.com", IMAPPort: 993, SMTPHost: "smtp.example.com", SMTPPort: 587,
+			AuthKind: "oauth2", IMAPHost: "imap.gmail.com", IMAPPort: 993, SMTPHost: "smtp.gmail.com", SMTPPort: 587,
 			SMTPTLS: "starttls", LoginUser: email, DisplayName: "Sales desk"}, ana.ID); err != nil {
 			t.Fatal(err)
 		}

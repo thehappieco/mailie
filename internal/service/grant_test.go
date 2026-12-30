@@ -23,13 +23,24 @@ import (
 // leaves behind: the account's state, what is stored, and the warning an
 // operator reads.
 
-// onServer is an account request whose IMAP connections go to srv, whatever
-// the provider.
+// atProvider is an account request whose connections go to port on this
+// machine, under the names of its provider's own servers, the only ones a
+// grant is sent to: Google's, or Microsoft's where the request says so.
+func atProvider(port int, req service.AddAccountRequest) service.AddAccountRequest {
+	req.IMAPHost, req.SMTPHost = "imap.gmail.com", "smtp.gmail.com"
+	if req.Provider == string(provider.KindMicrosoft) {
+		req.IMAPHost, req.SMTPHost = "outlook.office365.com", "smtp.office365.com"
+	}
+	req.IMAPPort, req.SMTPPort = port, port
+	return req
+}
+
+// onServer is an account request whose connections go to srv, whatever the
+// provider.
 func onServer(t *testing.T, srv *providertest.IMAPServer, req service.AddAccountRequest) service.AddAccountRequest {
 	t.Helper()
-	host, port := splitHostPort(t, srv.Addr)
-	req.IMAPHost, req.IMAPPort, req.SMTPHost, req.SMTPPort = host, port, host, port
-	return req
+	_, port := splitHostPort(t, srv.Addr)
+	return atProvider(port, req)
 }
 
 // credentialsOf counts what is stored to authenticate an account with.
@@ -239,11 +250,9 @@ func TestAMailServerThatIsDownAtConsentStoresNothingAndAsksToStartAgain(t *testi
 	// stored, and the person starts again once it answers.
 	f, idp := consentFixture(t, "http://localhost:5174")
 	ana := f.person(t, "ana@example.com", auth.RoleOwner)
-	host, port := closedPort(t)
+	_, port := closedPort(t)
 
-	added, err := f.svc.AddAccount(t.Context(), ana, keyed(ana, service.AddAccountRequest{
-		Email: "ana@gmail.com", IMAPHost: host, IMAPPort: port, SMTPHost: host, SMTPPort: port,
-	}))
+	added, err := f.svc.AddAccount(t.Context(), ana, keyed(ana, atProvider(port, service.AddAccountRequest{Email: "ana@gmail.com"})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,9 +270,8 @@ func TestAMailServerThatIsDownAtConsentStoresNothingAndAsksToStartAgain(t *testi
 	// Once the server answers, the same consent, started again, works.
 	srv := providertest.NewIMAPServer(t, providertest.IMAPOptions{User: "ana@gmail.com", GmailRefusals: true})
 	idp.set(func(f *fakeIDP) { f.onIssue = srv.AcceptToken })
-	host, port = splitHostPort(t, srv.Addr)
-	f.exec(t, `UPDATE accounts SET imap_host = ?, imap_port = ?, smtp_host = ?, smtp_port = ? WHERE id = ?`,
-		host, port, host, port, added.Account.ID)
+	_, port = splitHostPort(t, srv.Addr)
+	f.exec(t, `UPDATE accounts SET imap_port = ?, smtp_port = ? WHERE id = ?`, port, port, added.Account.ID)
 	flow, err := f.svc.StartOAuth(t.Context(), ana, added.Account.ID, "")
 	if err != nil {
 		t.Fatal(err)
@@ -305,8 +313,8 @@ func TestAReauthorizationTheMailServerCannotProveKeepsTheGrantTheMailboxHad(t *t
 	before := stored()
 
 	// The server goes down while Ana authorizes the mailbox again.
-	host, port := closedPort(t)
-	f.exec(t, `UPDATE accounts SET imap_host = ?, imap_port = ? WHERE id = ?`, host, port, added.Account.ID)
+	_, port := closedPort(t)
+	f.exec(t, `UPDATE accounts SET imap_port = ? WHERE id = ?`, port, added.Account.ID)
 	flow, err := f.svc.StartOAuth(t.Context(), ana, added.Account.ID, "")
 	if err != nil {
 		t.Fatal(err)
@@ -321,8 +329,8 @@ func TestAReauthorizationTheMailServerCannotProveKeepsTheGrantTheMailboxHad(t *t
 	}
 
 	// Back up, it still opens with the grant it had.
-	host, port = splitHostPort(t, srv.Addr)
-	f.exec(t, `UPDATE accounts SET imap_host = ?, imap_port = ? WHERE id = ?`, host, port, added.Account.ID)
+	_, port = splitHostPort(t, srv.Addr)
+	f.exec(t, `UPDATE accounts SET imap_port = ? WHERE id = ?`, port, added.Account.ID)
 	if _, err := f.svc.ListFolders(t.Context(), ana, added.Account.ID); err != nil {
 		t.Errorf("the grant it had no longer works: %v", err)
 	}
@@ -658,5 +666,53 @@ func TestAMailboxWhoseIMAPIsOffIsSaidToBeWhenItIsUsed(t *testing.T) {
 	}
 	if a := f.stateOfAccount(t, id); a.State != account.StateActive || a.StateReason != "" {
 		t.Errorf("the mailbox is %s, %q, want it active", a.State, a.StateReason)
+	}
+}
+
+func TestWhoAuthorizesATeamsMailboxSendsNothingToAServerSomebodyElseNamed(t *testing.T) {
+	// Whoever links a mailbox names its servers, and any of the team's owners
+	// and admins may authorize it afterwards: what they consent to at the
+	// provider opens their mail, so it goes to the provider's servers alone.
+	f, idp := consentFixture(t, "http://localhost:5174")
+	ana := f.person(t, "ana@example.com", auth.RoleOwner)
+	srv := providertest.NewIMAPServer(t, providertest.IMAPOptions{AnyUser: true})
+	host, port := splitHostPort(t, srv.Addr)
+
+	for what, req := range map[string]service.AddAccountRequest{
+		"its IMAP server":       {IMAPHost: host, IMAPPort: port},
+		"its submission server": {SMTPHost: host, SMTPPort: port},
+	} {
+		req.Email = "desk@gmail.com"
+		_, err := f.svc.AddAccount(t.Context(), ana, keyed(ana, req))
+		wantCode(t, "naming "+what, err, service.CodeBadRequest)
+		if said := service.MessageOf(err); !strings.Contains(said, "the provider's own mail servers") || strings.Contains(said, host) {
+			t.Errorf("naming %s says %q", what, said)
+		}
+	}
+
+	// One linked before the rule: neither the consent nor any use of it.
+	added, err := f.svc.AddAccount(t.Context(), ana, keyed(ana, service.AddAccountRequest{Email: "desk@gmail.com"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `UPDATE accounts SET imap_host = ?, imap_port = ? WHERE id = ?`, host, port, added.Account.ID)
+	issued := idp.refreshCount()
+	_, err = f.svc.CompleteOAuth(t.Context(), ana, returnTo("http://localhost:5174/oauth/return?code="+webCode+"&state="+stateOf(t, added.Auth)))
+	if err == nil {
+		t.Error("a consent under way was finished at the server the row named")
+	}
+	if n := f.credentialsOf(t, added.Account.ID); n != 0 {
+		t.Errorf("%d credentials were stored", n)
+	}
+	_, err = f.svc.StartOAuth(t.Context(), ana, added.Account.ID, "")
+	wantCode(t, "authorizing it again", err, service.CodeConflict)
+	if said := service.MessageOf(err); !strings.Contains(said, "remove the account and add it again") {
+		t.Errorf("authorizing it again says %q", said)
+	}
+	if heard := srv.AuthAttempts(); len(heard) != 0 {
+		t.Errorf("the server the row named heard %d logins", len(heard))
+	}
+	if n := idp.refreshCount(); n != issued {
+		t.Errorf("%d tokens were minted for it", n-issued)
 	}
 }

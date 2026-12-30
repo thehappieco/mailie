@@ -1109,6 +1109,10 @@ func (s *Service) StartOAuth(ctx context.Context, p Principal, id, flowKind stri
 		}
 	}
 	flow, err := s.accounts.StartAuth(ctx, id, kind, p.UserID)
+	if errors.Is(err, account.ErrNotProvidersServer) {
+		// The mailbox as it stands, not anything this request said.
+		return nil, fromMailbox(err)
+	}
 	if err != nil {
 		return nil, fromAccount(err, "starting consent failed")
 	}
@@ -1706,6 +1710,10 @@ func fromAccount(err error, what string) error {
 	case errors.Is(err, account.ErrPrivateHost):
 		return E(CodeBadRequest,
 			"that mail server is on a loopback, private or link-local network, which this server does not connect to", err)
+	case errors.Is(err, account.ErrNotProvidersServer):
+		return E(CodeBadRequest,
+			"an account authorised at its provider connects only to the provider's own mail servers; "+
+				"imap_host and smtp_host cannot name others", err)
 	case errors.Is(err, account.ErrLoginRefused):
 		return E(CodeBadRequest, "the mail server refused that address and password", err)
 	case errors.Is(err, account.ErrIMAPOff):
@@ -1740,6 +1748,10 @@ func fromMailbox(err error) error {
 	case errors.Is(err, account.ErrNotConfigured):
 		return E(CodeConflict,
 			"the OAuth client that authorised this account is not configured here; re-authorise it", err)
+	case errors.Is(err, account.ErrNotProvidersServer):
+		return E(CodeConflict,
+			"this account names a mail server that is not its provider's, so its authorisation is not sent there; "+
+				"remove the account and add it again without naming servers", err)
 	case errors.Is(err, account.ErrClientRejected):
 		return E(CodeInternal,
 			"the provider rejected this server's OAuth client; its operator has to check the configuration", err)

@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"bytes"
+	"maps"
 	"net/url"
 	"strconv"
 	"strings"
@@ -162,8 +163,16 @@ func (f *fixture) build(t *testing.T, registryOpts account.RegistryOptions) (*se
 	// has no way to set this.
 	opts.AllowInsecureAuth = true
 	opts.AllowPrivate = !f.opts.strictHosts
-	if f.opts.providerIMAP != "" {
+	// A provider's own names lead to this machine, whatever a test does: a
+	// grant goes to them alone (atProvider).
+	opts.RedirectIMAP = maps.Clone(opts.RedirectIMAP)
+	if opts.RedirectIMAP == nil {
 		opts.RedirectIMAP = map[string]string{}
+	}
+	for _, host := range []string{"imap.gmail.com", "smtp.gmail.com", "outlook.office365.com", "smtp.office365.com"} {
+		opts.RedirectIMAP[host+":*"] = "127.0.0.1:*"
+	}
+	if f.opts.providerIMAP != "" {
 		for _, host := range providerHosts {
 			opts.RedirectIMAP[host] = f.opts.providerIMAP
 		}

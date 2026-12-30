@@ -254,7 +254,7 @@ func TestAGrantForAMailboxWhoseIMAPIsOffIsRefusedAndNotTriedAgain(t *testing.T) 
 			f := newLinkFixture(t)
 			srv := providertest.NewScriptedIMAP(t, "* OK [CAPABILITY IMAP4rev1 AUTH=XOAUTH2 SASL-IR] scripted",
 				func(tag, _ string) string { return tag + " " + c.reply + "\r\n" })
-			f.registry.RedirectForTest("imap.example.com:993", srv.Addr)
+			f.registry.RedirectForTest("imap.gmail.com:993", srv.Addr)
 			a := seed(t, f.repo, "person@example.com", provider.KindGmail)
 			flow, err := f.registry.StartAuth(t.Context(), a.ID, account.FlowWeb, "")
 			if err != nil {
@@ -278,7 +278,8 @@ func TestAWorkingMailboxWhoseIMAPIsTurnedOffKeepsItsGrantAndItsState(t *testing.
 		func(tag, _ string) string {
 			return tag + " NO [ALERT] IMAP access is disabled for your domain. (Failure)\r\n"
 		})
-	f.registry.RedirectForTest("imap.example.com:993", srv.Addr)
+	f.registry.RedirectForTest("imap.gmail.com:993", srv.Addr)
+	f.registry.RedirectForTest("outlook.office365.com:993", srv.Addr)
 	for _, kind := range []provider.Kind{provider.KindGmail, provider.KindMicrosoft} {
 		a := seed(t, f.repo, "person@"+string(kind)+".example", kind)
 		if err := f.repo.SaveGrant(t.Context(), a.ID, &oauth2.Token{AccessToken: "held", RefreshToken: "kept"}, account.ClientWeb); err != nil {

@@ -158,7 +158,7 @@ func newSealedFixture(t *testing.T) *sealedFixture {
 	for id, left := range map[string]time.Duration{goodMailbox: time.Hour, endedMailbox: -time.Hour} {
 		if _, err := repo.Create(t.Context(), account.Account{
 			ID: id, Email: id + "@example.com", Provider: provider.KindGmail, AuthKind: "oauth2",
-			IMAPHost: "imap.example.com", IMAPPort: 993, SMTPHost: "smtp.example.com", SMTPPort: 465, SMTPTLS: "implicit",
+			IMAPHost: "imap.gmail.com", IMAPPort: 993, SMTPHost: "smtp.gmail.com", SMTPPort: 465, SMTPTLS: "implicit",
 			LoginUser: id + "@example.com",
 		}, ""); err != nil {
 			t.Fatal(err)

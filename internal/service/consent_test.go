@@ -620,15 +620,13 @@ func TestAWebClientTokenIsRefreshedWithTheWebClient(t *testing.T) {
 		// use refreshes.
 		f.expiresIn = 1
 	})
-	host, port := splitHostPort(t, srv.Addr)
 	ana := f.person(t, "ana@example.com", auth.RoleOwner)
 
 	connect := func(p service.Principal, email, flow string) string {
 		t.Helper()
-		added, err := f.svc.AddAccount(t.Context(), p, keyed(p, service.AddAccountRequest{
+		added, err := f.svc.AddAccount(t.Context(), p, keyed(p, onServer(t, srv, service.AddAccountRequest{
 			Email: email, Flow: flow, LoginUser: srv.User,
-			IMAPHost: host, IMAPPort: port, SMTPHost: host, SMTPPort: port,
-		}))
+		})))
 		if err != nil {
 			t.Fatal(err)
 		}

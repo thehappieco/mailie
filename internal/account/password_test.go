@@ -521,7 +521,7 @@ func TestALateRefusalStillWaitsForAGrantBeingStored(t *testing.T) {
 			registry := account.NewRegistry(t.Context(), repo, account.RegistryOptions{
 				GoogleWeb: account.OAuthClient{ClientID: "client", ClientSecret: "client-secret", Endpoint: newLinkIDP(t).endpoint()},
 				PublicURL: "https://mail.example", SpoolDir: t.TempDir(), AllowInsecureAuth: true, AllowPrivate: true,
-				RedirectIMAP: map[string]string{"imap.example.com:993": refuses.Addr},
+				RedirectIMAP: map[string]string{"imap.gmail.com:993": refuses.Addr},
 			})
 			t.Cleanup(func() { _ = registry.Close() })
 			refused := seed(t, repo, "ana@example.com", provider.KindGmail)

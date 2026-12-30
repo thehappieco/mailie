@@ -144,7 +144,7 @@ func (f *webFixture) restart(client account.OAuthClient) {
 	opts := account.RegistryOptions{
 		PublicURL: publicURL, SpoolDir: f.t.TempDir(),
 		AllowInsecureAuth: true, AllowPrivate: true,
-		RedirectIMAP: map[string]string{"imap.example.com:993": f.imap.Addr},
+		RedirectIMAP: map[string]string{ownIMAP[f.kind] + ":993": f.imap.Addr},
 		Log:          slog.New(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	if f.kind == provider.KindMicrosoft {

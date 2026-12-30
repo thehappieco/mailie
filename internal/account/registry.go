@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/mail"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -183,11 +184,13 @@ type RegistryOptions struct {
 	// a registry built for anything but the daemon does. Its connections are
 	// held to AllowPrivate as an account's are.
 	GoogleRevokeURL string
-	// RedirectIMAP dials another address in place of an account's IMAP
-	// server, keyed by host:port. Nothing in the daemon sets it: it exists so
-	// tests can stand an in-process server in for a provider whose servers
-	// are constants — Gmail's, Microsoft's, Apple's — which finishing a
-	// consent now dials, to prove the grant opens the mailbox.
+	// RedirectIMAP dials another address in place of an account's server,
+	// the submission server too where it is named, keyed by host:port, or by
+	// host:* to a host:* that keeps the account's port. Nothing in the daemon
+	// sets it: it exists so tests can stand an in-process server in for a
+	// provider whose servers are constants — Gmail's, Microsoft's, Apple's —
+	// which finishing a consent now dials, to prove the grant opens the
+	// mailbox, and which a grant is never sent past.
 	RedirectIMAP map[string]string
 }
 
@@ -423,6 +426,10 @@ var (
 	// ErrPrivateHost is a host on a loopback, private or link-local network,
 	// which this daemon does not connect to unless told it may.
 	ErrPrivateHost = errors.New("account: the mail server is on a private network")
+	// ErrNotProvidersServer is a mailbox that signs in with a grant and names
+	// a mail server that is not its provider's: the token would go to whoever
+	// runs it.
+	ErrNotProvidersServer = errors.New("account: a mailbox authorized at its provider connects only to the provider's own servers")
 )
 
 // AddRequest describes an account to register.
@@ -597,6 +604,9 @@ func (r *Registry) Add(ctx context.Context, req AddRequest) (Account, *AuthFlow,
 	default:
 		a.AuthKind = "oauth2"
 	}
+	if err := a.checkServers(); err != nil {
+		return Account{}, nil, err
+	}
 
 	// A duplicate would be refused by the insert's transaction anyway;
 	// asking first saves dialing somebody's mail server to find that out.
@@ -692,7 +702,11 @@ func (r *Registry) checkHosts(ctx context.Context, hosts ...string) error {
 // server is (ServerKindOf), from what it advertised once logged in. said is
 // what the log says of a login that did not work, never with the password.
 func (r *Registry) checkLogin(ctx context.Context, a Account, password, said string) (string, error) {
-	mb, err := imapprovider.New(r.providerConfig(a, provider.Credentials{User: a.LoginUser, Password: password}))
+	config, err := r.providerConfig(a, provider.Credentials{User: a.LoginUser, Password: password})
+	if err != nil {
+		return "", err
+	}
+	mb, err := imapprovider.New(config)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
@@ -840,6 +854,11 @@ func (r *Registry) StartAuth(ctx context.Context, accountID string, kind FlowKin
 	}
 	if !a.UsesOAuth() {
 		return nil, fmt.Errorf("%w: %s authenticates with a password", ErrNotOAuth, a.Email)
+	}
+	// Before anybody is sent to the provider: a grant that could go nowhere
+	// is not asked for.
+	if err := a.checkServers(); err != nil {
+		return nil, err
 	}
 	if kind == "" {
 		kind = FlowLoopback
@@ -1462,7 +1481,11 @@ func (r *Registry) proveGrant(ctx context.Context, a Account, config *oauth2.Con
 
 // openOnce opens one interactive session with some credentials and closes it.
 func (r *Registry) openOnce(ctx context.Context, a Account, creds provider.Credentials) error {
-	mb, err := imapprovider.New(r.providerConfig(a, creds))
+	config, err := r.providerConfig(a, creds)
+	if err != nil {
+		return err
+	}
+	mb, err := imapprovider.New(config)
 	if err != nil {
 		return err
 	}
@@ -1687,11 +1710,19 @@ func (r *Registry) build(ctx context.Context, accountID string) (provider.Mailbo
 		return nil, fmt.Errorf("%w: %s", provider.ErrNeedsReauth, a.StateReason)
 	}
 
+	// Before its grant is opened, let alone refreshed.
+	if err := a.checkServers(); err != nil {
+		return nil, err
+	}
 	creds, err := r.credentials(ctx, a)
 	if err != nil {
 		return nil, err
 	}
-	imapMailbox, err := imapprovider.New(r.providerConfig(a, creds))
+	config, err := r.providerConfig(a, creds)
+	if err != nil {
+		return nil, err
+	}
+	imapMailbox, err := imapprovider.New(config)
 	if err != nil {
 		return nil, err
 	}
@@ -1772,17 +1803,40 @@ func (r *Registry) grantRefused(ctx context.Context, m *guardedMailbox, cause er
 	}
 }
 
-// providerConfig is how to reach an account's servers with some credentials.
-func (r *Registry) providerConfig(a Account, creds provider.Credentials) provider.Config {
-	imapAddr := a.IMAPAddr()
-	if to, ok := r.redirect[imapAddr]; ok {
-		imapAddr = to
+// checkServers refuses a mailbox that signs in with a grant and names a
+// server that is not its provider's.
+//
+// Whoever authorizes a mailbox is not always who linked it: a team's owners
+// and admins may, and what they consent to at the provider opens their mail.
+// Its servers were named once, by the linker, so a grant follows the
+// provider's names and never the row's. A password goes where the person who
+// typed it said.
+func (a Account) checkServers() error {
+	if a.UsesOAuth() && !a.onProvidersServers() {
+		return ErrNotProvidersServer
 	}
+	return nil
+}
+
+func (a Account) onProvidersServers() bool {
+	return provider.OwnHost(a.Provider, a.IMAPHost) && provider.OwnHost(a.Provider, a.SMTPHost)
+}
+
+// providerConfig is how to reach an account's servers with some credentials.
+// Every connection, IMAP and SMTP, is dialled from one, so this is where a
+// grant is kept from a server that is not its provider's, whatever the row
+// says and whenever it was written.
+func (r *Registry) providerConfig(a Account, creds provider.Credentials) (provider.Config, error) {
+	if creds.UsesOAuth() && !a.onProvidersServers() {
+		return provider.Config{}, ErrNotProvidersServer
+	}
+	imapHost, imapPort := r.dialled(a.IMAPHost, a.IMAPPort)
+	smtpHost, smtpPort := r.dialled(a.SMTPHost, a.SMTPPort)
 	return provider.Config{
 		Kind:              a.Provider,
-		IMAPAddr:          imapAddr,
-		SMTPHost:          a.SMTPHost,
-		SMTPPort:          a.SMTPPort,
+		IMAPAddr:          Account{IMAPHost: imapHost, IMAPPort: imapPort}.IMAPAddr(),
+		SMTPHost:          smtpHost,
+		SMTPPort:          smtpPort,
 		SMTPImplicitTLS:   a.SMTPTLS == "implicit",
 		SMTPHelo:          r.heloName(),
 		Credentials:       creds,
@@ -1791,7 +1845,24 @@ func (r *Registry) providerConfig(a Account, creds provider.Credentials) provide
 		Log:               r.log.With("account", a.ID),
 		AllowInsecureAuth: r.insecure,
 		DialControl:       r.dialControl(),
+	}, nil
+}
+
+// dialled is where a server is dialled: where the row says, but in a test
+// that stands another in for it (RegistryOptions.RedirectIMAP).
+func (r *Registry) dialled(host string, port int) (string, int) {
+	to, ok := r.redirect[fmt.Sprintf("%s:%d", host, port)]
+	if !ok {
+		to = r.redirect[host+":*"]
 	}
+	toHost, toPort, ok := strings.Cut(to, ":")
+	if !ok {
+		return host, port
+	}
+	if at, err := strconv.Atoi(toPort); err == nil {
+		port = at
+	}
+	return toHost, port
 }
 
 // heloName is the host of the deployment's public URL, the name SMTP
@@ -2070,7 +2141,8 @@ func applyServerDefaults(a *Account, req AddRequest) {
 		a.IMAPHost, a.IMAPPort = "outlook.office365.com", 993
 		a.SMTPHost, a.SMTPPort, a.SMTPTLS = "smtp.office365.com", 587, "starttls"
 	}
-	// Explicit values win, so an unusual deployment is still reachable.
+	// Explicit values win, so an unusual deployment is still reachable, with
+	// a password: a grant goes to its provider's own servers (checkServers).
 	if req.IMAPHost != "" {
 		a.IMAPHost = req.IMAPHost
 	}

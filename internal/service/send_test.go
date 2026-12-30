@@ -1003,8 +1003,7 @@ func TestASubmissionServerRefusingARefreshedTokenFailsTheSendAndLeavesTheAccount
 	}
 	smtp := providertest.NewSMTPServer(t)
 	if _, err := f.db.Writer().ExecContext(t.Context(),
-		`UPDATE accounts SET smtp_host = ?, smtp_port = ?, smtp_tls = 'starttls' WHERE id = ?`,
-		smtp.Host, smtp.Port, added.Account.ID); err != nil {
+		`UPDATE accounts SET smtp_port = ?, smtp_tls = 'starttls' WHERE id = ?`, smtp.Port, added.Account.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.CompleteOAuth(t.Context(), ana, returnTo(
