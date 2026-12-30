@@ -3,11 +3,18 @@ package account_test
 import (
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/thehappieco/mailie/internal/account"
 	"github.com/thehappieco/mailie/internal/provider"
+	"github.com/thehappieco/mailie/internal/provider/providertest"
 )
 
 // foreign is what a mailbox authorized at its provider may not say: either of
@@ -78,5 +85,76 @@ func TestAMailboxAuthorizedAtItsProviderCannotBeAddedWithAnothersServers(t *test
 		if all, err := f.repo.List(t.Context()); err != nil || len(all) != 1 {
 			t.Errorf("%s: %d mailboxes are stored (%v), want the one", kind, len(all), err)
 		}
+	}
+}
+
+func TestNothingAProviderIsSentFollowsARedirect(t *testing.T) {
+	// A redirect that keeps its method would carry the refresh token, the code
+	// and this server's secret on to the address it names.
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusFound} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			var heard atomic.Int32
+			elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				heard.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"access_token":"a","refresh_token":"r","token_type":"Bearer","expires_in":3600,` +
+					`"device_code":"d","user_code":"u","verification_uri":"https://provider.example","interval":1}`))
+			}))
+			t.Cleanup(elsewhere.Close)
+			var asked atomic.Int32
+			idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked.Add(1)
+				http.Redirect(w, r, elsewhere.URL, status)
+			}))
+			t.Cleanup(idp.Close)
+			client := account.OAuthClient{ClientID: "client", ClientSecret: googleSecret,
+				Endpoint: oauth2.Endpoint{AuthURL: idp.URL, TokenURL: idp.URL, DeviceAuthURL: idp.URL}}
+			// The mail server stands on this machine; no login reaches it.
+			mail := providertest.NewIMAPServer(t, providertest.IMAPOptions{AnyUser: true})
+			repo, _ := newRepo(t)
+			registry := account.NewRegistry(t.Context(), repo, account.RegistryOptions{
+				Google: client, GoogleWeb: client, Microsoft: client, DeviceCode: true, PublicURL: publicURL, SpoolDir: t.TempDir(),
+				AllowInsecureAuth: true, AllowPrivate: true, RedirectIMAP: map[string]string{"imap.gmail.com:993": mail.Addr},
+			})
+			t.Cleanup(func() { _ = registry.Close() })
+
+			// A code, a device's start and a refresh.
+			waiting := seed(t, repo, "waiting@example.com", provider.KindGmail)
+			flow, err := registry.StartAuth(t.Context(), waiting.ID, account.FlowWeb, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := registry.CompleteFlow(t.Context(), account.Redirect{Code: "the-code", State: flow.State}, ""); err == nil {
+				t.Error("a code was exchanged through a redirect")
+			}
+			device := seed(t, repo, "device@example.com", provider.KindMicrosoft)
+			if _, err := registry.StartAuth(t.Context(), device.ID, account.FlowDevice, ""); err == nil {
+				t.Error("a device's authorization was started through a redirect")
+			}
+			held := seed(t, repo, "held@example.com", provider.KindGmail)
+			if err := repo.SaveGrant(t.Context(), held.ID, &oauth2.Token{AccessToken: "ended", RefreshToken: "kept", TokenType: "Bearer",
+				Expiry: time.Now().Add(-time.Hour)}, account.ClientWeb); err != nil {
+				t.Fatal(err)
+			}
+			mb, err := registry.Mailbox(t.Context(), held.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mb.Open(t.Context(), provider.RoleInteractive); err == nil || !errors.Is(err, provider.ErrTemporary) {
+				t.Errorf("a refresh: %v, want a failure that passes", err)
+			}
+			if got, err := repo.Get(t.Context(), held.ID); err != nil || got.State != account.StateActive {
+				t.Errorf("the mailbox is %s (%v), want it as it was", got.State, err)
+			}
+			if n := asked.Load(); n < 3 {
+				t.Errorf("the provider was asked %d times, want each of the three", n)
+			}
+			if logins := mail.AuthAttempts(); len(logins) != 0 {
+				t.Errorf("%d logins with no token", len(logins))
+			}
+			if n := heard.Load(); n != 0 {
+				t.Errorf("%d requests went where the redirect said", n)
+			}
+		})
 	}
 }

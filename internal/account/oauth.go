@@ -390,9 +390,22 @@ func startAuthCode(kind provider.Kind, config *oauth2.Config, state, loginHint s
 	}, nil
 }
 
+// direct asks a provider's endpoints and follows no redirect: what is sent
+// there is a refresh token, a code or this server's own secret, and a redirect
+// that keeps its method would send it on to whatever address it names. The
+// answer is then the redirect itself, which oauth2 takes for a failure.
+var direct = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// directly is ctx for oauth2's requests to a provider, sent through direct.
+func directly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, oauth2.HTTPClient, direct)
+}
+
 // exchange turns an authorisation code into a token.
 func exchange(ctx context.Context, config *oauth2.Config, code, verifier string) (*oauth2.Token, error) {
-	token, err := config.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	token, err := config.Exchange(directly(ctx), code, oauth2.VerifierOption(verifier))
 	if err != nil {
 		return nil, describeExchangeError(err)
 	}
@@ -644,7 +657,7 @@ func (s *loopbackServer) Close() error {
 
 // startDevice begins the device-code flow.
 func startDevice(ctx context.Context, config *oauth2.Config) (*AuthFlow, error) {
-	response, err := config.DeviceAuth(ctx)
+	response, err := config.DeviceAuth(directly(ctx))
 	if err != nil {
 		return nil, describeExchangeError(err)
 	}
@@ -670,7 +683,7 @@ func pollDevice(ctx context.Context, config *oauth2.Config, flow *AuthFlow) (*oa
 	if interval <= 0 {
 		interval = 5
 	}
-	token, err := config.DeviceAccessToken(ctx, &oauth2.DeviceAuthResponse{
+	token, err := config.DeviceAccessToken(directly(ctx), &oauth2.DeviceAuthResponse{
 		DeviceCode: flow.DeviceCode,
 		Expiry:     flow.ExpiresAt,
 		Interval:   interval,

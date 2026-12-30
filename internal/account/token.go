@@ -96,7 +96,7 @@ var _ provider.TokenSource = (*tokenSource)(nil)
 
 // newTokenSource builds a source for one account.
 func newTokenSource(ctx context.Context, accountID string, config *oauth2.Config, token *oauth2.Token, store TokenStore) *tokenSource {
-	s := &tokenSource{accountID: accountID, config: config, store: store, ctx: ctx, current: token}
+	s := &tokenSource{accountID: accountID, config: config, store: store, ctx: directly(ctx), current: token}
 	s.rebuild(token)
 	return s
 }
@@ -231,7 +231,7 @@ func (s *tokenSource) prove(ctx context.Context) error {
 	}
 	askCtx, cancel := context.WithTimeout(ctx, proveTimeout)
 	defer cancel()
-	token, err := s.config.TokenSource(askCtx, stale(s.held)).Token()
+	token, err := s.config.TokenSource(directly(askCtx), stale(s.held)).Token()
 	if err != nil {
 		return s.classifyRefresh(ctx, err)
 	}
