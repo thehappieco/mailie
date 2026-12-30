@@ -1004,8 +1004,8 @@ func (s *session) CloseCause() error {
 	}
 	cause := classify(err, nil)
 	if !errors.Is(cause, provider.ErrConnClosed) {
-		// A read cut short in a response reads as a command that failed;
-		// the connection is gone all the same.
+		// What nothing there knows reads as a command that failed; the
+		// connection is gone all the same.
 		cause = wrap(provider.ErrConnClosed, err, "the connection failed")
 	}
 	return s.classify(cause)

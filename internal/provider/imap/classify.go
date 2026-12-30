@@ -75,6 +75,9 @@ func classify(err error, xo *xoauth2.Client) error {
 	if errors.Is(err, net.ErrClosed) {
 		return wrap(provider.ErrConnClosed, err, "the connection was closed on this side")
 	}
+	if ended := readerStopped(err); ended != nil {
+		return ended
+	}
 
 	text := err.Error()
 	lower := strings.ToLower(text)
@@ -124,6 +127,51 @@ func classify(err error, xo *xoauth2.Client) error {
 		return wrap(provider.ErrConnClosed, err, "the server sent a response this client cannot parse")
 	}
 	return wrap(provider.ErrTemporary, err, "the command failed")
+}
+
+// readerStopped is what go-imap's reader ended the connection over while it
+// read an answer, or nil when err is none of its own. Only its text is left by
+// then (it is built with %v), and the text tells apart the two things that
+// matter to a caller: an answer that ended early, which the same question may
+// well get whole the next time, and one that came whole and cannot be read,
+// which it will not (provider.ErrUnreadable).
+//
+// What is doubtful is an answer that ended early. The caller waits then, where
+// for the other it leaves a message out: waiting costs hours, and leaving out
+// a message that could be read costs the message. So a literal left open is
+// one, which is what the reader says after a body it could not read to its end,
+// whatever ended it; and so is a response of a type this client does not know,
+// which is about no message in particular and may come beside any.
+//
+// A panic's text goes on with the stack it came from: only its first line is
+// read.
+func readerStopped(err error) error {
+	first, _, _ := strings.Cut(strings.ToLower(err.Error()), "\n")
+	answer := strings.HasPrefix(first, "in response") || strings.HasPrefix(first, "imapclient: panic reading response")
+	// The line that ends a command, whose own error go-imap does not begin as
+	// it does the connection's, and the server's "go ahead" with a command.
+	ending := strings.HasPrefix(first, "in resp-") || strings.HasPrefix(first, "in capability-data") ||
+		strings.HasPrefix(first, "in continue-req")
+	switch {
+	case !answer && !ending:
+		return nil
+	case containsAny(first, "unexpected eof", "connection reset", "broken pipe"):
+		return wrap(provider.ErrServerEnded, err, "the server closed the connection in the middle of an answer")
+	case containsAny(first, cutShort...):
+		return wrap(provider.ErrConnClosed, err, "the connection ended in the middle of an answer")
+	case ending:
+		return nil
+	case strings.Contains(first, "unsupported response type"):
+		return wrap(provider.ErrConnClosed, err, "the server sent a response this client cannot parse")
+	}
+	return wrap(provider.ErrUnreadable, err, "the server sent an answer this client cannot read")
+}
+
+// cutShort is how a socket, or TLS, says that it ended or failed in the middle
+// of a read, but for the words readerStopped reads as the server's doing.
+var cutShort = []string{
+	"timeout", "timed out", "use of closed", "closed pipe", "while a literal is open",
+	"read tcp", "write tcp", "tls: ", "network is", "no route to host", "connection abort",
 }
 
 // classifyAuth is classify for the authentication step, where a plain refusal

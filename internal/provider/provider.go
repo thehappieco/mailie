@@ -516,6 +516,13 @@ var (
 	// address guard, or was dropped because the server sent a response this
 	// client cannot parse, is ErrConnClosed without it.
 	ErrServerEnded = fmt.Errorf("%w by the server", ErrConnClosed)
+	// ErrUnreadable is an ErrConnClosed over an answer that came whole and
+	// that this client cannot read: a message a server describes in a way
+	// nothing parses, which ends the connection again each time it is asked
+	// for. Never an answer that was cut short, by the server, the network or
+	// a timeout, whatever it was cut in the middle of, nor one there is a
+	// doubt about: whoever hears this error may leave a message out for good.
+	ErrUnreadable = fmt.Errorf("%w over an answer that cannot be read", ErrConnClosed)
 	// ErrTemporary is a server saying "later".
 	ErrTemporary = errors.New("provider: temporary failure")
 	// ErrRateLimited is throttling, ours or theirs.
