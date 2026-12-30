@@ -17,6 +17,7 @@
 package ratelimit
 
 import (
+	"crypto/sha256"
 	"net"
 	"net/http"
 	"net/netip"
@@ -292,6 +293,10 @@ func (a *Auth) AdmitUnknownKey(r *http.Request) (ok bool, retryAfter time.Durati
 	return a.PerSubject.Allow("unknown-key:" + addressKey(r, a.Proxies))
 }
 
+// subjectKey is the bucket a subject spends from: its digest, so that what the
+// limiter keeps of a text nobody has proved yet has one length, whatever was
+// typed.
 func subjectKey(subject string) string {
-	return "subject:" + strings.ToLower(strings.TrimSpace(subject))
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(subject))))
+	return "subject:" + string(sum[:])
 }

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -146,6 +148,49 @@ func TestQuietKeysAreForgotten(t *testing.T) {
 	// The forgotten key starts fresh, which is the observable consequence.
 	if ok, _ := l.Allow("one-shot"); !ok {
 		t.Fatal("a key quiet long enough to refill should be allowed again")
+	}
+}
+
+func TestASubjectOfAnyLengthTakesTheSameRoom(t *testing.T) {
+	// A subject is what a caller typed, before anything proved it.
+	auth := ratelimit.DefaultSignIn(nil)
+	auth.PerIP = nil
+	r := requestFrom(t, "203.0.113.7:4000", "")
+	heap := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	const tries, length = 300, 64 << 10
+	before := heap()
+	for i := range tries {
+		if ok, _ := auth.Allow(r, fmt.Sprintf("email:%d@%s", i, strings.Repeat("a", length))); !ok {
+			t.Fatalf("subject %d was refused by another's bucket", i)
+		}
+	}
+	after := heap()
+	runtime.KeepAlive(auth)
+	if after > before && after-before > 1<<20 {
+		t.Fatalf("%d subjects of %d bytes keep %d bytes", tries, length, after-before)
+	}
+}
+
+func TestASubjectIsOneHoweverItIsTyped(t *testing.T) {
+	auth := ratelimit.DefaultSignIn(nil)
+	auth.PerIP = nil
+	r := requestFrom(t, "203.0.113.7:4000", "")
+	for i, typed := range []string{"email:ana@example.com", "EMAIL:Ana@Example.com", " email:ana@example.com ", "email:ANA@example.com", "email:ana@example.com"} {
+		if ok, _ := auth.Allow(r, typed); !ok {
+			t.Fatalf("try %d was refused within the burst", i)
+		}
+	}
+	if ok, _ := auth.Allow(r, "Email:ana@example.COM"); ok {
+		t.Fatal("another spelling of the same subject was given a bucket of its own")
+	}
+	auth.Refund(" email:ANA@example.com")
+	if ok, _ := auth.Allow(r, "email:ana@example.com"); !ok {
+		t.Fatal("a try given back under another spelling could not be spent")
 	}
 }
 
