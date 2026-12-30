@@ -333,6 +333,7 @@ func (m *Manager) startLocked(ctx context.Context, id string) {
 				// It ended without being told to — a context ending does
 				// that, or a panic — so it is not running any more.
 				delete(m.workers, id)
+				m.releaseLocked(id)
 			}
 			m.mu.Unlock()
 		}()
@@ -349,19 +350,20 @@ func (m *Manager) stopLocked(id, why string) {
 	delete(m.workers, id)
 	w.cancel()
 	m.stopping[id] = w.done
+	m.releaseLocked(id)
 	m.log.Info("account sync stopped", "account", id, "why", why)
 }
 
 // releaseLocked logs out, away from the engine's loop, the interactive
-// connection of an account that keeps none between calls any more: it left
-// the paused set with no worker, or the engine is shutting down. A call in
-// flight on it finishes first — and, once its account keeps no slot, drops
-// its own session as it ends — but the loop never waits for it: a download
-// can hold the slot for minutes, and every other account's reconcile and
-// the periodic checks would wait behind it, the end of Run's context
-// unseen. Called with m.mu held, by the loop or by the shutdown before it
-// waits (both on Run's goroutine), so the shutdown waits for it, within its
-// bound, as it does for a worker, which logs its own slot out as it stops.
+// connection of an account that keeps none between calls any more: its worker
+// stopped, it left the paused set with no worker, or the engine is shutting
+// down. A call in flight on it has Options.IdleStopTimeout to finish, or as
+// long as it takes where the account is only paused or was started again; and
+// the loop never waits for it: a download can hold the slot for minutes, and
+// every other account's reconcile and the periodic checks would wait behind it,
+// the end of Run's context unseen. Called with m.mu held, by the loop, by a
+// worker as it ends or by the shutdown before it waits, so the shutdown waits
+// for it, within its bound, as it does for a worker.
 func (m *Manager) releaseLocked(id string) {
 	m.wg.Add(1)
 	go func() {
@@ -371,7 +373,9 @@ func (m *Manager) releaseLocked(id string) {
 				obs.Panicked(m.log, "logging out a paused account's connection panicked", p, "account", id)
 			}
 		}()
-		m.closeInteractive(id)
+		hurry := time.NewTimer(m.opts.IdleStopTimeout)
+		defer hurry.Stop()
+		m.closeInteractive(id, hurry.C)
 	}()
 }
 

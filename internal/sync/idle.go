@@ -91,6 +91,7 @@ func (w *worker) idleConnection(ctx context.Context, mb provider.Mailbox) (up bo
 	}
 	//nolint:errcheck // logging out a connection we are done with
 	defer func() { _ = sess.Close() }()
+	defer w.endsWith(ctx, sess)()
 	if !sess.Caps().Idle {
 		return false, fmt.Errorf("%w: the server does not offer IDLE", provider.ErrUnsupported)
 	}

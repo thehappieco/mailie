@@ -32,6 +32,7 @@ type pass struct {
 
 	sched         map[int64]*folderSched
 	nextDiscovery time.Time
+	listedAt      time.Time // the last discovery
 	// statuses is the last LIST-STATUS answer, by folder name.
 	statuses map[string]provider.FolderStatus
 
@@ -244,7 +245,7 @@ func (p *pass) due(folders []store.Folder) []store.Folder {
 	now := p.now()
 	var live, initial []store.Folder
 	for _, f := range folders {
-		if !syncable(f) {
+		if !syncable(f) || now.Before(p.w.renumberings[f.ID].until) {
 			continue
 		}
 		st := p.schedOf(f.ID)
@@ -335,6 +336,9 @@ func (p *pass) sleep(ctx context.Context, folders []store.Folder) {
 			// Diffs run only on live folders; due never picks another for one.
 			times = append(times, st.nextDiff, st.confirmAt)
 		}
+		if until := p.w.renumberings[f.ID].until; p.now().Before(until) {
+			times = []time.Time{until}
+		}
 		for _, t := range times {
 			if !t.IsZero() && t.Before(next) {
 				next = t
@@ -383,7 +387,10 @@ func (p *pass) folderFailed(ctx context.Context, f store.Folder, st *folderSched
 		"role", string(f.Role), "tier", p.tier, "class", class, "err", err, "server", provider.ServerReply(err))
 	st.dirty, st.backfilling = false, false
 	st.nextPass = p.now().Add(p.m.opts.FolderRetry)
-	if errors.Is(err, provider.ErrFolderNotFound) {
+	if errors.Is(err, provider.ErrFolderNotFound) && p.now().Sub(p.listedAt) >= p.m.opts.FolderRetry {
+		// It went, or has another name. A server that has just listed it is
+		// not asked again at once, or one that lists what it lacks would be
+		// asked for ever: the folder is, after its wait.
 		p.nextDiscovery = time.Time{}
 	}
 	state := store.FolderStateError
@@ -427,6 +434,7 @@ func (p *pass) discover(ctx context.Context) error {
 	}
 	for _, id := range append(res.Removed, res.Unsynced...) {
 		delete(p.sched, id)
+		delete(p.w.renumberings, id)
 	}
 	if len(res.Removed)+len(res.Unsynced) > 0 {
 		// Rows were deleted because a folder went away or stopped being
@@ -436,7 +444,7 @@ func (p *pass) discover(ctx context.Context) error {
 				"account", p.acct.ID, "err", err)
 		}
 	}
-	p.nextDiscovery = now.Add(p.m.opts.DiscoveryInterval)
+	p.listedAt, p.nextDiscovery = now, now.Add(p.m.opts.DiscoveryInterval)
 	return nil
 }
 
@@ -564,7 +572,13 @@ func (p *pass) folderPass(ctx context.Context, f store.Folder, st *folderSched) 
 
 	sel, err := p.s.Select(ctx, f.Name, true, f.UIDValidity)
 	if errors.Is(err, provider.ErrUIDValidityChanged) {
-		return p.resync(ctx, f, sel, st)
+		err := p.resync(ctx, f, sel, st)
+		if left := p.w.renumbered(f.ID); left > 0 {
+			st.backfilling = false
+			p.m.log.Warn("a folder's uidvalidity keeps changing; it is left for a while", "account", p.acct.ID,
+				"folder", f.ID, "for", left)
+		}
+		return err
 	}
 	if err != nil {
 		return err

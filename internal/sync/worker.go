@@ -48,6 +48,10 @@ type worker struct {
 
 	idleUp atomic.Bool
 
+	// renumberings are the folders whose UIDVALIDITY changed, by id. Owned by
+	// the sync loop, and longer than any one connection.
+	renumberings map[int64]renumbering
+
 	// Retry bookkeeping, owned by the sync loop.
 	failures    int
 	lastFailure time.Time
@@ -59,7 +63,8 @@ func newWorker(parent context.Context, m *Manager, id string, prev <-chan struct
 	ctx, cancel := context.WithCancel(parent)
 	w := &worker{
 		m: m, id: id, ctx: ctx, stop: cancel, done: make(chan struct{}), prev: prev,
-		signals: make(chan struct{}, 1),
+		signals:      make(chan struct{}, 1),
+		renumberings: map[int64]renumbering{},
 	}
 	return w
 }
@@ -158,9 +163,6 @@ func (w *worker) currentTier() string {
 // again — until the worker is stopped.
 func (w *worker) run(ctx context.Context) {
 	defer close(w.done)
-	// The interactive connection counts against this worker's budget while
-	// it runs; the next caller without a worker gets one for its call only.
-	defer w.m.closeInteractive(w.id)
 	if w.prev != nil {
 		select {
 		case <-w.prev:
@@ -277,7 +279,7 @@ func (w *worker) retryDelay(err error) time.Duration {
 		// manager stops this worker before the wait is over.
 		return o.LongBackoff
 	case errors.Is(err, provider.ErrTooManyConnections):
-		w.m.closeInteractive(w.id)
+		w.m.closeInteractive(w.id, nil)
 		return o.TooManyBackoff
 	case errors.Is(err, provider.ErrRateLimited):
 		return max(o.RateLimitMin, exponential(o.BackoffBase, o.BackoffMax, n))
@@ -340,6 +342,7 @@ func (w *worker) connected(ctx context.Context) (err error) {
 	}
 	//nolint:errcheck // closing a connection we are done with; nothing to act on
 	defer func() { _ = sess.Close() }()
+	defer w.endsWith(ctx, sess)()
 
 	caps := sess.Caps()
 	tier := chooseTier(acct.SyncTier, caps)
@@ -387,6 +390,62 @@ func (w *worker) connected(ctx context.Context) (err error) {
 		close(idleDone)
 	}
 	return p.loop(ctx)
+}
+
+// endsWith closes a session that is still at work a while after ctx ended,
+// until it is called off. A command runs to its answer whether or not anybody
+// still wants it, and a server may never give one: what an account that stopped
+// had open must not wait for that.
+func (w *worker) endsWith(ctx context.Context, sess provider.Session) (off func() bool) {
+	return context.AfterFunc(ctx, func() {
+		defer func() {
+			if p := recover(); p != nil {
+				obs.Panicked(w.m.log, "ending a stopped account's connection panicked", p, "account", w.id)
+			}
+		}()
+		t := time.NewTimer(w.m.opts.IdleStopTimeout)
+		defer t.Stop()
+		select {
+		case <-sess.Closed():
+		case <-t.C:
+			//nolint:errcheck // whoever is using it learns that it closed
+			_ = sess.Close()
+		}
+	})
+}
+
+// renumbering is a folder whose UIDVALIDITY changed. Exchange does that
+// unprompted, and following it is a fresh start for the folder, opened again at
+// once; a server that does it at every opening would never be left alone.
+type renumbering struct {
+	times int       // the changes, none of them long after the one before
+	until time.Time // when the folder may be opened again, the last one followed
+}
+
+const (
+	// renumberedApart is how long after a change, and after the wait that came
+	// of it, another is a first one again.
+	renumberedApart = time.Hour
+	// renumberedWait is the most a folder is left for: one that never settles
+	// is still looked at a few times a day.
+	renumberedWait = 6 * time.Hour
+)
+
+// renumbered notes that a folder's UIDVALIDITY changed and was followed. The
+// first time the folder goes on at once; then it is left for
+// Options.FolderRetry, twice as long each time.
+func (w *worker) renumbered(id int64) (left time.Duration) {
+	now, r := w.m.opts.Now(), w.renumberings[id]
+	if now.Sub(r.until) > renumberedApart {
+		r.times = 0
+	}
+	if r.times > 0 {
+		left = min(w.m.opts.FolderRetry<<min(r.times-1, 10), renumberedWait)
+	}
+	r.times++
+	r.until = now.Add(left)
+	w.renumberings[id] = r
+	return left
 }
 
 // recordOK notes on the account that sync is working, at most every

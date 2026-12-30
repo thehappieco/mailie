@@ -59,8 +59,10 @@ type Options struct {
 	IdleRenew time.Duration
 	// IdleDebounce gathers a burst of IDLE notifications into one pass.
 	IdleDebounce time.Duration
-	// IdleStopTimeout bounds ending an IDLE: a server that never answers
-	// DONE gets its connection closed instead.
+	// IdleStopTimeout bounds ending an IDLE, and whatever a connection is
+	// still doing when its account stops: a server that does not answer by
+	// then gets its connection closed instead. Less than ShutdownTimeout, by
+	// what closing one takes.
 	IdleStopTimeout time.Duration
 
 	// BatchSize bounds one FETCH and one transaction.

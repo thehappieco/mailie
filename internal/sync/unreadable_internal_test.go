@@ -8,6 +8,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/store/storetest"
 )
 
@@ -213,5 +214,30 @@ func TestWhatIsLeftOutGoesWithTheMailboxThatStopsSyncing(t *testing.T) {
 	m.reconcileAll(t.Context())
 	if len(m.unreadable.mailboxes) != 0 {
 		t.Error("a mailbox that syncs no more was kept")
+	}
+}
+
+func TestAMailboxFullOfMessagesThatCannotBeReadIsAskedForNowAndThen(t *testing.T) {
+	// A thousand of them, and nothing else: with the waits the worker takes
+	// for each connection, what is asked of its server in a day.
+	now := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	w := &worker{m: &Manager{opts: Options{Now: clock}.withDefaults()}}
+	u, at := newUnreadable(clock), place{accountID: "acc", folderID: 1, uidvalidity: 7}
+	left := upTo(1000)
+	hours := make([]int, 24)
+	for start := now; now.Sub(start) < 24*time.Hour; {
+		hours[int(now.Sub(start).Hours())]++
+		n := u.batch(at, w.m.opts.BatchSize, len(left), func(i int) imap.UID { return left[i] })
+		if free, _ := u.failed(at, left[:n]); free {
+			now = now.Add(w.m.opts.BackoffBase)
+		} else {
+			now = now.Add(w.retryDelay(provider.ErrUnreadable))
+		}
+		left = u.readable(at, left)
+	}
+	t.Logf("connections an hour: %v, and %d of 1000 messages left out", hours, 1000-len(left))
+	if most := slices.Max(hours); most > 60 {
+		t.Errorf("%d connections in an hour: %v", most, hours)
 	}
 }

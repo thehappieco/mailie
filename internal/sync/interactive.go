@@ -37,6 +37,11 @@ type slot struct {
 	// Held with sem.
 	sess  provider.Session
 	timer *time.Timer
+
+	// The call in flight, under m.mu: what ends its context, and the
+	// connection it uses once there is one (cut).
+	cancel context.CancelFunc
+	using  provider.Session
 }
 
 // Interactive runs fn on the account's interactive connection, opening it if
@@ -115,17 +120,22 @@ func (m *Manager) leaveSlot(s *slot) {
 	}
 }
 
-// closeInteractive logs the account's interactive connection out: its worker
-// is stopping, the provider said there are too many connections, or it kept
-// its connection while paused and no longer does (releaseLocked). A call in
-// flight finishes first.
-func (m *Manager) closeInteractive(id string) {
+// closeInteractive logs the account's interactive connection out: the provider
+// said there are too many connections, or the account's worker stopped or its
+// pause ended (releaseLocked). A call in flight finishes first; or, when hurry
+// comes before that, it is ended (cut).
+func (m *Manager) closeInteractive(id string, hurry <-chan time.Time) {
 	s := m.takeSlot(id, false)
 	if s == nil {
 		return
 	}
 	defer m.leaveSlot(s)
-	s.sem <- struct{}{}
+	select {
+	case s.sem <- struct{}{}:
+	case <-hurry:
+		s.cut()
+		s.sem <- struct{}{}
+	}
 	defer func() { <-s.sem }()
 	s.stopTimer()
 	s.drop()
@@ -137,11 +147,40 @@ func (m *Manager) closeInteractive(id string) {
 func (m *Manager) keepsSlot(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.workers[id] != nil || m.paused[id]
+	return m.keepsLocked(id)
+}
+
+func (m *Manager) keepsLocked(id string) bool { return m.workers[id] != nil || m.paused[id] }
+
+// calling notes the call in flight, for cut.
+func (s *slot) calling(cancel context.CancelFunc, using provider.Session) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	s.cancel, s.using = cancel, using
+}
+
+// cut ends the call in flight, whatever its server does, by closing the
+// connection under it: an account whose sync was turned off, or that is gone,
+// keeps none. One that is only paused, or was started again, keeps its calls.
+func (s *slot) cut() {
+	s.m.mu.Lock()
+	cancel, sess, kept := s.cancel, s.using, s.m.keepsLocked(s.id)
+	s.m.mu.Unlock()
+	if kept || cancel == nil {
+		return
+	}
+	cancel()
+	if sess != nil {
+		//nolint:errcheck // the call learns that it closed
+		_ = sess.Close()
+	}
 }
 
 // run is Interactive with the slot held.
 func (s *slot) run(ctx context.Context, fn func(context.Context, provider.Session) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer s.calling(nil, nil)
 	s.stopTimer()
 	if s.sess != nil {
 		select {
@@ -150,6 +189,7 @@ func (s *slot) run(ctx context.Context, fn func(context.Context, provider.Sessio
 		default:
 		}
 	}
+	s.calling(cancel, s.sess)
 	if s.sess == nil {
 		mb, err := s.m.mailboxes(ctx, s.id)
 		if err != nil {
@@ -162,6 +202,7 @@ func (s *slot) run(ctx context.Context, fn func(context.Context, provider.Sessio
 			return err
 		}
 		s.sess = sess
+		s.calling(cancel, sess)
 	}
 	finished := false
 	defer func() {
