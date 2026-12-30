@@ -20,6 +20,7 @@ import (
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/provider/providertest"
 	"github.com/thehappieco/mailie/internal/service"
+	"github.com/thehappieco/mailie/internal/store"
 	"github.com/thehappieco/mailie/internal/store/storetest"
 	"github.com/thehappieco/mailie/internal/workspace"
 )
@@ -627,6 +628,51 @@ func TestSearchContinuesFromItsCursor(t *testing.T) {
 	}
 	if got := page.Messages[0].From; len(got) != 1 || got[0] != (service.Address{Name: "Bea", Email: "bea@example.org"}) {
 		t.Errorf("from = %+v", got)
+	}
+}
+
+func TestAMessageToThousandsIsListedWithTheFirstAndReadWithEverybody(t *testing.T) {
+	// The page that lists it needs a few of them, and whoever replies to all
+	// needs them all.
+	m := newMailFixture(t)
+	id, box := m.fakeAccount(t, service.Principal{}, "ana@example.org")
+	var to []string
+	for i := range provider.MaxAddresses {
+		to = append(to, fmt.Sprintf("Person %d <person-%d@example.org>", i, i))
+	}
+	uid := box.Deliver("INBOX", providertest.FakeMessage{Subject: "to all", From: "bea@example.org", To: to, Cc: to[:300]})
+	m.index(t, id, box)
+
+	page, err := m.svc.SearchMessages(t.Context(), reader(), service.SearchRequest{})
+	if err != nil || len(page.Messages) != 1 {
+		t.Fatalf("listed %+v, %v", page.Messages, err)
+	}
+	msg, err := m.svc.GetMessage(t.Context(), reader(), service.GetMessageRequest{ID: m.messageID(t, id, "INBOX", uid)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := service.Address{Name: "Person 1999", Email: "person-1999@example.org"}
+	if len(msg.To) != len(to) || msg.To[len(to)-1] != last || len(msg.Cc) != 300 || len(msg.From) != 1 {
+		t.Errorf("read, it went to %d and %d in copy", len(msg.To), len(msg.Cc))
+	}
+	if listed := page.Messages[0].To; len(listed) != store.MaxListedAddresses || !slices.Equal(listed, msg.To[:len(listed)]) {
+		t.Errorf("listed, it went to %d", len(listed))
+	}
+}
+
+func TestAMessageWithNoPartsAtAllIsShownWithItsHeadersAndNoBody(t *testing.T) {
+	// One whose structure was more than is read: it is there, and what is in it
+	// is not known.
+	m := newMailFixture(t)
+	id, box := m.fakeAccount(t, service.Principal{}, "ana@example.org")
+	uid := box.Deliver("INBOX", providertest.FakeMessage{Subject: "odd", From: "bea@example.org", Parts: []provider.PartInfo{}})
+	m.index(t, id, box)
+	msg, err := m.svc.GetMessage(t.Context(), reader(), service.GetMessageRequest{ID: m.messageID(t, id, "INBOX", uid)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Subject != "odd" || msg.Parts == nil || len(msg.Parts) != 0 || msg.HasAttachments || msg.Body.Text != nil || msg.Body.HTML != nil {
+		t.Errorf("it is shown as %+v", msg)
 	}
 }
 

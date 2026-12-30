@@ -42,7 +42,14 @@ const (
 	// MaxSentRead is the most messages of the Sent folder it reads, the
 	// newest ones.
 	MaxSentRead = 2000
+	// maxSentBytes is the most it reads of their recipients in all: what
+	// MaxSentRead messages to a hundred people each come to.
+	maxSentBytes = 16 << 20
 )
+
+// MaxListedAddresses is the most addresses of From, and of To, a listing gives
+// of each message: as many as a message sent from here may go to.
+const MaxListedAddresses = 100
 
 // MessageRow is one indexed message as the API presents it.
 type MessageRow struct {
@@ -104,12 +111,41 @@ type MessageQuery struct {
 	Limit int
 }
 
-const messageRowColumns = `m.id, m.account_id, m.folder_id, f.name, f.display_name, f.role, m.uidvalidity, m.uid,
-	m.message_id, m.group_key, m.in_reply_to, m.references_json, m.subject, m.from_json, m.to_json, m.cc_json, m.bcc_json,
-	m.reply_to_json, m.date, m.internal_date, m.size, m.seen, m.flagged, m.answered, m.draft, m.has_attachments,
-	m.vanished_at, m.stale`
+// What is read of a row, one message alone and a page of them. A row written
+// before what is kept of a message had a bound (provider's MaxParts and the
+// figures beside it) may hold megabytes of any of its texts, so each is cut as
+// it is read, before it is copied out of SQLite: a list to twice the text all of
+// a message's addresses, or its ids, come to, which leaves room for the JSON
+// around them, and on a page to some three hundred characters for each address
+// given. A page has none of what no listing shows.
+var (
+	messageRowColumns = rowColumnsAs(
+		fmt.Sprintf(`CASE WHEN octet_length(m.message_id) > %d THEN '' ELSE m.message_id END`, provider.MaxIDBytes),
+		`m.group_key`, storedList("in_reply_to"), storedList("references_json"), storedList("from_json"),
+		storedList("to_json"), storedList("cc_json"), storedList("bcc_json"), storedList("reply_to_json"))
+	listedRowColumns = rowColumnsAs(`''`, `''`, `''`, `'[]'`,
+		fmt.Sprintf(`substr(m.from_json, 1, %d)`, pageListChars), fmt.Sprintf(`substr(m.to_json, 1, %d)`, pageListChars),
+		`'[]'`, `'[]'`, `'[]'`)
+)
 
-func scanMessageRow(sc interface{ Scan(...any) error }) (MessageRow, error) {
+const (
+	storedListChars = 2 * provider.MaxAddressBytes
+	pageListChars   = 32 << 10
+)
+
+func storedList(column string) string {
+	return fmt.Sprintf(`substr(m.%s, 1, %d)`, column, storedListChars)
+}
+
+func rowColumnsAs(messageID, groupKey, inReplyTo, references, from, to, cc, bcc, replyTo string) string {
+	return fmt.Sprintf(`m.id, m.account_id, m.folder_id, f.name, f.display_name, f.role, m.uidvalidity, m.uid,
+	%s, %s, %s, %s, substr(m.subject, 1, %d), %s, %s, %s, %s, %s, m.date, m.internal_date, m.size, m.seen, m.flagged,
+	m.answered, m.draft, m.has_attachments, m.vanished_at, m.stale`,
+		messageID, groupKey, inReplyTo, references, provider.MaxSubjectChars, from, to, cc, bcc, replyTo)
+}
+
+// scanMessageRow reads one row, and at most addresses of each of its headers.
+func scanMessageRow(sc interface{ Scan(...any) error }, addresses int) (MessageRow, error) {
 	var (
 		r                                             MessageRow
 		role, refs, from, to, cc, bcc, replyTo        string
@@ -123,28 +159,54 @@ func scanMessageRow(sc interface{ Scan(...any) error }) (MessageRow, error) {
 		return MessageRow{}, err
 	}
 	r.FolderRole = provider.FolderRole(role)
-	r.References = stringList(refs)
-	r.From, r.To, r.Cc = addressList(from), addressList(to), addressList(cc)
-	r.Bcc, r.ReplyTo = addressList(bcc), addressList(replyTo)
+	r.InReplyTo = strings.Join(provider.KeepIDs(strings.Fields(r.InReplyTo)), " ")
+	r.References = provider.KeepIDs(firstOf[string](refs, storedListChars))
+	room := provider.MaxAddressBytes
+	r.From, r.ReplyTo = addressList(from, addresses, &room), addressList(replyTo, addresses, &room)
+	r.To, r.Cc = addressList(to, addresses, &room), addressList(cc, addresses, &room)
+	r.Bcc = addressList(bcc, addresses, &room)
 	r.Seen, r.Flagged, r.Answered, r.Draft = seen != 0, flagged != 0, answered != 0, draft != 0
 	r.HasAttachments, r.Vanished, r.Stale = attach != 0, vanished != 0, stale != 0
 	return r, nil
 }
 
-// addressList reads a stored address list. A value that does not parse is
-// shown as no addresses rather than failing the listing it is in.
-func addressList(raw string) []provider.Address {
-	var out []provider.Address
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
-		return []provider.Address{}
+// addressList reads the first addresses of a stored list, most of them at most
+// and as many as the message has room left for the text of, each no longer than
+// one is kept.
+func addressList(raw string, most int, room *int) []provider.Address {
+	out := firstOf[provider.Address](raw, most)
+	for i, a := range out {
+		a = provider.Address{
+			Name:  provider.Cut(a.Name, provider.MaxNameChars),
+			Email: provider.Cut(a.Email, 2*provider.MaxAddressChars+1),
+		}
+		// The @ is not counted, as it is not where a message is kept.
+		if *room -= len(a.Name) + max(len(a.Email)-1, 0); *room < 0 {
+			return out[:i]
+		}
+		out[i] = a
 	}
 	return out
 }
 
-func stringList(raw string) []string {
-	var out []string
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
-		return []string{}
+// firstOf reads the first values of a stored list, most of them at most. One
+// cut short is as many of them as are whole, and a value that is no list is
+// shown as none rather than failing the listing it is in.
+func firstOf[T any](raw string, most int) []T {
+	out := []T{}
+	if raw == "[]" {
+		return out
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	if open, err := dec.Token(); err != nil || open != json.Delim('[') {
+		return out
+	}
+	for len(out) < most && dec.More() {
+		var v T
+		if err := dec.Decode(&v); err != nil {
+			break
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -152,6 +214,10 @@ func stringList(raw string) []string {
 // SearchMessages lists the rows matching q, newest first by INTERNALDATE and
 // then by id, which is the order a Cursor continues. Rows that are gone from
 // their folder (vanished) or waiting for a resync (stale) are never listed.
+//
+// Each row has what a listing shows of a message: its subject, the first
+// MaxListedAddresses of From and of To, its dates and its flags. Its ids and
+// its other headers are left empty; Message reads them.
 func (s *Store) SearchMessages(ctx context.Context, q MessageQuery) ([]MessageRow, error) {
 	if len(q.AccountIDs) == 0 || q.Limit <= 0 {
 		return []MessageRow{}, nil
@@ -201,7 +267,7 @@ func (s *Store) SearchMessages(ctx context.Context, q MessageQuery) ([]MessageRo
 	args = append(args, q.Limit)
 
 	//nolint:gosec // G202: every clause above is a constant; values are bound
-	query := `SELECT ` + messageRowColumns + ` FROM messages m JOIN folders f ON f.id = m.folder_id
+	query := `SELECT ` + listedRowColumns + ` FROM messages m JOIN folders f ON f.id = m.folder_id
 		WHERE ` + strings.Join(where, " AND ") + `
 		ORDER BY m.internal_date DESC, m.id DESC LIMIT ?`
 	rows, err := s.r.QueryContext(ctx, query, args...)
@@ -212,7 +278,7 @@ func (s *Store) SearchMessages(ctx context.Context, q MessageQuery) ([]MessageRo
 	defer func() { _ = rows.Close() }()
 	out := []MessageRow{}
 	for rows.Next() {
-		r, err := scanMessageRow(rows)
+		r, err := scanMessageRow(rows, MaxListedAddresses)
 		if err != nil {
 			return nil, fmt.Errorf("store: search messages: %w", err)
 		}
@@ -228,7 +294,7 @@ func (s *Store) SearchMessages(ctx context.Context, q MessageQuery) ([]MessageRo
 // vanished or stale row means.
 func (s *Store) Message(ctx context.Context, id int64) (MessageRow, error) {
 	r, err := scanMessageRow(s.r.QueryRowContext(ctx, `SELECT `+messageRowColumns+`
-		FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?`, id))
+		FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?`, id), provider.MaxAddresses)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return MessageRow{}, ErrNoMessage
@@ -238,11 +304,19 @@ func (s *Store) Message(ctx context.Context, id int64) (MessageRow, error) {
 	return r, nil
 }
 
+// partsQuery reads a message's parts, no more of them and none longer than one
+// indexed now has (provider.MaxParts and the figures beside it), whenever its
+// rows were written: the bodies and the attachments before the others.
+var partsQuery = fmt.Sprintf(`SELECT path, substr(mime_type, 1, %[2]d), substr(charset, 1, %[2]d),
+		substr(encoding, 1, %[2]d), substr(disposition, 1, %[2]d), substr(filename, 1, %[3]d),
+		CASE WHEN octet_length(content_id) > %[3]d THEN '' ELSE content_id END, size, is_body, is_attachment
+	FROM parts WHERE msg_id = ? ORDER BY is_body DESC, is_attachment DESC, rowid LIMIT %[1]d`,
+	provider.MaxParts, provider.MaxTokenChars, provider.MaxIDBytes)
+
 // MessageParts reads a message's MIME parts as BODYSTRUCTURE described them,
 // in IMAP section order (1, 1.1, 1.2, 2, 10).
 func (s *Store) MessageParts(ctx context.Context, id int64) ([]provider.PartInfo, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT path, mime_type, charset, encoding, disposition, filename,
-		content_id, size, is_body, is_attachment FROM parts WHERE msg_id = ?`, id)
+	rows, err := s.r.QueryContext(ctx, partsQuery, id)
 	if err != nil {
 		return nil, fmt.Errorf("store: read parts: %w", err)
 	}
@@ -279,10 +353,6 @@ func (s *Store) MessageParts(ctx context.Context, id int64) ([]provider.PartInfo
 	return out, nil
 }
 
-// maxPartDepth bounds a section path. MIME nests, but nothing a person
-// receives is thirty levels deep.
-const maxPartDepth = 32
-
 // ParsePartPath reads an IMAP section path such as "1.2": numbers from 1,
 // separated by dots.
 func ParsePartPath(s string) ([]int, bool) {
@@ -290,7 +360,7 @@ func ParsePartPath(s string) ([]int, bool) {
 		return nil, false
 	}
 	fields := strings.Split(s, ".")
-	if len(fields) > maxPartDepth {
+	if len(fields) > provider.MaxPartDepth {
 		return nil, false
 	}
 	out := make([]int, 0, len(fields))
@@ -357,10 +427,10 @@ func (s *Store) CopyCounts(ctx context.Context, ids []int64) (map[int64]int, err
 // is out of date, which nothing here uses. Both are read, or a person's
 // suggestions would thin out for as long as a resync takes, and on a paused
 // mailbox until its resume.
-const sentRecipientsQuery = `SELECT to_json, cc_json FROM messages
+var sentRecipientsQuery = fmt.Sprintf(`SELECT %s, %s FROM messages m
 	WHERE folder_id = (SELECT id FROM folders WHERE account_id = ? AND role = 'sent')
 	  AND vanished_at = 0
-	ORDER BY internal_date DESC, id DESC LIMIT ?`
+	ORDER BY internal_date DESC, id DESC LIMIT ?`, storedList("to_json"), storedList("cc_json"))
 
 // Correspondents is the people a mailbox writes to, for suggesting them while
 // someone addresses a message: whoever is in To and Cc of the live messages in
@@ -375,7 +445,8 @@ const sentRecipientsQuery = `SELECT to_json, cc_json FROM messages
 // team shares its mailbox.
 //
 // The rows are read one at a time and only the answer is kept, so a message to
-// thousands of people costs its own row and no more.
+// thousands of people costs its own row and no more. It reads maxSentBytes of
+// them in all, and answers with the ones it found by then.
 func (s *Store) Correspondents(ctx context.Context, accountID string) ([]provider.Address, error) {
 	rows, err := s.r.QueryContext(ctx, sentRecipientsQuery, accountID, MaxSentRead)
 	if err != nil {
@@ -387,13 +458,17 @@ func (s *Store) Correspondents(ctx context.Context, accountID string) ([]provide
 		out     = []provider.Address{}
 		at      = map[string]int{} // an address, lowercased: its place in out
 		unnamed int                // how many of out have no name yet
+		read    int
 	)
-	for rows.Next() {
+	for read < maxSentBytes && rows.Next() {
 		var to, cc string
 		if err := rows.Scan(&to, &cc); err != nil {
 			return nil, fmt.Errorf("store: read correspondents: %w", err)
 		}
-		for _, a := range slices.Concat(addressList(to), addressList(cc)) {
+		read += len(to) + len(cc)
+		room := provider.MaxAddressBytes
+		for _, a := range slices.Concat(addressList(to, provider.MaxAddresses, &room),
+			addressList(cc, provider.MaxAddresses, &room)) {
 			if !strings.Contains(a.Email, "@") {
 				// A group's own name, or an address the server could not
 				// read: nobody to write to, and it takes nobody's place.

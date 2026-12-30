@@ -87,10 +87,12 @@ type MessageSummary struct {
 	FolderRole string `json:"folder_role,omitempty"`
 	// FolderName is the folder's display name, as the folder listing shows
 	// it.
-	FolderName string    `json:"folder_name"`
-	Subject    string    `json:"subject"`
-	From       []Address `json:"from"`
-	To         []Address `json:"to"`
+	FolderName string `json:"folder_name"`
+	Subject    string `json:"subject"`
+	// From and To are the first store.MaxListedAddresses of each in a listing;
+	// a message read alone has them all.
+	From []Address `json:"from"`
+	To   []Address `json:"to"`
 	// Date is the Date header, unix seconds; 0 when it was missing or
 	// unreadable. InternalDate is when the server received the message, and
 	// what listings are ordered by.
@@ -937,7 +939,11 @@ func (s *Service) onServer(ctx context.Context, accountID string, fn func(contex
 	return interactiveOnce(ctx, mailbox, fn)
 }
 
+// presentSummary is a message as a listing says it: of From and of To, the first
+// store.MaxListedAddresses, whichever way its row was read.
 func presentSummary(r store.MessageRow, copies int) MessageSummary {
+	r.From = r.From[:min(len(r.From), store.MaxListedAddresses)]
+	r.To = r.To[:min(len(r.To), store.MaxListedAddresses)]
 	return MessageSummary{
 		ID: r.ID, AccountID: r.AccountID, FolderID: r.FolderID, FolderRole: string(r.FolderRole),
 		FolderName: r.FolderDisplayName, Subject: r.Subject, From: presentAddresses(r.From), To: presentAddresses(r.To),
@@ -958,6 +964,8 @@ func presentMessage(r store.MessageRow, copies int, parts []provider.PartInfo) M
 	if out.References == nil {
 		out.References = []string{}
 	}
+	// Everybody it says, whom a reply to all goes to.
+	out.From, out.To = presentAddresses(r.From), presentAddresses(r.To)
 	for _, p := range parts {
 		out.Parts = append(out.Parts, MessagePart{
 			Path: p.PathString(), MIMEType: p.MIMEType, Filename: mime.Filename(p), Size: p.Size,
