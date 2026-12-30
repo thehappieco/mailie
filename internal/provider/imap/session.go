@@ -32,6 +32,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -56,14 +57,24 @@ const (
 	// start being dropped. Dropping is safe — every signal means the same
 	// thing, "look again" — but the consumer must learn it happened.
 	idleEventBuffer = 64
-	// abandonAfter is how long a command that opens a connection has to
-	// return once the connection has closed, before it is left behind.
+	// abandonAfter is how long go-imap has to come back once its connection has
+	// closed, before it is left behind (do).
 	abandonAfter = 2 * time.Second
+	// maxFolderName is the longest name of a folder that is kept, in bytes: no
+	// server lets a person write one of half that.
+	maxFolderName = 1 << 10
+	// maxHeader is the longest header block that is read whole: Dovecot, which
+	// says every word of the longest there may be, has one of ten megabytes.
+	maxHeader = 16 << 20
+	// maxFlagsKept is about the most memory the flags of one answer take: what
+	// changed on more than a million messages at once.
+	maxFlagsKept = 128 << 20
 )
 
 // session is one authenticated connection.
 type session struct {
 	client  *imapclient.Client
+	wire    *wire
 	caps    provider.Caps
 	role    provider.Role
 	profile provider.Profile
@@ -181,8 +192,7 @@ func (s *session) runCommand(ctx context.Context, timeout time.Duration, write b
 			// socket until the server answers.
 			timedOut.Store(true)
 			s.closedHere(errNoAnswer)
-			//nolint:errcheck // the timeout is what gets reported
-			_ = s.client.Close()
+			s.hangUp()
 		}
 	})
 	defer func() {
@@ -190,7 +200,7 @@ func (s *session) runCommand(ctx context.Context, timeout time.Duration, write b
 		close(done)
 	}()
 
-	err := fn()
+	err := s.do(fn)
 	if untilDeadline && timedOut.Load() {
 		// The timer and the context end at the same moment, the context at
 		// times a hair later: what ended the command is the context, and it
@@ -215,8 +225,7 @@ func (s *session) runCommand(ctx context.Context, timeout time.Duration, write b
 		// connection is not worth a later caller finding out. A timer that
 		// fired has closed it already.
 		s.closedHere(wrap(provider.ErrConnClosed, ctxErr, "the request was cancelled"))
-		//nolint:errcheck // the command's own failure, or the cancellation, is what gets reported
-		_ = s.client.Close()
+		s.hangUp()
 	}
 	if write && answered {
 		// A change the server made, or refused, is what the caller learns.
@@ -227,46 +236,71 @@ func (s *session) runCommand(ctx context.Context, timeout time.Duration, write b
 	return wrap(provider.ErrConnClosed, ctxErr, "the request was cancelled")
 }
 
-// runOpening is run for a command that opens the connection, which may leave
-// fn behind once the connection has closed. Closing it fails every command
-// go-imap has pending, and is how run ends one; but go-imap also waits, with no
-// way to be woken, for a server to say "go ahead" with the next part of a
-// command that same server has already refused: one that answers the first part
-// of a login and refuses the whole of it in the same breath. fn, and with it
-// one goroutine and a closed client, is then lost for as long as the daemon
-// runs, and nothing else is. What fn sets is read only when it returned.
-func (s *session) runOpening(ctx context.Context, fn func() error) error {
-	return s.run(ctx, opTimeout, func() error {
-		done := make(chan error, 1)
-		go func() {
-			defer func() {
-				if p := recover(); p != nil {
-					done <- s.panicked("opening a connection", p)
-				}
-			}()
-			done <- fn()
+// do runs fn, which waits for go-imap, and always comes back: with what fn
+// returned, or without it a moment after the connection closed. Closing it fails
+// every command go-imap has pending, but go-imap also waits with no way to be
+// woken: for a server to say "go ahead" with the next part of a command that
+// same server has already refused, or, in its reader, for somebody to take what
+// it read. fn, and with it one goroutine and a closed client, is then lost for
+// as long as the daemon runs, and nothing else is. What fn sets is read only
+// when it returned.
+func (s *session) do(fn func() error) error {
+	done := make(chan error, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				done <- s.panicked("running a command", p)
+			}
 		}()
-		select {
-		case err := <-done:
-			return err
-		case <-s.client.Closed():
-		}
-		// What was pending has failed by now, with the server's answer when
-		// there was one.
-		select {
-		case err := <-done:
-			return err
-		case <-time.After(abandonAfter):
-			return io.ErrUnexpectedEOF
-		}
-	})
+		done <- fn()
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-s.wire.closed:
+	}
+	// What was pending is failing by now, with the server's answer when there
+	// was one.
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(abandonAfter):
+		return io.ErrUnexpectedEOF
+	}
+}
+
+// connect gives the session its connection, with a wire between it and go-imap.
+func (s *session) connect(conn net.Conn, options *imapclient.Options) {
+	s.wire = newWire(conn, s.refused)
+	s.client = imapclient.New(s.wire, options)
+}
+
+// hangUp closes the connection, which ends whatever go-imap has under way on
+// it, and waits for none of that.
+func (s *session) hangUp() {
+	//nolint:errcheck // what ended the connection is what gets reported
+	_ = s.wire.Close()
+}
+
+// refused hears what the wire ended the connection for. It is said here, once:
+// to everybody else it is one more connection that closed. But for an answer
+// about messages, which whoever asked for them hears, and asks for fewer.
+func (s *session) refused(cause error) {
+	s.closedHere(cause)
+	if !errors.Is(cause, provider.ErrUnreadable) {
+		s.logger().Warn("a mail server's answer was refused, and its connection ended", "why", cause.Error())
+	}
 }
 
 // classify is classify for what a command of this connection failed with. A
 // server that lost its place may still answer a later command by repeating the
 // login, so on a connection signed in with a password no command's error keeps
-// its words (withoutReply).
+// its words (withoutReply). What the wire refused is what failed every command
+// after it, whatever go-imap made of that.
 func (s *session) classify(err error) error {
+	if own := s.endedBy(); errors.Is(own, errRefused) && asProviderError(err) == nil && statusOf(err) == nil {
+		return own
+	}
 	classified := classify(err, nil)
 	if s.password {
 		return withoutReply(classified)
@@ -293,13 +327,23 @@ func (s *session) ListFolders(ctx context.Context, withStatus bool) ([]provider.
 	}
 
 	var data []*imap.ListData
+	unnamed := 0
 	err := s.run(ctx, opTimeout, func() error {
-		var err error
-		data, err = s.client.List("", "*", &options).Collect()
-		return err
+		cmd := s.client.List("", "*", &options)
+		for d := cmd.Next(); d != nil; d = cmd.Next() {
+			if canName(d.Mailbox) {
+				data = append(data, d)
+			} else {
+				unnamed++
+			}
+		}
+		return cmd.Close()
 	})
 	if err != nil {
 		return nil, s.classify(err)
+	}
+	if unnamed > 0 {
+		s.logger().Warn("folders whose names no command can hold were left out", "folders", unnamed)
 	}
 
 	out := make([]provider.Folder, 0, len(data))
@@ -323,6 +367,11 @@ func (s *session) ListFolders(ctx context.Context, withStatus bool) ([]provider.
 		out = append(out, f)
 	}
 	return out, nil
+}
+
+// canName reports whether a folder's name is one a command can hold.
+func canName(folder string) bool {
+	return folder != "" && len(folder) <= maxFolderName && !strings.ContainsFunc(folder, unicode.IsControl)
 }
 
 func (s *session) Select(ctx context.Context, name string, readOnly bool, expectUIDValidity uint32) (provider.FolderStatus, error) {
@@ -449,16 +498,21 @@ func (s *session) UIDs(ctx context.Context, set imap.UIDSet, since time.Time) ([
 		options = &imap.SearchOptions{ReturnAll: true}
 	}
 
-	var data *imap.SearchData
-	err := s.run(ctx, fetchTimeout, func() error {
-		var err error
-		data, err = s.client.UIDSearch(criteria, options).Wait()
+	found, err := s.search(ctx, fetchTimeout, criteria, options)
+	return found.uids(), err
+}
+
+// search runs a SEARCH, and returns what the wire read of its answer, which
+// go-imap never sees.
+func (s *session) search(ctx context.Context, timeout time.Duration, criteria *imap.SearchCriteria, options *imap.SearchOptions) (numbers, error) {
+	err := s.run(ctx, timeout, func() error {
+		_, err := s.client.UIDSearch(criteria, options).Wait()
 		return err
 	})
 	if err != nil {
-		return nil, s.classify(err)
+		return numbers{}, s.classify(err)
 	}
-	return data.AllUIDs(), nil
+	return s.wire.result(), nil
 }
 
 func (s *session) UIDCount(ctx context.Context, set imap.UIDSet) (uint32, error) {
@@ -466,16 +520,8 @@ func (s *session) UIDCount(ctx context.Context, set imap.UIDSet) (uint32, error)
 		return 0, fmt.Errorf("%w: ESEARCH is required to count without listing", provider.ErrUnsupported)
 	}
 	criteria := &imap.SearchCriteria{UID: []imap.UIDSet{set}}
-	var data *imap.SearchData
-	err := s.run(ctx, opTimeout, func() error {
-		var err error
-		data, err = s.client.UIDSearch(criteria, &imap.SearchOptions{ReturnCount: true}).Wait()
-		return err
-	})
-	if err != nil {
-		return 0, s.classify(err)
-	}
-	return data.Count, nil
+	found, err := s.search(ctx, opTimeout, criteria, &imap.SearchOptions{ReturnCount: true})
+	return found.count, err
 }
 
 func (s *session) FetchSummaries(ctx context.Context, set imap.UIDSet, changedSince uint64, fn func(provider.Summary) error) error {
@@ -490,49 +536,34 @@ func (s *session) FetchSummaries(ctx context.Context, set imap.UIDSet, changedSi
 		ChangedSince:  changedSince,
 	}
 
-	return s.run(ctx, fetchTimeout, func() error {
+	// fn is the caller's, who may be gone when the command is left behind (do).
+	var mu sync.Mutex
+	over := false
+	var callbackErr error
+	hand := func(sum provider.Summary) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !over && callbackErr == nil {
+			callbackErr = fn(sum)
+		}
+	}
+	err := s.run(ctx, fetchTimeout, func() error {
 		cmd := s.client.Fetch(set, options)
-		// Drained whatever happens: abandoning a FETCH half-read leaves the
-		// connection out of step with the server and every later command
-		// answers the wrong question. The explicit Close below is the one
-		// whose error matters. But for a connection that ended in the middle
-		// of a literal: nothing comes after it, and to drain that one is to
-		// read it again (collect).
-		cut := false
-		defer func() {
-			if !cut {
-				//nolint:errcheck // reported by the explicit Close
-				_ = cmd.Close()
-			}
-		}()
-
-		var callbackErr error
-		for {
-			msg := cmd.Next()
-			if msg == nil {
-				break
-			}
-			buf, err := collect(msg)
-			if err != nil {
-				cut = true
-				<-s.client.Closed()
-				if errors.Is(err, io.ErrUnexpectedEOF) {
-					return s.CloseCause()
-				}
-				return s.classify(err)
-			}
-			if callbackErr != nil {
-				continue
-			}
-			if err := fn(summaryFrom(buf)); err != nil {
-				callbackErr = err
-			}
+		// Read to its end whatever happens: abandoning a FETCH half-read
+		// leaves the connection out of step with the server and every later
+		// command answers the wrong question.
+		for msg := cmd.Next(); msg != nil; msg = cmd.Next() {
+			hand(summaryFrom(collect(msg)))
 		}
-		if err := cmd.Close(); err != nil {
-			return s.classify(err)
-		}
-		return callbackErr
+		return cmd.Close()
 	})
+	mu.Lock()
+	defer mu.Unlock()
+	over = true
+	if err != nil {
+		return s.classify(err)
+	}
+	return callbackErr
 }
 
 func (s *session) FetchFlags(ctx context.Context, set imap.UIDSet, changedSince uint64) ([]provider.FlagUpdate, error) {
@@ -543,52 +574,74 @@ func (s *session) FetchFlags(ctx context.Context, set imap.UIDSet, changedSince 
 		UID: true, Flags: true, ModSeq: s.caps.CondStore, ChangedSince: changedSince,
 	}
 
-	var buffers []*imapclient.FetchMessageBuffer
-	err := s.run(ctx, fetchTimeout, func() error {
-		var err error
-		buffers, err = s.client.Fetch(set, options).Collect()
+	var out []provider.FlagUpdate
+	err := s.run(ctx, fetchTimeout, func() (err error) {
+		out, err = flagUpdates(s.client.Fetch(set, options))
 		return err
 	})
 	if err != nil {
 		return nil, s.classify(err)
 	}
-
-	return flagUpdates(buffers), nil
+	return out, nil
 }
 
-// flagUpdates flattens a FETCH response, normalising the flags.
+// flagUpdates reads a FETCH response, normalising the flags. Nothing else of it
+// is kept.
 //
 // Every path that reads flags goes through here. Normalising in one place and
 // not another would mean the same flag compared differently depending on which
 // command happened to read it, which shows up as a message whose read state
 // flaps on every pass.
-func flagUpdates(buffers []*imapclient.FetchMessageBuffer) []provider.FlagUpdate {
-	out := make([]provider.FlagUpdate, 0, len(buffers))
-	for _, buf := range buffers {
-		out = append(out, provider.FlagUpdate{
-			UID: buf.UID, ModSeq: buf.ModSeq, Flags: normalizeFlags(buf.Flags),
-		})
+func flagUpdates(cmd *imapclient.FetchCommand) ([]provider.FlagUpdate, error) {
+	out := []provider.FlagUpdate{}
+	kept := 0
+	for msg := cmd.Next(); msg != nil; msg = cmd.Next() {
+		var up provider.FlagUpdate
+		for item := msg.Next(); item != nil; item = msg.Next() {
+			switch item := item.(type) {
+			case imapclient.FetchItemDataUID:
+				up.UID = item.UID
+			case imapclient.FetchItemDataModSeq:
+				up.ModSeq = item.ModSeq
+			case imapclient.FetchItemDataFlags:
+				up.Flags = normalizeFlags(item.Flags)
+			}
+		}
+		if kept += 64; kept > maxFlagsKept {
+			out = nil
+			continue
+		}
+		for _, flag := range up.Flags {
+			kept += 16 + len(flag)
+		}
+		out = append(out, up)
 	}
-	return out
+	if err := cmd.Close(); err != nil {
+		return nil, err
+	}
+	if kept > maxFlagsKept {
+		return nil, wrap(provider.ErrTemporary, errRefused, "the server listed more flags than are kept")
+	}
+	return out, nil
 }
 
 func (s *session) FetchHeader(ctx context.Context, uid imap.UID) ([]byte, error) {
 	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
 	options := &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}
 
-	var buffers []*imapclient.FetchMessageBuffer
-	err := s.run(ctx, fetchTimeout, func() error {
-		var err error
-		buffers, err = s.client.Fetch(imap.UIDSetNum(uid), options).Collect()
+	var header bytes.Buffer
+	var found bool
+	err := s.run(ctx, fetchTimeout, func() (err error) {
+		found, err = readSection(s.client.Fetch(imap.UIDSetNum(uid), options), &header, maxHeader)
 		return err
 	})
 	if err != nil {
 		return nil, s.classify(err)
 	}
-	if len(buffers) == 0 {
+	if !found {
 		return nil, fmt.Errorf("%w: uid %d", provider.ErrMessageGone, uid)
 	}
-	return buffers[0].FindBodySection(section), nil
+	return header.Bytes(), nil
 }
 
 func (s *session) FetchPart(ctx context.Context, uid imap.UID, info provider.PartInfo, maxBytes int64) (provider.Part, error) {
@@ -632,51 +685,10 @@ func (s *session) fetchSection(ctx context.Context, uid imap.UID, info provider.
 	}()
 
 	options := &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}
-	var written int64
 	var found bool
-
-	err = s.run(ctx, fetchTimeout, func() error {
-		cmd := s.client.Fetch(imap.UIDSetNum(uid), options)
-		//nolint:errcheck // reported by the explicit Close below
-		defer func() { _ = cmd.Close() }()
-
-		for {
-			msg := cmd.Next()
-			if msg == nil {
-				break
-			}
-			for {
-				item := msg.Next()
-				if item == nil {
-					break
-				}
-				data, ok := item.(imapclient.FetchItemDataBodySection)
-				if !ok {
-					continue
-				}
-				found = true
-				if data.Literal == nil {
-					// NIL where the section should be: a part path the
-					// server no longer has, a message being expunged, or a
-					// server's quirk. Not an empty section — served as one,
-					// an original would be an empty .eml — but content the
-					// server does not have. The deferred Close reads what is
-					// left of the response.
-					return fmt.Errorf("%w: the server returned no content (NIL) for section %v of uid %d",
-						provider.ErrMessageGone, section.Part, uid)
-				}
-				limited := io.LimitReader(data.Literal, maxBytes+1)
-				n, err := io.Copy(file, limited)
-				if err != nil {
-					return err
-				}
-				if n > maxBytes {
-					return fmt.Errorf("%w: the section is larger than %d bytes", provider.ErrTooLarge, maxBytes)
-				}
-				written = n
-			}
-		}
-		return cmd.Close()
+	err = s.run(ctx, fetchTimeout, func() (err error) {
+		found, err = readSection(s.client.Fetch(imap.UIDSetNum(uid), options), file, maxBytes)
+		return err
 	})
 	if err != nil {
 		return provider.Part{}, s.classify(err)
@@ -684,11 +696,46 @@ func (s *session) fetchSection(ctx context.Context, uid imap.UID, info provider.
 	if !found {
 		return provider.Part{}, fmt.Errorf("%w: uid %d", provider.ErrMessageGone, uid)
 	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
+	written, err := file.Seek(0, io.SeekEnd)
+	if err == nil {
+		_, err = file.Seek(0, io.SeekStart)
+	}
+	if err != nil {
 		return provider.Part{}, fmt.Errorf("imap: rewind spool file: %w", err)
 	}
 	handedOver = true
 	return provider.Part{Info: info, Body: &spooledFile{File: file}, Size: written}, nil
+}
+
+// readSection writes to w the one body section cmd asked for, reporting whether
+// the server answered with one. What else it says is passed over: the message
+// is read to its end, for the connection to be in step, and none of it kept.
+func readSection(cmd *imapclient.FetchCommand, w io.Writer, maxBytes int64) (found bool, err error) {
+	for msg := cmd.Next(); msg != nil; msg = cmd.Next() {
+		for item := msg.Next(); item != nil; item = msg.Next() {
+			data, ok := item.(imapclient.FetchItemDataBodySection)
+			if !ok || found || len(data.Section.HeaderFields) > 0 {
+				continue
+			}
+			found = true
+			if data.Literal == nil {
+				// NIL where the section should be: a part path the server no
+				// longer has, a message being expunged, or a server's quirk.
+				// Not an empty section — served as one, an original would be
+				// an empty .eml — but content the server does not have.
+				err = fmt.Errorf("%w: the server returned no content (NIL) for the section", provider.ErrMessageGone)
+				continue
+			}
+			var n int64
+			if n, err = io.Copy(w, io.LimitReader(data.Literal, maxBytes+1)); n > maxBytes {
+				err = fmt.Errorf("%w: the section is larger than %d bytes", provider.ErrTooLarge, maxBytes)
+			}
+		}
+	}
+	if ended := cmd.Close(); err == nil {
+		err = ended
+	}
+	return found, err
 }
 
 // spooledFile removes itself when the caller is done with it.
@@ -721,21 +768,19 @@ func (s *session) StoreFlags(ctx context.Context, set imap.UIDSet, op provider.F
 		options = &imap.StoreOptions{UnchangedSince: unchangedSince}
 	}
 
-	var buffers []*imapclient.FetchMessageBuffer
-	err := s.runWrite(ctx, opTimeout, func() error {
-		// STORE answers with a FETCH; not collecting it would leave the
+	// The server's echo, not our guess at the outcome: a flag the server
+	// refused to set must not appear in the index as set.
+	var out []provider.FlagUpdate
+	err := s.runWrite(ctx, opTimeout, func() (err error) {
+		// STORE answers with a FETCH; not reading it would leave the
 		// response in the pipe.
-		var err error
-		buffers, err = s.client.Store(set, store, options).Collect()
+		out, err = flagUpdates(s.client.Store(set, store, options))
 		return err
 	})
 	if err != nil {
 		return nil, s.classify(err)
 	}
-
-	// The server's echo, not our guess at the outcome: a flag the server
-	// refused to set must not appear in the index as set.
-	return flagUpdates(buffers), nil
+	return out, nil
 }
 
 func storeOp(op provider.FlagOp) imap.StoreFlagsOp {
@@ -766,22 +811,32 @@ func (s *session) Move(ctx context.Context, set imap.UIDSet, dest string) (provi
 		return provider.MoveResult{}, err
 	}
 	if s.caps.Move {
-		return s.moveNative(ctx, set, dest)
+		result, err := s.moveNative(ctx, set, dest)
+		if !errors.Is(err, errMoveGone) || !s.caps.UIDPlus {
+			return result, err
+		}
 	}
 	return s.moveByCopy(ctx, set, dest)
 }
 
+// errMoveGone is a server that no longer says it has MOVE.
+var errMoveGone = fmt.Errorf("%w: the server took back that it has MOVE", provider.ErrUnsupported)
+
 func (s *session) moveNative(ctx context.Context, set imap.UIDSet, dest string) (provider.MoveResult, error) {
 	var data *imapclient.MoveData
-	err := s.runWrite(ctx, opTimeout, func() error {
-		var err error
+	err := s.runWrite(ctx, opTimeout, func() (err error) {
+		// Asked again, of what go-imap goes by: without MOVE it would send a
+		// COPY, a STORE and an EXPUNGE that may name no message (moveByCopy).
+		if !s.client.Caps().Has(imap.CapMove) {
+			return errMoveGone
+		}
 		data, err = s.client.Move(set, dest).Wait()
 		return err
 	})
 	if err != nil {
 		return provider.MoveResult{}, s.classify(err)
 	}
-	return moveResultFrom(data), nil
+	return moveResultFrom(data, set), nil
 }
 
 // moveByCopy is the fallback where MOVE is absent: COPY, STORE \Deleted and
@@ -833,7 +888,7 @@ func (s *session) copyTo(ctx context.Context, set imap.UIDSet, dest string) (pro
 	result := provider.MoveResult{}
 	if data != nil {
 		result.DestUIDValidity = data.UIDValidity
-		result.Mapping = uidMapping(data.SourceUIDs, data.DestUIDs)
+		result.Mapping = uidMapping(set, data.SourceUIDs, data.DestUIDs)
 	}
 	return result, nil
 }
@@ -850,19 +905,11 @@ func (s *session) SearchMessageID(ctx context.Context, messageID string) ([]imap
 	if s.caps.ESearch {
 		options = &imap.SearchOptions{ReturnAll: true}
 	}
-	var data *imap.SearchData
-	err := s.run(ctx, opTimeout, func() error {
-		var err error
-		data, err = s.client.UIDSearch(criteria, options).Wait()
-		return err
-	})
-	if err != nil {
-		return nil, s.classify(err)
-	}
-	return data.AllUIDs(), nil
+	found, err := s.search(ctx, opTimeout, criteria, options)
+	return found.uids(), err
 }
 
-func moveResultFrom(data *imapclient.MoveData) provider.MoveResult {
+func moveResultFrom(data *imapclient.MoveData, asked imap.UIDSet) provider.MoveResult {
 	if data == nil {
 		return provider.MoveResult{}
 	}
@@ -872,7 +919,7 @@ func moveResultFrom(data *imapclient.MoveData) provider.MoveResult {
 	source, sourceOK := data.SourceUIDs.(imap.UIDSet)
 	dest, destOK := data.DestUIDs.(imap.UIDSet)
 	if sourceOK && destOK {
-		out.Mapping = uidMapping(source, dest)
+		out.Mapping = uidMapping(asked, source, dest)
 	}
 	return out
 }
@@ -882,10 +929,14 @@ func moveResultFrom(data *imapclient.MoveData) provider.MoveResult {
 // into sorted, merged ranges ("11,10" is read as 10:11), so of several UIDs
 // the pairing is the ascending one, not necessarily the server's. The sets
 // are right; the pairing is exact only for one UID (MoveResult.Paired).
-func uidMapping(source, dest imap.UIDSet) map[imap.UID]imap.UID {
-	from, okFrom := source.Nums()
-	to, okTo := dest.Nums()
-	if !okFrom || !okTo || len(from) != len(to) {
+//
+// asked is what was to be moved or copied. A server that names more messages
+// than that has given no pairing: the change was made all the same.
+func uidMapping(asked, source, dest imap.UIDSet) map[imap.UID]imap.UID {
+	all, ok := uidsOf(asked, maxFolder)
+	from, okFrom := uidsOf(source, len(all))
+	to, okTo := uidsOf(dest, len(all))
+	if !ok || !okFrom || !okTo || len(from) != len(to) {
 		return nil
 	}
 	out := make(map[imap.UID]imap.UID, len(from))
@@ -933,7 +984,13 @@ func (s *session) Idle(ctx context.Context) (provider.IdleHandle, error) {
 	if !s.caps.Idle {
 		return nil, fmt.Errorf("%w: the server does not advertise IDLE", provider.ErrUnsupported)
 	}
-	cmd, err := s.client.Idle()
+	// Bounded, since go-imap waits for good for a server that never says to go
+	// ahead; and as a change is, since one that did is idling, whoever left.
+	var cmd *imapclient.IdleCommand
+	err := s.runWrite(ctx, noopTimeout, func() (err error) {
+		cmd, err = s.client.Idle()
+		return err
+	})
 	if err != nil {
 		return nil, s.classify(err)
 	}
@@ -949,11 +1006,13 @@ type idleHandle struct {
 
 func (h *idleHandle) Stop() error {
 	h.once.Do(func() {
-		if err := h.cmd.Close(); err != nil {
-			h.err = h.session.classify(err)
-			return
-		}
-		if err := h.cmd.Wait(); err != nil {
+		err := h.session.do(func() error {
+			if err := h.cmd.Close(); err != nil {
+				return err
+			}
+			return h.cmd.Wait()
+		})
+		if err != nil {
 			h.err = h.session.classify(err)
 		}
 	})
@@ -974,7 +1033,7 @@ func (s *session) Close() error {
 		s.closedHere(wrap(provider.ErrConnClosed, net.ErrClosed, "the connection was closed on this side"))
 		// A polite logout, briefly: a server that will not answer must not
 		// hold up a shutdown.
-		if !isClosed(s.client) {
+		if !s.closed() {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
@@ -989,8 +1048,8 @@ func (s *session) Close() error {
 			case <-time.After(2 * time.Second):
 			}
 		}
-		err = s.client.Close()
-		if err != nil && errors.Is(err, net.ErrClosed) {
+		s.hangUp()
+		if err = s.readerEnded(); errors.Is(err, net.ErrClosed) {
 			err = nil
 		}
 		s.eventsMu.Lock()
@@ -1016,7 +1075,8 @@ func (s *session) logger() *slog.Logger {
 // the connection ends, since nobody knows what state it was left in.
 func (s *session) recovered(doing string) {
 	if p := recover(); p != nil {
-		s.panicked(doing, p)
+		//nolint:errcheck // for whoever waits, and nobody does here
+		_ = s.panicked(doing, p)
 	}
 }
 
@@ -1025,10 +1085,7 @@ func (s *session) recovered(doing string) {
 func (s *session) panicked(doing string, p any) error {
 	obs.Panicked(s.logger(), "a connection panicked and is ended", p, "doing", doing)
 	s.closedHere(errPanicked)
-	// On a goroutine of its own: Close waits for the client's reader, which
-	// may be waiting for this one.
-	//nolint:errcheck // the panic is what gets reported
-	go func() { _ = s.client.Close() }()
+	s.hangUp()
 	return errPanicked
 }
 
@@ -1036,7 +1093,16 @@ func (s *session) panicked(doing string, p any) error {
 var errPanicked = wrap(provider.ErrConnClosed, errors.New("imap: a panic ended the connection"),
 	"the connection ended in a panic")
 
-func (s *session) Closed() <-chan struct{} { return s.client.Closed() }
+func (s *session) Closed() <-chan struct{} { return s.wire.closed }
+
+func (s *session) closed() bool {
+	select {
+	case <-s.wire.closed:
+		return true
+	default:
+		return false
+	}
+}
 
 // errNoAnswer is a connection the operation timer closed.
 var errNoAnswer = wrap(provider.ErrConnClosed, errors.New("imap: the operation timer closed the connection"),
@@ -1053,21 +1119,24 @@ func (s *session) closedHere(cause error) {
 	}
 }
 
+// endedBy is what this side recorded, and nil when it has nothing.
+func (s *session) endedBy() error {
+	s.closedMu.Lock()
+	defer s.closedMu.Unlock()
+	return s.closedBy
+}
+
 // CloseCause is what this side recorded closing the connection for, or else
-// what go-imap's reader stopped on. go-imap hands that out only from Close,
-// which on a client whose reader has stopped closes nothing more and returns
-// it; nothing at all is the server hanging up between responses.
+// what go-imap's reader stopped on; nothing at all is the server hanging up
+// between responses.
 func (s *session) CloseCause() error {
-	if !isClosed(s.client) {
+	if !s.closed() {
 		return nil
 	}
-	s.closedMu.Lock()
-	own := s.closedBy
-	s.closedMu.Unlock()
-	if own != nil {
+	if own := s.endedBy(); own != nil {
 		return own
 	}
-	err := s.client.Close()
+	err := s.readerEnded()
 	if err == nil || errors.Is(err, net.ErrClosed) {
 		return wrap(provider.ErrServerEnded, io.EOF, "the server closed the connection")
 	}
@@ -1080,6 +1149,18 @@ func (s *session) CloseCause() error {
 	return s.classify(cause)
 }
 
+// readerEnded is what go-imap's reader stopped on, once the connection has
+// closed. go-imap hands that out only from Close, which waits for its reader,
+// and that may be waiting for somebody who left (do): not for long, here.
+func (s *session) readerEnded() error {
+	select {
+	case <-s.client.Closed():
+		return s.client.Close()
+	case <-time.After(abandonAfter):
+		return nil
+	}
+}
+
 // referencesSection is BODY.PEEK[HEADER.FIELDS (REFERENCES)]: the one
 // threading header ENVELOPE leaves out. PEEK, because a summary fetch must
 // never mark anything read.
@@ -1087,22 +1168,14 @@ var referencesSection = &imap.FetchItemBodySection{
 	Specifier: imap.PartSpecifierHeader, HeaderFields: []string{"References"}, Peek: true,
 }
 
-// collect reads one message of a FETCH of summaries, as go-imap's own Collect
-// does but for a literal the connection ended in the middle of, which it fails
-// with, io.ErrUnexpectedEOF when it was the end alone. The connection is over
-// then, and nothing more of the command may be read, or closed.
-//
-// go-imap takes such a literal for one that was read, and reads it again to
-// get past it; and its reader, which waited for the first time, goes on with
-// the same buffer meanwhile. What two goroutines leave of one buffer may be
-// anything, an answer that cannot be read among it, and that costs a message
-// (provider.ErrUnreadable).
-func collect(msg *imapclient.FetchMessageData) (*imapclient.FetchMessageBuffer, error) {
+// collect reads one message of a FETCH of summaries, and of its body sections
+// the one that was asked for, whose length the wire has bounded.
+func collect(msg *imapclient.FetchMessageData) *imapclient.FetchMessageBuffer {
 	buf := &imapclient.FetchMessageBuffer{SeqNum: msg.SeqNum}
 	for {
 		switch item := msg.Next().(type) {
 		case nil:
-			return buf, nil
+			return buf
 		case imapclient.FetchItemDataUID:
 			buf.UID = item.UID
 		case imapclient.FetchItemDataModSeq:
@@ -1118,17 +1191,13 @@ func collect(msg *imapclient.FetchMessageData) (*imapclient.FetchMessageBuffer, 
 		case imapclient.FetchItemDataBodyStructure:
 			buf.BodyStructure = item.BodyStructure
 		case imapclient.FetchItemDataBodySection:
-			var section []byte
-			if item.Literal != nil {
-				var err error
-				if section, err = io.ReadAll(item.Literal); err != nil {
-					return nil, err
-				}
-				if int64(len(section)) < item.Literal.Size() {
-					return nil, io.ErrUnexpectedEOF
-				}
+			if item.Literal == nil || len(buf.BodySection) > 0 || !item.MatchCommand(referencesSection) {
+				continue
 			}
-			buf.BodySection = append(buf.BodySection, imapclient.FetchBodySectionBuffer{Section: item.Section, Bytes: section})
+			section := make([]byte, min(item.Literal.Size(), maxReferences+4))
+			if _, err := io.ReadFull(item.Literal, section); err == nil {
+				buf.BodySection = append(buf.BodySection, imapclient.FetchBodySectionBuffer{Section: item.Section, Bytes: section})
+			}
 		}
 	}
 }

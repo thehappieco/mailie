@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 
 	"github.com/thehappieco/mailie/internal/provider"
 )
@@ -36,13 +35,13 @@ func newScriptedSession(t *testing.T, reply func(tag, command string) string) (*
 	near, far := net.Pipe()
 	srv := &scriptedServer{conn: far, lines: make(chan string, 64)}
 	go srv.serve(reply)
-	client := imapclient.New(near, nil)
 	sess := &session{
-		client: client, role: provider.RoleInteractive, spool: t.TempDir(),
+		role: provider.RoleInteractive, spool: t.TempDir(),
 		events: make(chan provider.IdleEvent, idleEventBuffer),
 	}
+	sess.connect(near, nil)
 	t.Cleanup(func() {
-		_ = client.Close()
+		_ = sess.client.Close()
 		_ = far.Close()
 	})
 	return sess, srv

@@ -102,10 +102,6 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 		// mojibake and stays that way in the index.
 		WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader},
 	}
-	if m.cfg.DebugWriter != nil {
-		sess.trace = &trace{to: m.cfg.DebugWriter}
-		options.DebugWriter = sess.trace
-	}
 	if role == provider.RoleIdle {
 		options.UnilateralDataHandler = sess.unilateralHandler()
 	}
@@ -114,8 +110,11 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 	if err != nil {
 		return nil, classify(err, nil)
 	}
-	client := imapclient.New(conn, options)
-	sess.client = client
+	if m.cfg.DebugWriter != nil {
+		sess.trace = &trace{to: m.cfg.DebugWriter}
+		conn = traced{Conn: conn, trace: sess.trace}
+	}
+	sess.connect(conn, options)
 
 	// Nobody else holds this connection yet, so a caller that gives up has
 	// it closed at once instead of waiting for the server's answer, which
@@ -123,8 +122,7 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 	// ends the CAPABILITY go-imap sends on its own.
 	stop := context.AfterFunc(ctx, func() {
 		defer sess.recovered("closing a connection nobody waits for")
-		//nolint:errcheck // the end of the context is what gets reported
-		_ = client.Close()
+		sess.hangUp()
 	})
 	err = m.authenticate(ctx, sess, forceRefresh)
 	if err == nil {
@@ -137,8 +135,7 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 		// Never reuse a connection that failed to open: it may be sitting
 		// mid-exchange, and the next command would be read as a SASL
 		// response.
-		//nolint:errcheck // what failed is the error to report
-		_ = client.Close()
+		sess.hangUp()
 		return nil, err
 	}
 	return sess, nil
@@ -150,7 +147,7 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 // account's connection with it, for as long as the socket stayed open.
 func (m *Mailbox) negotiate(ctx context.Context, sess *session) error {
 	var caps imap.CapSet
-	err := sess.runOpening(ctx, func() (err error) {
+	err := sess.run(ctx, opTimeout, func() (err error) {
 		caps, err = sess.capabilities()
 		return err
 	})
@@ -179,7 +176,7 @@ func (m *Mailbox) negotiate(ctx context.Context, sess *session) error {
 	if !caps.Has(imap.CapUTF8Accept) {
 		return nil
 	}
-	err = sess.runOpening(ctx, func() error {
+	err = sess.run(ctx, opTimeout, func() error {
 		_, err := sess.client.Enable(imap.CapUTF8Accept).Wait()
 		return err
 	})
@@ -242,7 +239,7 @@ func (m *Mailbox) authenticate(ctx context.Context, sess *session, forceRefresh 
 		// The server speaks first, as IMAP has it, and go-imap would send the
 		// login without waiting for it: to a port that speaks something else,
 		// which would answer a password, or to a server that is hanging up.
-		if err := sess.runOpening(ctx, sess.client.WaitGreeting); err != nil {
+		if err := sess.run(ctx, opTimeout, sess.client.WaitGreeting); err != nil {
 			return unanswered(err)
 		}
 		// Its answer may repeat it, so the trace hears nothing until the
@@ -251,7 +248,7 @@ func (m *Mailbox) authenticate(ctx context.Context, sess *session, forceRefresh 
 		// Set by the login itself: a caller that left before it, or a
 		// connection already closed, sends nothing and leaves it unset.
 		var sent atomic.Bool
-		err := sess.runOpening(ctx, func() error {
+		err := sess.run(ctx, opTimeout, func() error {
 			sent.Store(true)
 			return sess.client.Login(creds.User, creds.Password).Wait()
 		})
@@ -280,7 +277,7 @@ func (m *Mailbox) authenticate(ctx context.Context, sess *session, forceRefresh 
 	}
 
 	xo := xoauth2.NewClient(creds.User, token)
-	authErr := sess.runOpening(ctx, func() error { return sess.client.Authenticate(xo) })
+	authErr := sess.run(ctx, opTimeout, func() error { return sess.client.Authenticate(xo) })
 	// The provider's own servers keep their words, unlike a password's: they
 	// were sent a token that lasts an hour, and what they say is what tells
 	// one refusal from another.
@@ -307,11 +304,30 @@ func (t *trace) mute(on bool) {
 	t.muted.Store(on)
 }
 
-func (t *trace) Write(p []byte) (int, error) {
-	if t.muted.Load() {
-		return len(p), nil
+func (t *trace) write(p []byte) {
+	if !t.muted.Load() {
+		//nolint:errcheck // a trace that cannot be written fails nothing
+		_, _ = t.to.Write(p)
 	}
-	return t.to.Write(p)
+}
+
+// traced is a connection whose trace gets every byte of it, both ways, before
+// anything here has read it: what a wire refuses is what a trace is for.
+type traced struct {
+	net.Conn
+	trace *trace
+}
+
+func (t traced) Read(p []byte) (int, error) {
+	n, err := t.Conn.Read(p)
+	t.trace.write(p[:n])
+	return n, err
+}
+
+func (t traced) Write(p []byte) (int, error) {
+	n, err := t.Conn.Write(p)
+	t.trace.write(p[:n])
+	return n, err
 }
 
 // unilateralHandler feeds the idle session's event channel.
@@ -340,11 +356,12 @@ func (s *session) unilateralHandler() *imapclient.UnilateralDataHandler {
 		},
 		Fetch: func(msg *imapclient.FetchMessageData) {
 			// This one is invoked in its own goroutine, unlike the two above,
-			// and it carries a stream that must be drained before the client
-			// can move on. It may still run once the session is closed.
+			// and it carries a stream that must be read before the client can
+			// move on. That it came is all anybody wants of it, so nothing of
+			// it is kept. It may still run once the session is closed.
 			defer s.recovered("reading what an idle connection heard")
-			if _, err := msg.Collect(); err != nil {
-				return
+			for msg.Next() != nil {
+				continue
 			}
 			s.push(provider.IdleEvent{Kind: provider.IdleFetch, SeqNum: msg.SeqNum, At: time.Now()})
 		},

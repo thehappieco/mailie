@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/xoauth2"
@@ -457,14 +456,4 @@ func asNetError(err error) net.Error {
 		return netErr
 	}
 	return nil
-}
-
-// isClosed reports whether a client is past the point of being useful.
-func isClosed(c *imapclient.Client) bool {
-	select {
-	case <-c.Closed():
-		return true
-	default:
-		return false
-	}
 }

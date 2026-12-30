@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 
 	"github.com/thehappieco/mailie/internal/netguard"
 	"github.com/thehappieco/mailie/internal/provider"
@@ -75,12 +74,12 @@ func summariesOver(t *testing.T, answer string, ended error, password bool) (fet
 		tag, _, _ := strings.Cut(string(buf[:n]), " ")
 		_, _ = io.WriteString(far, strings.ReplaceAll(answer, "TAG", tag))
 	}()
-	client := imapclient.New(endsWith{near, ended}, nil)
-	defer func() { _ = client.Close() }()
 	sess := &session{
-		client: client, role: provider.RoleSync, spool: t.TempDir(), password: password,
+		role: provider.RoleSync, spool: t.TempDir(), password: password,
 		events: make(chan provider.IdleEvent, idleEventBuffer),
 	}
+	sess.connect(endsWith{near, ended}, nil)
+	defer func() { _ = sess.client.Close() }()
 	err = sess.FetchSummaries(t.Context(), imap.UIDSetNum(7, 8), 0, func(provider.Summary) error {
 		fetched++
 		return nil

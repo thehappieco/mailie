@@ -41,7 +41,7 @@ func TestAPanicOfOneConnectionsGoroutineEndsThatConnectionAndSaysSo(t *testing.T
 	sess, _ := newScriptedSession(t, answer)
 	sess.log = obs.NewLoggerTo(&said, "info", "text").With("account", "acc_1")
 
-	err := sess.runOpening(t.Context(), func() error { panic("words of a server") })
+	err := sess.run(t.Context(), opTimeout, func() error { panic("words of a server") })
 	if !errors.Is(err, provider.ErrConnClosed) {
 		t.Fatalf("the command failed with %v, want a connection that closed", err)
 	}
