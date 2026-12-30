@@ -1,6 +1,7 @@
 package imap
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/emersion/go-imap/v2"
@@ -8,6 +9,11 @@ import (
 	"github.com/thehappieco/mailie/internal/mime"
 	"github.com/thehappieco/mailie/internal/provider"
 )
+
+// maxNodes is the most of a structure that is walked, the parts and what holds
+// them: as much as Dovecot describes of a message. A body or an attachment that
+// comes after thousands of other parts is still found.
+const maxNodes = 10_000
 
 // FlattenBodyStructure turns a BODYSTRUCTURE into a flat list of leaves.
 //
@@ -22,28 +28,86 @@ import (
 // round-trip through JSON without a hand-written marshaller, and the only
 // question anyone asks of it is "which path holds the text, and which paths
 // are attachments".
+//
+// At most provider.MaxParts of them, the bodies and the attachments before the
+// others, in the order of their sections, and none deeper than
+// provider.MaxPartDepth. It walks the tree itself, rather than with go-imap's
+// Walk, to stop at these bounds and to take memory for what it keeps alone.
 func FlattenBodyStructure(bs imap.BodyStructure) []provider.PartInfo {
 	if bs == nil {
 		return nil
 	}
-	var out []provider.PartInfo
-	// Walk visits the root too, and a root that is a single part has an empty
-	// path; IMAP addresses that part as BODY[1].
-	bs.Walk(func(path []int, part imap.BodyStructure) bool {
-		single, ok := part.(*imap.BodyStructureSinglePart)
-		if !ok {
-			// A multipart node is structure, not content. Keep walking.
-			return true
+	w := walk{path: make([]int, 0, provider.MaxPartDepth)}
+	w.visit(bs)
+	return w.parts()
+}
+
+// walk is one structure as it is walked: where it is, and what it keeps.
+type walk struct {
+	path  []int
+	nodes int
+	// leaves is how many parts were met, which is the order of their sections.
+	leaves                      int
+	havePlain, haveHTML         bool
+	bodies, attachments, others []leaf
+}
+
+// leaf is a part, and which one it was.
+type leaf struct {
+	at   int
+	info provider.PartInfo
+}
+
+func (w *walk) visit(bs imap.BodyStructure) {
+	w.nodes++
+	switch part := bs.(type) {
+	case *imap.BodyStructureMultiPart:
+		// Structure, not content.
+		if len(w.path) == provider.MaxPartDepth {
+			return
 		}
-		info := partInfo(path, single)
-		out = append(out, info)
-		// A message/rfc822 part has its own tree inside it. Walk does not
-		// descend into it, and neither do we: a forwarded message is fetched
-		// and parsed as a message when someone asks for it, rather than
-		// flattened into its parent's part list where its paths would collide.
-		return false
-	})
-	markBodies(out)
+		for i, child := range part.Children {
+			if w.nodes >= maxNodes {
+				return
+			}
+			w.path = append(w.path, i+1)
+			w.visit(child)
+			w.path = w.path[:len(w.path)-1]
+		}
+	case *imap.BodyStructureSinglePart:
+		// A message/rfc822 part has its own tree inside it, which is not walked:
+		// a forwarded message is fetched and parsed as a message when someone
+		// asks for it, rather than flattened into its parent's part list where
+		// its paths would collide.
+		w.leaves++
+		w.keep(partInfo(w.path, part))
+	}
+}
+
+// keep keeps a part where there is room for one of its kind.
+func (w *walk) keep(info provider.PartInfo) {
+	info.IsBody = w.isBody(info)
+	kind := &w.others
+	switch {
+	case info.IsBody:
+		kind = &w.bodies
+	case info.IsAttachment:
+		kind = &w.attachments
+	}
+	if len(*kind) < provider.MaxParts {
+		*kind = append(*kind, leaf{at: w.leaves, info: info})
+	}
+}
+
+// parts is what was kept, in the order of its sections.
+func (w *walk) parts() []provider.PartInfo {
+	all := slices.Concat(w.bodies, w.attachments, w.others)
+	all = all[:min(len(all), provider.MaxParts)]
+	slices.SortFunc(all, func(a, b leaf) int { return a.at - b.at })
+	out := make([]provider.PartInfo, 0, len(all))
+	for _, l := range all {
+		out = append(out, l.info)
+	}
 	return out
 }
 
@@ -54,18 +118,24 @@ func partInfo(path []int, part *imap.BodyStructureSinglePart) provider.PartInfo 
 	}
 	info := provider.PartInfo{
 		Path:     append([]int(nil), path...),
-		MIMEType: strings.ToLower(part.MediaType()),
-		Params:   part.Params,
-		Encoding: strings.ToLower(part.Encoding),
+		MIMEType: token(part.MediaType()),
+		Encoding: token(part.Encoding),
 		//nolint:gosec // G115: a MIME part larger than 2 GiB is not something
 		// this server fetches, and the value is only ever advisory
-		Size:      int64(part.Size),
-		ContentID: strings.Trim(part.ID, "<>"),
-		Filename:  part.Filename(),
+		Size:     int64(part.Size),
+		Filename: part.Filename(),
+	}
+	if id := strings.Trim(part.ID, "<>"); len(id) <= provider.MaxIDBytes {
+		info.ContentID = id
+	}
+	if charset := mime.Param(part.Params, "charset"); charset != "" {
+		// Of what its type says of a part, the charset is what reading it takes,
+		// and the name is read here.
+		info.Params = map[string]string{"charset": provider.Cut(charset, provider.MaxTokenChars)}
 	}
 	var dispositionParams map[string]string
 	if d := part.Disposition(); d != nil {
-		info.Disposition = strings.ToLower(d.Value)
+		info.Disposition = token(d.Value)
 		dispositionParams = d.Params
 	}
 	if info.Filename == "" {
@@ -75,7 +145,16 @@ func partInfo(path []int, part *imap.BodyStructureSinglePart) provider.PartInfo 
 		info.Filename = mime.FilenameFromParams(dispositionParams, part.Params)
 	}
 	info.IsAttachment = looksLikeAttachment(info)
+	if len(info.Filename) > mime.MaxFilenameBytes {
+		// Longer than any that is shown: kept as it is shown, extension and all.
+		info.Filename = mime.SafeFilename(info.Filename)
+	}
 	return info
+}
+
+// token is a word MIME describes a part with, which has no case.
+func token(s string) string {
+	return strings.ToLower(provider.Cut(s, provider.MaxTokenChars))
 }
 
 // looksLikeAttachment decides what a person would call an attachment.
@@ -103,30 +182,27 @@ func looksLikeAttachment(info provider.PartInfo) bool {
 	return info.Filename != "" || info.ContentID == ""
 }
 
-// markBodies picks the parts that could be the message body.
+// isBody reports whether a part could be the message body, asked of each in the
+// order of their sections.
 //
 // The first text/plain and the first text/html that are not attachments. A
 // later text/plain is usually a signature block or a forwarded quote, and
 // treating it as the body is how a reply ends up showing the wrong text.
-func markBodies(parts []provider.PartInfo) {
-	var havePlain, haveHTML bool
-	for i := range parts {
-		if parts[i].IsAttachment {
-			continue
-		}
-		switch parts[i].MIMEType {
-		case "text/plain":
-			if !havePlain {
-				parts[i].IsBody = true
-				havePlain = true
-			}
-		case "text/html":
-			if !haveHTML {
-				parts[i].IsBody = true
-				haveHTML = true
-			}
-		}
+func (w *walk) isBody(info provider.PartInfo) bool {
+	var have *bool
+	switch {
+	case info.IsAttachment:
+		return false
+	case info.MIMEType == "text/plain":
+		have = &w.havePlain
+	case info.MIMEType == "text/html":
+		have = &w.haveHTML
+	default:
+		return false
 	}
+	first := !*have
+	*have = true
+	return first
 }
 
 // Charset reports a part's charset, defaulting to us-ascii the way MIME does.

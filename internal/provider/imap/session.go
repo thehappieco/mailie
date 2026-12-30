@@ -19,7 +19,6 @@
 package imap
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -36,9 +35,6 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
-	"github.com/emersion/go-message"
-	gomail "github.com/emersion/go-message/mail"
-	"github.com/emersion/go-message/textproto"
 
 	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
@@ -1200,48 +1196,6 @@ func collect(msg *imapclient.FetchMessageData) *imapclient.FetchMessageBuffer {
 			}
 		}
 	}
-}
-
-// summaryFrom flattens what a FETCH returned.
-func summaryFrom(buf *imapclient.FetchMessageBuffer) provider.Summary {
-	out := provider.Summary{
-		UID:          buf.UID,
-		ModSeq:       buf.ModSeq,
-		Flags:        normalizeFlags(buf.Flags),
-		Envelope:     buf.Envelope,
-		InternalDate: buf.InternalDate,
-		Size:         buf.RFC822Size,
-		References:   parseReferences(buf.FindBodySection(referencesSection)),
-	}
-	if buf.BodyStructure != nil {
-		out.Parts = FlattenBodyStructure(buf.BodyStructure)
-	}
-	return out
-}
-
-// parseReferences reads the ids out of a References header block, without
-// their angle brackets. A header the strict parser refuses — they exist in
-// the wild — falls back to whitespace-separated tokens, because a thread with
-// one odd id is still a thread.
-func parseReferences(raw []byte) []string {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
-	h, err := textproto.ReadHeader(bufio.NewReader(bytes.NewReader(raw)))
-	if err != nil {
-		return nil
-	}
-	header := gomail.Header{Header: message.Header{Header: h}}
-	if ids, err := header.MsgIDList("References"); err == nil {
-		return ids
-	}
-	var ids []string
-	for _, tok := range strings.Fields(header.Get("References")) {
-		if id := strings.Trim(tok, "<>"); id != "" {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 // normalizeFlags lowercases flags for comparison.
