@@ -1093,21 +1093,25 @@ neither.
 
 `POST /v1/accounts` takes `{email, provider?, display_name?, password?, imap_host?, imap_port?,
 smtp_host?, smtp_port?, smtp_tls?, login_user?, flow?, initial_days?, save_sent_copy?,
-workspace_id?, sync_consent_version?, public_key?, namespace?, grant?}` and answers the account
-and, for OAuth, the authorization to complete. The console sends neither `display_name` nor
-`sync_consent_version`: a mailbox is named, and a team's agreement to sync it given, once it is
-connected ([Naming a mailbox](#naming-a-mailbox)); the server still takes both. A person's link carries the mailbox's first key
-([Mailbox keys](#mailbox-keys)), written in the transaction that creates the mailbox, on the
-password and the OAuth paths alike; resuming an abandoned link (`POST
-/v1/accounts/{id}/oauth/start`) carries none, since the row has it. A password account is **tested
-before it is saved**: the daemon resolves the hosts, connects and logs in to IMAP (a 30-second
-budget), its password sent only once the server greeted as an IMAP server does. A refused password,
-a server that says IMAP is turned off for the mailbox, an unreachable server and a host on a private
-network are `400` with different messages, and nothing is stored; a port that speaks something else,
-POP3 or SMTP, is an unreachable server. The console tells them by the code alone, so its one text
-names what to check, IMAP turned on included. An add that comes to its login with too little of the
-request's time left is `500` with `Retry-After: 5`: the mail server was asked nothing; send the same
-add again.
+workspace_id?, sync_consent_version?, public_key?, namespace?, grant?}` and answers the account and,
+for OAuth, the authorization to complete. The hosts are for a password account: one authorized at
+its provider connects only to that provider's own servers (`imap.gmail.com` and `smtp.gmail.com`,
+`outlook.office365.com` and `smtp.office365.com`), since what somebody consents to there opens their
+mail, and naming any other is `400`. A mailbox linked with others before that rule is `409` wherever
+it is used or authorized again: remove it and add it without naming servers. The console sends
+neither `display_name` nor `sync_consent_version`: a mailbox is named, and a team's agreement to
+sync it given, once it is connected ([Naming a mailbox](#naming-a-mailbox)); the server still takes
+both. A person's link carries the mailbox's first key ([Mailbox keys](#mailbox-keys)), written in
+the transaction that creates the mailbox, on the password and the OAuth paths alike; resuming an
+abandoned link (`POST /v1/accounts/{id}/oauth/start`) carries none, since the row has it. A password
+account is **tested before it is saved**: the daemon resolves the hosts, connects and logs in to
+IMAP (a 30-second budget), its password sent only once the server greeted as an IMAP server does. A
+refused password, a server that says IMAP is turned off for the mailbox, an unreachable server and a
+host on a private network are `400` with different messages, and nothing is stored; a port that
+speaks something else, POP3 or SMTP, is an unreachable server. The console tells them by the code
+alone, so its one text names what to check, IMAP turned on included. An add that comes to its login
+with too little of the request's time left is `500` with `Retry-After: 5`: the mail server was asked
+nothing; send the same add again.
 
 A person's add with a password is `429`, with `Retry-After` and its mail server asked nothing, once
 mail servers refused a few of these logins: ten of theirs in the last minute or so, whichever
@@ -1840,6 +1844,13 @@ Message        = MessageSummary + {cc, bcc, reply_to: [Address], message_id, in_
 `id` is the local row id, never the `Message-ID` header. Dates are unix seconds; `date` is the
 `Date` header and `internal_date`, when the server received the message, orders the list. `copies`
 counts the other live rows of the same message in the account (Gmail's other labels).
+
+The index keeps a bounded part of what a message says of itself, more than any ordinary one has: a
+subject of 2,000 characters, 2,000 people and 256 KB of text in all its address headers together,
+1,000 parts, the body and the attachments first, and 500 `references`, the first and the last 250.
+A list gives the first 100 of `from` and of `to`; the message read alone gives everybody kept, which
+is what a reply to all is made from. `parts: []` with no `body` is a message whose structure was
+more than is read. The message itself is whole at its mail server.
 
 **Search** (`GET /v1/messages`): `account`, `folder` (an id from the index's folder list), `q`,
 `from`, `unseen`, `flagged`, `has_attachments` (`true`/`false`), `since`, `until`, `cursor` and

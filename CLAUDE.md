@@ -260,7 +260,8 @@ the long form of this file.
   removed at or after the request's first second (recovered and removed again since), and
   `DismissNoticesFor` (a person's notices by journal id, at most `MaxNoticesDismissed`, an id they
   hold none of done); `PurgedIn` reads a deletion for good from a workspace's journal.
-  What a mailbox holds (`usage.go`, `Usage`): usage rule 1 (`RuleVersion`), logical and
+  A row of `SearchMessages` has the first 100 of From and To and no Cc, Bcc, Reply-To, id,
+  reference or group key: `Message` has them. What a mailbox holds (`usage.go`, `Usage`): usage rule 1 (`RuleVersion`), logical and
   deterministic, the same rows giving the same figure on every server and after every `VACUUM`:
   per mailbox, every value of its `messages` rows still in their folder (a copy per folder), their
   `parts`, its `folders` and its open `drafts` (`octet_length` for text and blobs, 8 for a
@@ -423,7 +424,8 @@ the long form of this file.
 - `internal/ratelimit` — token buckets per address (IPv6 per /64) and per key prefix (an issued
   key's selector: `Service.CredentialSubject`). An
   authentication failure is reserved on the prefix and given back if the credential proves good; it
-  is never charged to the whole address, which would refuse valid credentials behind the same NAT.
+  is never charged to the whole address, which would refuse valid credentials behind the same NAT. A
+  subject somebody typed is kept as its SHA-256 (`subjectKey`), never the text, whatever its length.
 - `internal/backup` — the snapshot (`VACUUM INTO` from a `mode=ro` connection), `integrity_check`,
   the `.mlbk` format (AES-256-GCM STREAM chunks under a KMS data key, the header as AAD) and restore.
   KMS and S3 sit behind small interfaces; `aws.go` is the only file that talks to the SDK, and
@@ -441,7 +443,13 @@ the long form of this file.
   never greets, hangs up or speaks something else was sent nothing, and is a connection that closed.
   Once sent, a login with no tagged answer is `ErrLoginUnanswered`, told from one never sent, and a
   tagged `NO` is a refused password whatever its words (`refusesPassword`), unless they say IMAP is
-  off, too many connections, throttling or a failure that will pass.
+  off, too many connections, throttling or a failure that will pass. What is kept of a message has
+  its figures in `kept.go`, applied in `imap/summary.go` and `imap/references.go` before anything
+  else sees the message, and again where an older row is read (`internal/store/read.go`): a new text
+  kept of a message needs a bound there. Ids are read by a one-pass reader of ours, held to
+  go-message's answers by a table and a fuzz target; `FlattenBodyStructure` walks by itself, never
+  with go-imap's `Walk`; a structure left out is a message with no parts. `hosts.go` (`OwnHost`)
+  names each provider's own mail servers, whole names and those a mailbox is given alone.
 - `internal/mime` — a lenient parser over go-message; parts ↔ IMAP sections.
 - `internal/account` — accounts, their encrypted credentials, OAuth flows and the registry of
   token sources. Removing a mailbox keeps it 30 days (`removal.go`; `removed_at`, `purge_after`),
@@ -492,7 +500,12 @@ the long form of this file.
   recovery and a sign-out everywhere). A finished link keeps no verifier, a connected one no
   address; a failed one its reason and the address named (a duplicate's only while the workspace
   still holds a mailbox under it), which a purge of that mailbox deletes.
-  Re-authorizing keeps the mailbox's scopes and `login_hint`. A password mailbox's new password
+  Re-authorizing keeps the mailbox's scopes and `login_hint`. A grant goes only to its provider's
+  own servers (`provider.OwnHost`, `ErrNotProvidersServer`), whoever named the row's and whenever:
+  asked where every connection's settings are made (`providerConfig`, IMAP and SMTP), before the
+  grant is opened, before anybody is sent to the provider, and when a mailbox is added; a password
+  goes where whoever typed it said. A request to a token endpoint follows no redirect (`directly`).
+  A password mailbox's new password
   (`Registry.ReplacePassword`) takes a new grant's path: one IMAP login proves it in the
   interactive slot (a refusal is `ErrLoginRefused`, IMAP turned off for the account `ErrIMAPOff`, one
   that could not run `ErrUnreachable`, an OAuth mailbox `ErrNotPassword`, none storing anything), then,
@@ -571,7 +584,10 @@ the long form of this file.
   between calls as a worker's is (`store.PausedAccounts`). Every sync login records what the
   server is when it changed (`account.Repository.SetServerKind`). A login refused while a nudge
   waits, as a new password's does, is not recorded: it signed in with the old one, and the next
-  login starts at once.
+  login starts at once. A batch ends at `BatchSize` messages, 5,000 parts or 2 MB, whichever comes
+  first, and always takes one: what one write stores is the first messages wanted with none missing
+  between them, its rows, its cursor and its events together. Never write from inside a `FETCH`
+  callback.
 - `internal/service` — the use cases and all authorization, access to mailboxes included; a
   concrete struct, not an interface. Whether anybody signs in is decided here (`external.go`):
   `passwordsInUse` refuses every route that signs in with a password, signs up, recovers or resets
@@ -720,7 +736,7 @@ the long form of this file.
   grant holds exactly that in the write. `correspondents.go`: whom a mailbox wrote to
   (`GET /v1/accounts/{id}/correspondents`), for suggesting them while a message is addressed: a
   person's alone who reads the mailbox now, never a key's, from To and Cc of its Sent folder in the
-  index (`store.Correspondents`: the newest 2000 messages, 500 people at most), never Bcc, nothing
+  index (`store.Correspondents`: the newest 2000 messages, 16 MB of them read, 500 people at most), never Bcc, nothing
   stored or logged; `[]` with no index, a paused mailbox's from the one it keeps.
   `storage.go`: `GET /v1/me/storage` by usage rule 1
   (`rule_version`, `bytes`, `provider_bytes`), the live mailboxes the caller reads and the removed

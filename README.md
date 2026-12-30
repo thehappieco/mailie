@@ -174,7 +174,8 @@ mailserver account add --email you@yourdomain.com --provider icloud \
 ```
 
 Any other IMAP server takes its own host, port and password (`--imap-host`, `--smtp-host`,
-`--smtp-tls`, …). Every password account logs in once before it is saved. IMAP and SMTP always
+`--smtp-tls`, …). A mailbox authorized at Google or Microsoft takes no host of yours, a relay's
+included: its token goes to that provider's own servers alone. Every password account logs in once before it is saved. IMAP and SMTP always
 use TLS. A host that resolves to a loopback, private, link-local or CGNAT address is refused when
 the daemon dials it unless `MAIL_ACCOUNT_ALLOW_PRIVATE=true`, so a host someone names cannot reach
 your internal network. When the password changes (Apple revokes every app-specific password with the
