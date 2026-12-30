@@ -455,6 +455,40 @@ func TestABodyNobodyAskedForIsReadPastAndNotKept(t *testing.T) {
 	}
 }
 
+func TestAMessageDescribedWithoutEndCannotBeReadAndCostsLittleMemory(t *testing.T) {
+	// Which is for the hunt by halves to find (internal/sync/unreadable.go).
+	for name, c := range map[string]struct{ begins, goesOn string }{
+		"in one item":          {"FLAGS (", strings.Repeat("flag ", 8<<10)},
+		"in a structure":       {"BODYSTRUCTURE (", strings.Repeat(`("text" "plain" NIL NIL NIL "7bit" 1 1)`, 1<<10)},
+		"in a string":          {`ENVELOPE (NIL "`, strings.Repeat("words ", 8<<10)},
+		"in things to say":     {"UID 1 ", strings.Repeat("FLAGS () ", 4<<10)},
+		"in people it went to": {`ENVELOPE (NIL "Hi" (`, strings.Repeat(`("Ana" NIL "ana" "mail.example")`, 1<<10)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := hostile{exists: 1, say: func(conn net.Conn, tag, command string) bool {
+				if !strings.HasPrefix(command, "UID FETCH") {
+					return false
+				}
+				_, err := io.WriteString(conn, "* 1 FETCH ("+c.begins)
+				for more := []byte(c.goesOn); err == nil; {
+					_, err = conn.Write(more)
+				}
+				return true
+			}}.open(t, provider.RoleSync)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			err := sess.FetchSummaries(t.Context(), uidsUpTo(1), 0, func(provider.Summary) error { return nil })
+			runtime.ReadMemStats(&after)
+			if !errors.Is(err, provider.ErrUnreadable) {
+				t.Errorf("FetchSummaries = %v (class %s)", err, provider.Class(err))
+			}
+			if took := after.TotalAlloc - before.TotalAlloc; took > 16<<20 {
+				t.Errorf("%d MB were allocated for it", took>>20)
+			}
+		})
+	}
+}
+
 func TestAnAnswerIsReadNoFurtherThanSomebodyTakesIt(t *testing.T) {
 	// Fifty messages with as much in each as is ever kept of one. Whoever asked
 	// is busy with the first, and the rest waits at the server.

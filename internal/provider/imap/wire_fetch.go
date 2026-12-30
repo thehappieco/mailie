@@ -36,6 +36,9 @@ const (
 	// maxFlags is the most bytes of the flags of one message. A server that
 	// limits them takes some hundred at most.
 	maxFlags = 8 << 10
+	// maxItems is the most that is said of a message at once. We ask for ten
+	// things at most.
+	maxItems = 1000
 	// maxAhead is how much of the messages of one answer go-imap reads before
 	// somebody takes them. It would go on for more than a hundred messages,
 	// each as large as these figures let it be.
@@ -76,7 +79,11 @@ func (w *wire) fetchBegins() {
 // fetchNext is the next item of it, or its end.
 func (w *wire) fetchNext() {
 	f := w.fetch
-	if f.items++; f.items > 1 {
+	if f.items++; f.items > maxItems {
+		w.tooMuch("the server says more things of a message than there are")
+		return
+	}
+	if f.items > 1 {
 		if w.accept(')') {
 			w.fetchEnds()
 			return
