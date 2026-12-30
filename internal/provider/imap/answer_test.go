@@ -156,7 +156,7 @@ func TestAnAnswerThatCameWholeAndCannotBeReadIsAnUnreadableMessage(t *testing.T)
 		"a date that is none":                    {`21-Sep-2026 10:15:00 -0300" RFC822`, `yesterday" RFC822`},
 		"a literal longer than it says":          {"{2}\r\n\r\n)", "{2}\r\n\r\nmore)"},
 		"an item nobody asked for":               {"UID 8 FLAGS ()", "UID 8 X-WHAT () FLAGS ()"},
-		"a line of the server's own":             {"* 2 FETCH", "PHP Warning: what is this\r\n* 2 FETCH"},
+		"a word after the end of an answer":      {"{2}\r\n\r\n)", "{2}\r\n\r\n)more"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, password := range []bool{false, true} {
@@ -176,6 +176,28 @@ func TestAnAnswerThatCameWholeAndCannotBeReadIsAnUnreadableMessage(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+func TestALineThatDescribesNoMessageLeavesNoneOut(t *testing.T) {
+	// A server that fails says so in whatever words are at hand, or something
+	// between it and this client does, in the place of an answer or between
+	// two. The messages asked for are not to blame, and one of them alone would
+	// be left out after two of these, a second apart.
+	first, _, _ := strings.Cut(twoSummaries, "* 2 FETCH")
+	for _, said := range []string{
+		"Internal error", "PHP Warning: what is this", "BYE too busy", "*BYE too busy", "-ERR too busy",
+		"HTTP/1.1 503 Service Unavailable\r\n", "<html>", "(busy)", "", "TAG", "other OK FETCH completed",
+		"* BYE [] too busy", "* BYE [(] too busy",
+	} {
+		for _, before := range []string{"", first} {
+			_, err, cause := summariesOver(t, before+said+"\r\n", io.EOF, false)
+			for what, got := range map[string]error{"the FETCH": err, "the connection": cause} {
+				if !errors.Is(got, provider.ErrConnClosed) || errors.Is(got, provider.ErrUnreadable) {
+					t.Errorf("%q: %s failed with %q (class %s), want a connection that closed", said, what, got, provider.Class(got))
+				}
+			}
+		}
 	}
 }
 

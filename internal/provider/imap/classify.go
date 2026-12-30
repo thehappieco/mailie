@@ -140,8 +140,8 @@ func classify(err error, xo *xoauth2.Client) error {
 // for the other it leaves a message out: waiting costs hours, and leaving out
 // a message that could be read costs the message. So a literal left open is
 // one, which is what the reader says after a body it could not read to its end,
-// whatever ended it; and so is a response of a type this client does not know,
-// which is about no message in particular and may come beside any.
+// whatever ended it; and so is a line that is about no message in particular
+// and may come beside any (describesNone).
 //
 // A panic's text goes on with the stack it came from: only its first line is
 // read.
@@ -161,10 +161,26 @@ func readerStopped(err error) error {
 		return wrap(provider.ErrConnClosed, err, "the connection ended in the middle of an answer")
 	case ending:
 		return nil
-	case strings.Contains(first, "unsupported response type"):
+	case describesNone(first):
 		return wrap(provider.ErrConnClosed, err, "the server sent a response this client cannot parse")
 	}
 	return wrap(provider.ErrUnreadable, err, "the server sent an answer this client cannot read")
+}
+
+// describesNone reports whether the line go-imap could not read, as its text
+// first in small letters says, describes no message, whatever it was: no
+// answer at all, as where a failing server, or something in front of it, says
+// so in words that are not IMAP's; one that ends a command, this client's or
+// none of its own; a status line, a goodbye's included; or a response of a
+// type this client does not know. What a message's own description breaks is
+// read as data, or found where that should have ended.
+func describesNone(first string) bool {
+	data, isData := strings.CutPrefix(first, "in response-data: ")
+	if isData {
+		return containsAny(data, "unsupported response type") ||
+			strings.HasPrefix(data, "in resp-") || strings.HasPrefix(data, "in capability-data")
+	}
+	return strings.HasPrefix(first, "in response") && !strings.Contains(first, "expected crlf")
 }
 
 // cutShort is how a socket, or TLS, says that it ended or failed in the middle
