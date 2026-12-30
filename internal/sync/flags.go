@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"sort"
 	"time"
 
@@ -293,18 +294,21 @@ func (p *pass) resync(ctx context.Context, f store.Folder, sel provider.FolderSt
 		return err
 	}
 	at := place{accountID: p.acct.ID, folderID: f.ID, uidvalidity: sel.UIDValidity}
-	for i := len(uids); i > 0; {
-		lo := i - p.m.unreadable.batch(at, p.m.opts.BatchSize, i, func(n int) imap.UID { return uids[i-1-n] })
-		batch := uids[lo:i]
-		i = lo
-		sums, mark, err := p.fetch(ctx, at, batch)
+	newest := slices.Clone(uids) // first, as they are asked for
+	slices.Reverse(newest)
+	size := p.m.opts.BatchSize
+	for len(newest) > 0 {
+		n := p.m.unreadable.batch(at, size, len(newest), func(i int) imap.UID { return newest[i] })
+		got, err := p.fetch(ctx, at, newest[:n])
 		if err != nil {
 			return err
 		}
+		size = p.m.opts.nextSize(size, n, got.done)
+		newest = newest[got.done:]
 		err = p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
 			res, err := p.m.store.ApplySummaries(ctx, tx, store.SummaryBatch{
 				AccountID: p.acct.ID, FolderID: f.ID, UIDValidity: sel.UIDValidity, Mode: store.ApplyResync,
-				Summaries: sums, ClaimOnly: claimOnly, ActionMark: mark, Now: now,
+				Summaries: got.sums, ClaimOnly: claimOnly, ActionMark: got.mark, Now: now,
 			})
 			return res.Events, err
 		})

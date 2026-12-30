@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"sort"
 	"time"
 
@@ -89,19 +90,20 @@ func (p *pass) backfill(ctx context.Context, f store.Folder) (bool, error) {
 	at := p.placeOf(f)
 	// Newest first.
 	sort.Slice(remaining, func(i, j int) bool { return remaining[i] > remaining[j] })
+	size := o.BatchSize
 	for b := 0; b < o.BackfillSlice && len(remaining) > 0; b++ {
-		n := p.m.unreadable.batch(at, o.BatchSize, len(remaining), func(i int) imap.UID { return remaining[i] })
-		batch := remaining[:n]
-		remaining = remaining[n:]
-		sums, mark, err := p.fetch(ctx, at, batch)
+		n := p.m.unreadable.batch(at, size, len(remaining), func(i int) imap.UID { return remaining[i] })
+		got, err := p.fetch(ctx, at, remaining[:n])
 		if err != nil {
 			return false, err
 		}
-		lowest := batch[n-1]
+		size = o.nextSize(size, n, got.done)
+		lowest := remaining[got.done-1]
+		remaining = remaining[got.done:]
 		err = p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
 			res, err := p.m.store.ApplySummaries(ctx, tx, store.SummaryBatch{
 				AccountID: p.acct.ID, FolderID: f.ID, UIDValidity: f.UIDValidity, Mode: store.ApplyQuiet,
-				Summaries: sums, BackfillCursor: &lowest, ActionMark: mark, Now: now,
+				Summaries: got.sums, BackfillCursor: &lowest, ActionMark: got.mark, Now: now,
 			})
 			return res.Events, err
 		})
@@ -155,20 +157,21 @@ func (p *pass) fetchNew(ctx context.Context, f store.Folder, sel provider.Folder
 func (p *pass) fetchAndApply(ctx context.Context, f store.Folder, uids []imap.UID, mode store.ApplyMode) error {
 	at := p.placeOf(f)
 	uids = sortedUnique(uids)
+	size := p.m.opts.BatchSize
 	for len(uids) > 0 {
-		n := p.m.unreadable.batch(at, p.m.opts.BatchSize, len(uids), func(i int) imap.UID { return uids[i] })
-		batch := uids[:n]
-		uids = uids[n:]
-		sums, mark, err := p.fetch(ctx, at, batch)
+		n := p.m.unreadable.batch(at, size, len(uids), func(i int) imap.UID { return uids[i] })
+		got, err := p.fetch(ctx, at, uids[:n])
 		if err != nil {
 			return err
 		}
-		if len(sums) == 0 {
+		size = p.m.opts.nextSize(size, n, got.done)
+		uids = uids[got.done:]
+		if len(got.sums) == 0 {
 			continue
 		}
 		var reclaim map[imap.UID]int64
 		if mode == store.ApplyLive {
-			if reclaim, err = p.reclaims(ctx, f, sums); err != nil {
+			if reclaim, err = p.reclaims(ctx, f, got.sums); err != nil {
 				return err
 			}
 		}
@@ -176,7 +179,7 @@ func (p *pass) fetchAndApply(ctx context.Context, f store.Folder, uids []imap.UI
 		err = p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
 			res, err := p.m.store.ApplySummaries(ctx, tx, store.SummaryBatch{
 				AccountID: p.acct.ID, FolderID: f.ID, UIDValidity: f.UIDValidity, Mode: mode,
-				Summaries: sums, Reclaim: reclaim, ActionMark: mark, Now: now,
+				Summaries: got.sums, Reclaim: reclaim, ActionMark: got.mark, Now: now,
 			})
 			return res.Events, err
 		})
@@ -224,31 +227,135 @@ func (p *pass) reclaims(ctx context.Context, f store.Folder, sums []provider.Sum
 	return out, nil
 }
 
-// fetch reads summaries for a set of UIDs, and says where the history of
-// actions stood before it asked (store.ActionMark): flags a person's action
-// set after that are newer than the summaries, which must not undo them.
+// A batch is as many messages as were asked for together, and no more than these
+// two take: it is held in memory at once, and written in one transaction, which
+// holds the single writer. As large as they let one be, it takes the writer for
+// about as long as 200 ordinary messages do, and the writer is let go between
+// two of them, so whoever writes to one mailbox, and whatever server it is on,
+// nobody else's writes wait for longer than they always have. One message alone
+// is always taken whole, since it is bounded itself (provider's MaxParts and the
+// figures beside it).
+const (
+	// heldBytes is their text and what holds it (weigh): some four times what
+	// 200 ordinary messages come to.
+	heldBytes = 2 << 20
+	// heldParts is their MIME parts in all: 200 messages of 25.
+	heldParts = 5000
+)
+
+// fetched is what a FETCH brought of the messages asked for.
+type fetched struct {
+	sums []provider.Summary
+	// done is how many of the messages asked for this is all there is of,
+	// counted in the order they were asked for in. The rest did not fit with
+	// them, and are to be asked for again.
+	done int
+	// mark is where the history of actions stood before the server was asked
+	// (store.ActionMark): flags a person's action set after that are newer than
+	// the summaries, which must not undo them.
+	mark uint64
+}
+
+// fetch reads the summaries of uids, which are in the order they are wanted,
+// and keeps the first ones, as many as heldBytes and heldParts take and one at
+// least.
 //
 // at is where the UIDs are, and messages that cannot be read are left out of
 // what is asked for (unreadable). A set with one more of them ends the
 // connection, and the next one asks for fewer.
-func (p *pass) fetch(ctx context.Context, at place, uids []imap.UID) ([]provider.Summary, uint64, error) {
-	uids = p.m.unreadable.readable(at, uids)
-	want := make(map[imap.UID]bool, len(uids))
-	for _, u := range uids {
-		want[u] = true
+func (p *pass) fetch(ctx context.Context, at place, uids []imap.UID) (fetched, error) {
+	h := hand{place: make(map[imap.UID]int, len(uids)), done: len(uids)}
+	for i, u := range uids {
+		h.place[u] = i
 	}
 	mark := p.m.store.ActionMark()
-	if len(uids) == 0 {
-		return nil, mark, nil
+	asked := p.m.unreadable.readable(at, uids)
+	if len(asked) == 0 {
+		return fetched{done: len(uids), mark: mark}, nil
 	}
-	var sums []provider.Summary
-	err := p.s.FetchSummaries(ctx, uidSetOf(uids), 0, func(s provider.Summary) error {
-		if want[s.UID] {
-			sums = append(sums, s)
-		}
+	err := p.s.FetchSummaries(ctx, uidSetOf(asked), 0, func(s provider.Summary) error {
+		h.take(s)
 		return nil
 	})
-	return sums, mark, p.asked(at, uids, err)
+	return fetched{sums: h.sums, done: h.done, mark: mark}, p.asked(at, asked, err)
+}
+
+// hand is what is held of the messages of one FETCH while the rest of them come
+// in. A server answers in an order of its own, and has to be heard to the end;
+// what does not fit is let go of from the last one wanted back, so what stays
+// is always the first ones, with none missing between them, and the folder's
+// cursor and its highest UID say the truth once they are written.
+type hand struct {
+	place map[imap.UID]int // where each message asked for stands, until it came
+	done  int              // nothing from this place on is held
+	sums  []provider.Summary
+	at    []int // the place of each of sums
+	bytes int
+	parts int
+}
+
+func (h *hand) take(s provider.Summary) {
+	at, asked := h.place[s.UID]
+	if !asked || at >= h.done {
+		return
+	}
+	// A server that answers for one message twice is heard once.
+	delete(h.place, s.UID)
+	h.sums, h.at = append(h.sums, s), append(h.at, at)
+	h.bytes += weigh(s)
+	h.parts += len(s.Parts)
+	for len(h.sums) > 1 && (h.bytes > heldBytes || h.parts > heldParts) {
+		last := slices.Index(h.at, slices.Max(h.at))
+		h.done = h.at[last]
+		h.bytes -= weigh(h.sums[last])
+		h.parts -= len(h.sums[last].Parts)
+		h.sums, h.at = slices.Delete(h.sums, last, last+1), slices.Delete(h.at, last, last+1)
+	}
+}
+
+// weigh is about how many bytes a summary takes: its text, and what holds it.
+func weigh(s provider.Summary) int {
+	const each, part = 64, 256 // of what an address or an id takes, and a part
+	n := 2 * part
+	text := func(list ...string) {
+		for _, v := range list {
+			n += len(v)
+		}
+	}
+	for _, f := range s.Flags {
+		n += each + len(f)
+	}
+	for _, id := range s.References {
+		n += each + len(id)
+	}
+	if env := s.Envelope; env != nil {
+		text(env.Subject, env.MessageID)
+		for _, id := range env.InReplyTo {
+			n += each + len(id)
+		}
+		for _, list := range [][]imap.Address{env.From, env.Sender, env.ReplyTo, env.To, env.Cc, env.Bcc} {
+			for _, a := range list {
+				n += each
+				text(a.Name, a.Mailbox, a.Host)
+			}
+		}
+	}
+	for _, p := range s.Parts {
+		n += part
+		text(p.MIMEType, p.Encoding, p.Params["charset"], p.Disposition, p.Filename, p.ContentID)
+	}
+	return n
+}
+
+// nextSize is how many messages to ask for together after a FETCH of n, where
+// size were allowed: as many as were taken (done) if that was not all of them,
+// since the ones after them are likely as large, or else twice as many as were
+// allowed, up to BatchSize.
+func (o Options) nextSize(size, n, done int) int {
+	if done < n {
+		return done
+	}
+	return min(2*size, o.BatchSize)
 }
 
 // progress journals sync.progress when the initial sync has moved, at most
