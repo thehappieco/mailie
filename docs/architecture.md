@@ -149,6 +149,18 @@ repository ignores that directory (`.gitignore`, `go.mod`'s `ignore`, the `Makef
   between UIDs and sequence numbers, and getting it wrong changes the wrong message.
 - **Unilateral data handlers only write to a channel.** They run on the client's read goroutine;
   issuing a command there deadlocks the connection.
+- **What a server says is read within bounds, by us first.** Every connection goes through a reader
+  of our own in front of go-imap (`wire.go`, `wire_answers.go`, `wire_fetch.go`,
+  `internal/provider/imap`), which follows the grammar and hands the library only what is within
+  bounds, each a constant beside its reason, past what the largest honest mailbox or message has.
+  What a stranger wrote in a message is cut or left out, and the connection stays; anything else past
+  a bound ends the connection. A set of numbers from a server is counted before it is ever expanded,
+  a `FETCH` is walked and never collected, and an `EXPUNGE` that names no message is never sent. A
+  new version of go-imap runs `FuzzTheWireReadsAsTheLibraryDoes` before anything else.
+- **A panic ends one connection, never the daemon.** Every goroutine that handles one mailbox
+  recovers through `obs.Panicked`, which says the panic's type and stack and never its text.
+- **What a stopped mailbox has open ends** within ten seconds, a download under way included, unless
+  it was only paused or started again.
 - **Three connections per account.** One `idle` session (inbox only), one `sync`, one `interactive`,
   which serves every read and action. Gmail allows 15 for all of a user's apps together.
 - **No reader bound to a connection crosses the provider boundary.** Parts and attachments are
@@ -171,6 +183,8 @@ repository ignores that directory (`.gitignore`, `go.mod`'s `ignore`, the `Makef
 - **Who may send is asked again** by `Outgoing.BeforeDial`, under the account's lock, before every
   connection. An SMTP AUTH refusal never changes the account's state: whether the grant died is
   IMAP's to say.
+- **A submission is bounded and ends with its caller** until the body begins: the greeting, the whole
+  conversation and the time each may take. `SendResult` carries nothing the server said.
 - **The Sent copy.** Never `APPEND` for Gmail and Microsoft, which file it themselves; only for
   generic IMAP with `save_sent_copy=1`.
 - **RFC ids without brackets in the database.** The `<>` are added in one place, the go-mail

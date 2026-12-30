@@ -160,7 +160,8 @@ the long form of this file.
   after its prefix, and by shape alone an issued key's after its selector and any secret after a
   prefix of two short words; an attribute whose name holds `ticket` is `[redacted]` whatever it
   looks like), Prometheus metrics (`WatchOAuthClients`: `mailserver_oauth_client_state{client,
-  state}`, read at every scrape, exactly one state per client 1).
+  state}`, read at every scrape, exactly one state per client 1). `Panicked` says a panic's type and
+  stack, never its text, which may quote a mail server.
 - `internal/lockfile` — the data directory's lock: two daemons on one database corrupt the index.
 - `internal/store` — SQLite (modernc, no cgo): a writer pool with `_txlock=immediate` and
   `MaxOpenConns(1)` (`Write` rolls back on a panic, which goes on, so the one writer always comes
@@ -443,7 +444,15 @@ the long form of this file.
   never greets, hangs up or speaks something else was sent nothing, and is a connection that closed.
   Once sent, a login with no tagged answer is `ErrLoginUnanswered`, told from one never sent, and a
   tagged `NO` is a refused password whatever its words (`refusesPassword`), unless they say IMAP is
-  off, too many connections, throttling or a failure that will pass. What is kept of a message has
+  off, too many connections, throttling or a failure that will pass. Every connection goes through
+  the wire (`imap/wire.go`, `wire_answers.go`, `wire_fetch.go`), our own bounded reader in front of
+  go-imap, whose bounds are constants beside their reasons: it cuts or leaves out what a stranger
+  wrote in a `FETCH` answer (a structure past a bound comes as none, the message kept), and for
+  anything else past a bound ends the connection (`ErrConnClosed`), said once in the log with the
+  account and the bound. An item that never ends is `ErrUnreadable`, for the engine's hunt by halves.
+  The raw trace is taken in front of it. Submission is metered beneath TLS and ends with its caller
+  until the body begins (`ErrOutcomeUnknown` past it); `SendResult` carries no server's reply. What
+  is kept of a message has
   its figures in `kept.go`, applied in `imap/summary.go` and `imap/references.go` before anything
   else sees the message, and again where an older row is read (`internal/store/read.go`): a new text
   kept of a message needs a bound there. Ids are read by a one-pass reader of ours, held to
@@ -587,7 +596,10 @@ the long form of this file.
   login starts at once. A batch ends at `BatchSize` messages, 5,000 parts or 2 MB, whichever comes
   first, and always takes one: what one write stores is the first messages wanted with none missing
   between them, its rows, its cursor and its events together. Never write from inside a `FETCH`
-  callback.
+  callback. A stopped account's connections end within `IdleStopTimeout`, the interactive call under
+  way included, unless it was paused or started again. A folder renumbered again is left for 5
+  minutes, doubled each time, 6 hours at most; a folder listed and then missing asks for no new
+  listing before its retry.
 - `internal/service` — the use cases and all authorization, access to mailboxes included; a
   concrete struct, not an interface. Whether anybody signs in is decided here (`external.go`):
   `passwordsInUse` refuses every route that signs in with a password, signs up, recovers or resets
@@ -905,6 +917,11 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
 - **Never `ENABLE QRESYNC` nor ask for `X-GM-*` items.** go-imap v2 drops the connection on any
   response it does not know. The sync track (`condstore` or `uidpoll`) is chosen by `Caps()` at
   run time, never assumed from the provider.
+- **Never expand a server's set of numbers before counting it, and never collect a `FETCH`: walk
+  it.** An `EXPUNGE` that names no message is never sent. An upgrade of go-imap runs
+  `FuzzTheWireReadsAsTheLibraryDoes` first: the wire follows beta.8's grammar function by function.
+- **A panic ends one connection, never the daemon.** Every goroutine and `AfterFunc` that handles one
+  mailbox recovers through `obs.Panicked`.
 - **Always UID.** IMAP commands take `imap.UIDSet`; the dynamic type of the `NumSet` decides between
   UID and sequence number, and getting it wrong deletes the wrong message.
 - **Unilateral data handlers only write to a channel.** They run on the client's read goroutine;
