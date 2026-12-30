@@ -70,6 +70,8 @@ type Manager struct {
 	journal   *events.Journal
 	log       *slog.Logger
 	opts      Options
+	// unreadable are the messages no server's answer can be read about.
+	unreadable *unreadable
 
 	wake chan struct{}
 
@@ -104,15 +106,17 @@ func New(d Deps, o Options) *Manager {
 	if d.Bus != nil {
 		journal = d.Bus.Journal()
 	}
+	o = o.withDefaults()
 	return &Manager{
 		store: d.Store, accounts: d.Accounts, mailboxes: d.Mailboxes, bus: d.Bus, journal: journal,
-		log: log.With("component", "sync"), opts: o.withDefaults(),
-		wake:     make(chan struct{}, 1),
-		workers:  map[string]*worker{},
-		stopping: map[string]chan struct{}{},
-		pending:  map[string]bool{},
-		paused:   map[string]bool{},
-		slots:    map[string]*slot{},
+		log: log.With("component", "sync"), opts: o,
+		unreadable: newUnreadable(o.Now),
+		wake:       make(chan struct{}, 1),
+		workers:    map[string]*worker{},
+		stopping:   map[string]chan struct{}{},
+		pending:    map[string]bool{},
+		paused:     map[string]bool{},
+		slots:      map[string]*slot{},
 
 		indexFollows: d.Store.IndexFollows,
 	}
@@ -293,6 +297,7 @@ func (m *Manager) reconcileAll(ctx context.Context) {
 				m.releaseLocked(id)
 			}
 		}
+		m.unreadable.sweep(func(id string) bool { return eligible[id] || paused[id] })
 	}
 	for id := range m.workers {
 		if !eligible[id] {

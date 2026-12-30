@@ -86,13 +86,14 @@ func (p *pass) backfill(ctx context.Context, f store.Folder) (bool, error) {
 		}
 		remaining = within(sortedUnique(found), f.BackfillFloor, f.BackfillCursor-1)
 	}
+	at := p.placeOf(f)
 	// Newest first.
 	sort.Slice(remaining, func(i, j int) bool { return remaining[i] > remaining[j] })
 	for b := 0; b < o.BackfillSlice && len(remaining) > 0; b++ {
-		n := min(o.BatchSize, len(remaining))
+		n := p.m.unreadable.batch(at, o.BatchSize, len(remaining), func(i int) imap.UID { return remaining[i] })
 		batch := remaining[:n]
 		remaining = remaining[n:]
-		sums, mark, err := p.fetch(ctx, batch)
+		sums, mark, err := p.fetch(ctx, at, batch)
 		if err != nil {
 			return false, err
 		}
@@ -138,7 +139,9 @@ func (p *pass) fetchNew(ctx context.Context, f store.Folder, sel provider.Folder
 	if err != nil {
 		return 0, err
 	}
-	arrived := within(sortedUnique(found), mark+1, 0)
+	// A message that is left out may be the newest there is, found by every
+	// search above the mark until one comes after it: it did not arrive.
+	arrived := p.m.unreadable.readable(p.placeOf(f), within(sortedUnique(found), mark+1, 0))
 	if len(arrived) == 0 {
 		return 0, nil
 	}
@@ -150,12 +153,13 @@ func (p *pass) fetchNew(ctx context.Context, f store.Folder, sel provider.Folder
 // first looks for rows the server moved to a new UID (Exchange reassigns
 // them), so a message it already knows is not announced as new.
 func (p *pass) fetchAndApply(ctx context.Context, f store.Folder, uids []imap.UID, mode store.ApplyMode) error {
+	at := p.placeOf(f)
 	uids = sortedUnique(uids)
 	for len(uids) > 0 {
-		n := min(p.m.opts.BatchSize, len(uids))
+		n := p.m.unreadable.batch(at, p.m.opts.BatchSize, len(uids), func(i int) imap.UID { return uids[i] })
 		batch := uids[:n]
 		uids = uids[n:]
-		sums, mark, err := p.fetch(ctx, batch)
+		sums, mark, err := p.fetch(ctx, at, batch)
 		if err != nil {
 			return err
 		}
@@ -223,12 +227,20 @@ func (p *pass) reclaims(ctx context.Context, f store.Folder, sums []provider.Sum
 // fetch reads summaries for a set of UIDs, and says where the history of
 // actions stood before it asked (store.ActionMark): flags a person's action
 // set after that are newer than the summaries, which must not undo them.
-func (p *pass) fetch(ctx context.Context, uids []imap.UID) ([]provider.Summary, uint64, error) {
+//
+// at is where the UIDs are, and messages that cannot be read are left out of
+// what is asked for (unreadable). A set with one more of them ends the
+// connection, and the next one asks for fewer.
+func (p *pass) fetch(ctx context.Context, at place, uids []imap.UID) ([]provider.Summary, uint64, error) {
+	uids = p.m.unreadable.readable(at, uids)
 	want := make(map[imap.UID]bool, len(uids))
 	for _, u := range uids {
 		want[u] = true
 	}
 	mark := p.m.store.ActionMark()
+	if len(uids) == 0 {
+		return nil, mark, nil
+	}
 	var sums []provider.Summary
 	err := p.s.FetchSummaries(ctx, uidSetOf(uids), 0, func(s provider.Summary) error {
 		if want[s.UID] {
@@ -236,7 +248,7 @@ func (p *pass) fetch(ctx context.Context, uids []imap.UID) ([]provider.Summary, 
 		}
 		return nil
 	})
-	return sums, mark, err
+	return sums, mark, p.asked(at, uids, err)
 }
 
 // progress journals sync.progress when the initial sync has moved, at most

@@ -139,7 +139,7 @@ func (p *pass) applyFlags(ctx context.Context, f store.Folder, ups []provider.Fl
 // the person agreed to have indexed from before: the server is asked which
 // are, with the same SINCE the initial sync used.
 func (p *pass) fetchUnknown(ctx context.Context, f store.Folder, uids []imap.UID) error {
-	if len(uids) == 0 {
+	if uids = p.m.unreadable.readable(p.placeOf(f), uids); len(uids) == 0 {
 		return nil
 	}
 	// The mark may have moved since f was read.
@@ -288,11 +288,12 @@ func (p *pass) resync(ctx context.Context, f store.Folder, sel provider.FolderSt
 	if err != nil {
 		return err
 	}
+	at := place{accountID: p.acct.ID, folderID: f.ID, uidvalidity: sel.UIDValidity}
 	for i := len(uids); i > 0; {
-		lo := max(0, i-p.m.opts.BatchSize)
+		lo := i - p.m.unreadable.batch(at, p.m.opts.BatchSize, i, func(n int) imap.UID { return uids[i-1-n] })
 		batch := uids[lo:i]
 		i = lo
-		sums, mark, err := p.fetch(ctx, batch)
+		sums, mark, err := p.fetch(ctx, at, batch)
 		if err != nil {
 			return err
 		}

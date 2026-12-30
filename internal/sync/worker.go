@@ -200,6 +200,12 @@ func (w *worker) run(ctx context.Context) {
 			log.Info("a login was refused while the account changed; signing in again", "server", provider.ServerReply(err))
 			continue
 		}
+		if errors.Is(err, errNarrowing) {
+			// Not a connection that failed: the next one asks for less, and
+			// what is not to blame comes in as soon as it would have.
+			w.wait(ctx, exponential(w.m.opts.BackoffBase, w.m.opts.BackoffBase, 0))
+			continue
+		}
 		delay := w.retryDelay(err)
 		class := provider.Class(err)
 		now := w.m.opts.Now()
