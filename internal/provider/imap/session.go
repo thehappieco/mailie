@@ -477,9 +477,16 @@ func (s *session) FetchSummaries(ctx context.Context, set imap.UIDSet, changedSi
 		// Drained whatever happens: abandoning a FETCH half-read leaves the
 		// connection out of step with the server and every later command
 		// answers the wrong question. The explicit Close below is the one
-		// whose error matters.
-		//nolint:errcheck // reported by the explicit Close
-		defer func() { _ = cmd.Close() }()
+		// whose error matters. But for a connection that ended in the middle
+		// of a literal: nothing comes after it, and to drain that one is to
+		// read it again (collect).
+		cut := false
+		defer func() {
+			if !cut {
+				//nolint:errcheck // reported by the explicit Close
+				_ = cmd.Close()
+			}
+		}()
 
 		var callbackErr error
 		for {
@@ -487,8 +494,13 @@ func (s *session) FetchSummaries(ctx context.Context, set imap.UIDSet, changedSi
 			if msg == nil {
 				break
 			}
-			buf, err := msg.Collect()
+			buf, err := collect(msg)
 			if err != nil {
+				cut = true
+				<-s.client.Closed()
+				if errors.Is(err, io.ErrUnexpectedEOF) {
+					return s.CloseCause()
+				}
 				return s.classify(err)
 			}
 			if callbackErr != nil {
@@ -1016,6 +1028,52 @@ func (s *session) CloseCause() error {
 // never mark anything read.
 var referencesSection = &imap.FetchItemBodySection{
 	Specifier: imap.PartSpecifierHeader, HeaderFields: []string{"References"}, Peek: true,
+}
+
+// collect reads one message of a FETCH of summaries, as go-imap's own Collect
+// does but for a literal the connection ended in the middle of, which it fails
+// with, io.ErrUnexpectedEOF when it was the end alone. The connection is over
+// then, and nothing more of the command may be read, or closed.
+//
+// go-imap takes such a literal for one that was read, and reads it again to
+// get past it; and its reader, which waited for the first time, goes on with
+// the same buffer meanwhile. What two goroutines leave of one buffer may be
+// anything, an answer that cannot be read among it, and that costs a message
+// (provider.ErrUnreadable).
+func collect(msg *imapclient.FetchMessageData) (*imapclient.FetchMessageBuffer, error) {
+	buf := &imapclient.FetchMessageBuffer{SeqNum: msg.SeqNum}
+	for {
+		switch item := msg.Next().(type) {
+		case nil:
+			return buf, nil
+		case imapclient.FetchItemDataUID:
+			buf.UID = item.UID
+		case imapclient.FetchItemDataModSeq:
+			buf.ModSeq = item.ModSeq
+		case imapclient.FetchItemDataFlags:
+			buf.Flags = item.Flags
+		case imapclient.FetchItemDataEnvelope:
+			buf.Envelope = item.Envelope
+		case imapclient.FetchItemDataInternalDate:
+			buf.InternalDate = item.Time
+		case imapclient.FetchItemDataRFC822Size:
+			buf.RFC822Size = item.Size
+		case imapclient.FetchItemDataBodyStructure:
+			buf.BodyStructure = item.BodyStructure
+		case imapclient.FetchItemDataBodySection:
+			var section []byte
+			if item.Literal != nil {
+				var err error
+				if section, err = io.ReadAll(item.Literal); err != nil {
+					return nil, err
+				}
+				if int64(len(section)) < item.Literal.Size() {
+					return nil, io.ErrUnexpectedEOF
+				}
+			}
+			buf.BodySection = append(buf.BodySection, imapclient.FetchBodySectionBuffer{Section: item.Section, Bytes: section})
+		}
+	}
 }
 
 // summaryFrom flattens what a FETCH returned.
