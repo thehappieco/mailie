@@ -169,9 +169,7 @@ func normalize(sum provider.Summary, now time.Time) meta {
 		m.subject = env.Subject
 		from, to, cc = addresses(env.From), addresses(env.To), addresses(env.Cc)
 		bcc, replyTo = addresses(env.Bcc), addresses(env.ReplyTo)
-		if !env.Date.IsZero() {
-			m.date = env.Date.Unix()
-		}
+		m.date = UsableDate(env.Date.Unix())
 	}
 	refs := make([]string, 0, len(sum.References))
 	for _, id := range sum.References {
@@ -193,7 +191,9 @@ func normalize(sum provider.Summary, now time.Time) meta {
 	switch {
 	case !sum.InternalDate.IsZero():
 		m.internalDate = sum.InternalDate.Unix()
-	case m.date != 0:
+	case m.date != 0 && m.date <= now.Unix():
+		// Not one ahead of now: the listing is ordered by it, and the message
+		// would stay above everybody else's until then.
 		m.internalDate = m.date
 	default:
 		m.internalDate = now.Unix()
@@ -206,6 +206,20 @@ func normalize(sum provider.Summary, now time.Time) meta {
 	}
 	m.groupKey = GroupKey(m.messageID, m.subject, m.fromAddr, m.internalDate)
 	return m
+}
+
+// lastDate is the end of the year 9999, the last one a date is written with.
+const lastDate = 253402300799
+
+// UsableDate is a date in unix seconds as an answer gives it: itself, or 0 for
+// one before 1970 or after the year 9999, which counts as none. Whoever wrote a
+// message chose its date, and one that a page or a tool cannot write or read
+// would take the message out of its list, or the whole list with it.
+func UsableDate(seconds int64) int64 {
+	if seconds < 0 || seconds > lastDate {
+		return 0
+	}
+	return seconds
 }
 
 func addresses(in []imap.Address) []provider.Address {
@@ -583,7 +597,7 @@ func (s *Store) ApplySummaries(ctx context.Context, tx *sql.Tx, b SummaryBatch) 
 		if isNew {
 			err = announce(events.TypeMessageNew, MessageNew{
 				AccountID: b.AccountID, MessageID: id, FolderID: folder.ID, FolderRole: string(folder.Role),
-				Subject: m.subject, From: m.from, InternalDate: m.internalDate,
+				Subject: m.subject, From: m.from, InternalDate: UsableDate(m.internalDate),
 				FirstCopy: groupLive == 0, FirstInboxCopy: firstInbox,
 			})
 		} else {

@@ -941,7 +941,7 @@ func presentSummary(r store.MessageRow, copies int) MessageSummary {
 	return MessageSummary{
 		ID: r.ID, AccountID: r.AccountID, FolderID: r.FolderID, FolderRole: string(r.FolderRole),
 		FolderName: r.FolderDisplayName, Subject: r.Subject, From: presentAddresses(r.From), To: presentAddresses(r.To),
-		Date: r.Date, InternalDate: r.InternalDate, Size: r.Size,
+		Date: store.UsableDate(r.Date), InternalDate: store.UsableDate(r.InternalDate), Size: r.Size,
 		Seen: r.Seen, Flagged: r.Flagged, Answered: r.Answered, Draft: r.Draft, HasAttachments: r.HasAttachments,
 		Copies: copies,
 	}

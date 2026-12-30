@@ -630,6 +630,70 @@ func TestSearchContinuesFromItsCursor(t *testing.T) {
 	}
 }
 
+// Whoever writes a message chooses its Date header. None takes the message out
+// of its list, puts it above the ones that came after it, or gives an answer
+// that a page or a tool cannot read.
+func TestNoDateASenderWritesHidesAMessageOrBreaksItsList(t *testing.T) {
+	m := newMailFixture(t)
+	id, box := m.fakeAccount(t, service.Principal{}, "ana@example.org")
+	received := time.Unix(1_790_000_000, 0)
+	west := time.FixedZone("", -12*3600)
+	dates := map[string]time.Time{
+		"the year 10000 once its zone is applied": time.Date(9999, 12, 31, 23, 0, 0, 0, west),
+		"the last second of the year 9999":        time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		"the year 0":                              time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC),
+		"before the year 0 in its zone":           time.Date(0, 1, 1, 0, 0, 0, 0, time.FixedZone("", 12*3600)),
+		"1969":                                    time.Date(1969, 7, 20, 20, 17, 0, 0, time.UTC),
+		"an hour before 1970":                     time.Date(1970, 1, 1, 0, 0, 0, 0, time.FixedZone("", 3600)),
+		"the year 2999":                           time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	for name, date := range dates {
+		box.Deliver("INBOX", providertest.FakeMessage{Subject: name, From: "bea@example.org", Date: date, InternalDate: received})
+	}
+	box.Deliver("INBOX", providertest.FakeMessage{Subject: "after them all", From: "bea@example.org", InternalDate: received.Add(time.Hour)})
+	box.CreateFolder("Drafts", imap.MailboxAttrDrafts)
+	box.Deliver("Drafts", providertest.FakeMessage{Subject: "a draft of 1969", From: "bea@example.org", Date: time.Unix(-3600, 0), InternalDate: received})
+	// What a server says it received before 1970 is no better.
+	box.Deliver("INBOX", providertest.FakeMessage{Subject: "received in 1969", From: "bea@example.org", InternalDate: time.Unix(-3600, 0)})
+	m.index(t, id, box)
+
+	var drafts int64
+	if err := m.db.Reader().QueryRowContext(t.Context(), `SELECT id FROM folders WHERE account_id = ? AND name = 'Drafts'`, id).Scan(&drafts); err != nil {
+		t.Fatal(err)
+	}
+	page, err := m.svc.SearchMessages(t.Context(), reader(), service.SearchRequest{FolderID: drafts})
+	if err != nil || len(page.Messages) != 1 || page.Messages[0].Date != 0 {
+		t.Fatalf("the drafts are %+v, %v", page.Messages, err)
+	}
+	for what, req := range map[string]service.SearchRequest{"the list": {}, "a search": {From: "bea"}, "a page of two": {Limit: 2}} {
+		var listed []service.MessageSummary
+		for {
+			page, err := m.svc.SearchMessages(t.Context(), reader(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed = append(listed, page.Messages...)
+			if req.Cursor = page.NextCursor; req.Cursor == "" {
+				break
+			}
+		}
+		if len(listed) != len(dates)+3 || listed[0].Subject != "after them all" {
+			t.Fatalf("%s has %d messages, the first %q, want all %d and the newest first", what, len(listed), listed[0].Subject, len(dates)+3)
+		}
+		for _, msg := range listed {
+			one, err := m.svc.GetMessage(t.Context(), reader(), service.GetMessageRequest{ID: msg.ID})
+			if err != nil {
+				t.Fatalf("%s: %v", msg.Subject, err)
+			}
+			for where, at := range map[string]int64{"date": msg.Date, "internal_date": msg.InternalDate, "date, read alone": one.Date} {
+				if at < 0 || time.Unix(at, 0).UTC().Year() > 9999 {
+					t.Errorf("%s: %s says %d for its %s", what, msg.Subject, at, where)
+				}
+			}
+		}
+	}
+}
+
 func TestAttachmentsAreServedAsFilesABrowserWillNotRun(t *testing.T) {
 	// The sender chose each part's type and name. A type a browser would
 	// run or render actively is served as application/octet-stream, and a
