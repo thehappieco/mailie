@@ -82,7 +82,8 @@ export function anyOf(words: readonly string[]): string {
 
 /** initials is what an avatar shows when there is no picture: two letters at most. */
 export function initials(name: string): string {
-  const words = name.replace(/@.*$/, '').split(/[\s._-]+/).filter(Boolean)
+  const at = name.indexOf('@')
+  const words = (at < 0 ? name : name.slice(0, at)).split(/[\s._-]+/).filter(Boolean)
   const letters = words.length > 1 ? [words[0]!, words[words.length - 1]!] : words.slice(0, 1)
   const result = letters.map(word => [...word][0] ?? '').join('').toLocaleUpperCase(intlLocale())
   return result || '?'
