@@ -235,7 +235,11 @@ func (p *pass) diff(ctx context.Context, f store.Folder, st *folderSched) error 
 		st.confirmAt = time.Time{}
 		st.nextDiff = now.Add(p.diffInterval(f))
 	}
-	return p.fetchUnknown(ctx, f, res.Missing)
+	if err := p.fetchUnknown(ctx, f, res.Missing); err != nil {
+		return err
+	}
+	p.m.unreadable.compared(p.acct.ID, f.ID)
+	return nil
 }
 
 // resync follows a folder whose UIDVALIDITY changed — Exchange does this

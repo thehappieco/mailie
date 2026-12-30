@@ -68,9 +68,9 @@ type hunt struct {
 	// free is that the connections this hunt ends count as no failure
 	// (huntsAnHour).
 	free bool
-	// compare is that the next connection compares the folder soon: what a
-	// comparison found missing, and could not read, no search for new mail
-	// finds again.
+	// compare is that a connection compares the folder soon after it opens,
+	// until one has: what a comparison found missing, and could not read, no
+	// search for new mail finds again.
 	compare bool
 	// skipped are the messages left out for good.
 	skipped map[imap.UID]bool
@@ -202,17 +202,23 @@ func (u *unreadable) freeLocked(accountID string) bool {
 	return true
 }
 
-// takeCompare reports, once, whether a folder is to be compared soon.
-func (u *unreadable) takeCompare(accountID string, folderID int64) bool {
+// compareSoon reports whether a folder is to be compared soon. It is so for each
+// connection until a comparison is done (compared): one that is dropped first
+// owes it to the next.
+func (u *unreadable) compareSoon(accountID string, folderID int64) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	mailbox := u.mailboxes[accountID]
-	if mailbox == nil || mailbox.folders[folderID] == nil {
-		return false
+	return mailbox != nil && mailbox.folders[folderID] != nil && mailbox.folders[folderID].compare
+}
+
+// compared notes that a folder was compared, and what was missing came in.
+func (u *unreadable) compared(accountID string, folderID int64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if mailbox := u.mailboxes[accountID]; mailbox != nil && mailbox.folders[folderID] != nil {
+		mailbox.folders[folderID].compare = false
 	}
-	compare := mailbox.folders[folderID].compare
-	mailbox.folders[folderID].compare = false
-	return compare
 }
 
 // sweep forgets every mailbox but the ones keep names.

@@ -82,9 +82,9 @@ func (p *pass) schedOf(id int64) *folderSched {
 	st := p.sched[id]
 	if st == nil {
 		st = &folderSched{}
-		if p.m.unreadable.takeCompare(p.acct.ID, id) {
-			// The last connection ended over a message of this folder that
-			// cannot be read, and the ones beside it are still to come in.
+		if p.m.unreadable.compareSoon(p.acct.ID, id) {
+			// A connection ended over a message of this folder that cannot be
+			// read, and the ones beside it may still have to come in.
 			// If it was a comparison that found them missing, the rows it
 			// found gone a moment ago keep their time to be confirmed.
 			st.confirmAt = p.now().Add(p.m.opts.ConfirmDiffDelay)

@@ -265,6 +265,39 @@ func TestAComparisonThatEndedOverAnUnreadableMessageDeletesNoRowSooner(t *testin
 	}
 }
 
+func TestAComparisonOwedAfterAnUnreadableMessageOutlivesTheNextConnection(t *testing.T) {
+	// A comparison found four messages missing, and the connection ended over
+	// one of them. The next one is dropped before it is time to compare again,
+	// as any connection may be: the other three still come in then, and not at
+	// the comparison of an hour later.
+	h := newHarness(t, setup{caps: providertest.GmailCaps(), opts: syncengine.Options{ConfirmDiffDelay: time.Second}})
+	h.box.CreateFolder("Receipts")
+	for i := range 10 {
+		h.box.Deliver("Receipts", mail(fmt.Sprintf("m%d", i), time.Now().Add(-time.Duration(10-i)*time.Hour)))
+	}
+	a := badAnswers(t, h)
+	h.live()
+	h.exec(`DELETE FROM messages WHERE uid BETWEEN 3 AND 6`)
+	a.about("Receipts", 4)
+	h.box.Expunge("Receipts", 10)
+	h.triggered()
+	h.waitFor("the comparison to end the connection", 10*time.Second, func() bool { return len(a.broken()) >= 1 })
+	for i := range 2 {
+		// A pass of the next connection's, and then its end.
+		h.box.Deliver("Receipts", mail(fmt.Sprintf("later%d", i), time.Now()))
+		h.triggered()
+		h.waitFor("the next connection's pass", 10*time.Second, func() bool {
+			return h.count(`SELECT count(*) FROM messages WHERE uid = ?`, 11+i) == 1
+		})
+		opened := h.box.Opens(provider.RoleSync)
+		h.box.KillSessions(provider.RoleSync)
+		h.waitFor("another connection", 10*time.Second, func() bool { return h.box.Opens(provider.RoleSync) > opened })
+	}
+	h.waitFor("the readable ones among the missing", 15*time.Second, func() bool {
+		return h.count(`SELECT count(*) FROM messages WHERE uid BETWEEN 3 AND 6`) == 3
+	})
+}
+
 func TestTheHalvingGoesOnOverNewConnections(t *testing.T) {
 	// Half as many each time, never twice over one connection, and the mail
 	// around the one that cannot be read still in whole batches.
