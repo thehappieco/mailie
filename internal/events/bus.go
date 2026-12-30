@@ -2,8 +2,12 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
+
+	"github.com/thehappieco/mailie/internal/obs"
 )
 
 // Filter narrows a subscription. A zero Filter matches everything.
@@ -262,11 +266,25 @@ func (s *Subscription) notify() {
 	}
 }
 
+// errPanicked is a stream a panic ended, which the log says by its type and
+// stack.
+var errPanicked = errors.New("events: the subscription ended in a panic")
+
 // run reads the journal from the cursor now and every time the bus wakes it,
 // until the subscription is closed or a read fails.
 func (s *Subscription) run(ctx context.Context) {
 	defer close(s.exited)
 	defer close(s.ch)
+	defer func() {
+		if p := recover(); p != nil {
+			// A filter is the subscriber's own code. The stream ends, as it
+			// does when the journal cannot be read, and nobody else's does.
+			obs.Panicked(slog.Default(), "an event subscription panicked", p, "subscription", s.id)
+			s.mu.Lock()
+			s.err = errPanicked
+			s.mu.Unlock()
+		}
+	}()
 	for {
 		if err := s.catchUp(ctx); err != nil {
 			if ctx.Err() == nil {

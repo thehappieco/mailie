@@ -32,6 +32,7 @@ import (
 
 	"github.com/thehappieco/mailie/internal/account"
 	"github.com/thehappieco/mailie/internal/events"
+	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/service"
 	"github.com/thehappieco/mailie/internal/store"
@@ -320,17 +321,22 @@ func (m *Manager) startLocked(ctx context.Context, id string) {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		defer func() {
+			if p := recover(); p != nil {
+				obs.Panicked(m.log, "an account's sync panicked; it starts again at the next check", p, "account", id)
+			}
+			m.mu.Lock()
+			if m.stopping[id] == w.done {
+				delete(m.stopping, id)
+			}
+			if m.workers[id] == w {
+				// It ended without being told to — a context ending does
+				// that, or a panic — so it is not running any more.
+				delete(m.workers, id)
+			}
+			m.mu.Unlock()
+		}()
 		w.run(w.ctx)
-		m.mu.Lock()
-		if m.stopping[id] == w.done {
-			delete(m.stopping, id)
-		}
-		if m.workers[id] == w {
-			// It ended without being told to — only a context ending does
-			// that — so it is not running any more.
-			delete(m.workers, id)
-		}
-		m.mu.Unlock()
 	}()
 	m.log.Info("account sync started", "account", id)
 }
@@ -360,6 +366,11 @@ func (m *Manager) releaseLocked(id string) {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		defer func() {
+			if p := recover(); p != nil {
+				obs.Panicked(m.log, "logging out a paused account's connection panicked", p, "account", id)
+			}
+		}()
 		m.closeInteractive(id)
 	}()
 }

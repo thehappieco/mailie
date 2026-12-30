@@ -826,6 +826,29 @@ func TestAnAllowFunctionFiltersTheReplayAndTheLiveStream(t *testing.T) {
 	}
 }
 
+func TestAFilterThatPanicsEndsItsOwnStreamAndNoOther(t *testing.T) {
+	ctx := t.Context()
+	b, j, s := newBus(t)
+	broken, err := b.Subscribe(ctx, 0, events.Filter{Allow: func(events.Event) bool { panic("a bug in a filter") }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := b.Subscribe(ctx, 0, events.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	commit(t, s, j, b, mustEvent(t, events.TypeMessageNew, "acc_1", nil))
+	if ev, open := <-broken.Events(); open {
+		t.Errorf("the broken stream delivered %s", ev.Type)
+	}
+	if broken.Err() == nil {
+		t.Error("the broken stream does not say why it ended")
+	}
+	broken.Close()
+	drain(t, other, 1)
+}
+
 func TestAWakeDeliversWhatWasJournaledFarFromWhoeverCommittedIt(t *testing.T) {
 	// The write that journals and the caller that commits it are often not
 	// the same code: the caller knows only that something may have been.

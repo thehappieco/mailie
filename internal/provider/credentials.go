@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"io"
+	"log/slog"
 	"syscall"
 )
 
@@ -70,6 +71,10 @@ type Config struct {
 	// carries the XOAUTH2 line, which is a live bearer token, so configuration
 	// refuses it outside development.
 	DebugWriter io.Writer
+	// Log is where a connection says what it ended for and nobody else may
+	// see: a bound its server went past, a panic of its own. It names the
+	// account already. Nil is the default logger.
+	Log *slog.Logger
 	// AllowInsecureAuth permits authenticating over an unencrypted
 	// connection. Tests only: the in-process server speaks plain TCP.
 	AllowInsecureAuth bool

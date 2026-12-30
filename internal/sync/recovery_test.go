@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -60,7 +61,8 @@ func TestAFolderThatFailsNeverStopsTheOthers(t *testing.T) {
 }
 
 func TestAPanicInAPassIsRecoveredAndTheAccountReconnects(t *testing.T) {
-	h := newHarness(t, setup{caps: providertest.GmailCaps()})
+	logs := &logText{}
+	h := newHarness(t, setup{caps: providertest.GmailCaps(), log: slog.New(slog.NewTextHandler(logs, nil))})
 	for i := range 5 {
 		h.box.Deliver("INBOX", mail(fmt.Sprintf("m%d", i), time.Now().Add(-time.Hour)))
 	}
@@ -72,7 +74,7 @@ func TestAPanicInAPassIsRecoveredAndTheAccountReconnects(t *testing.T) {
 		boom := false
 		once.Do(func() { boom = true })
 		if boom {
-			panic("a bug somewhere under a pass")
+			panic("the words of a server")
 		}
 		return nil
 	})
@@ -83,6 +85,42 @@ func TestAPanicInAPassIsRecoveredAndTheAccountReconnects(t *testing.T) {
 	}
 	if n := h.box.Opens(provider.RoleSync); n < 2 {
 		t.Errorf("%d sync connections: the panic did not become a reconnection", n)
+	}
+	// Said by its type and where it was, never by its text, which may hold
+	// what a server wrote.
+	said := logs.String()
+	if !strings.Contains(said, "panic_type=string") || !strings.Contains(said, "FetchSummaries") {
+		t.Errorf("the log does not say what panicked, or where:\n%s", said)
+	}
+	if strings.Contains(said, "the words of a server") {
+		t.Errorf("the log repeats the panic's text:\n%s", said)
+	}
+}
+
+func TestAPanicOfTheIdleConnectionLeavesTheAccountSyncing(t *testing.T) {
+	logs := &logText{}
+	h := newHarness(t, setup{caps: providertest.GmailCaps(), log: slog.New(slog.NewTextHandler(logs, nil))})
+	h.box.Deliver("INBOX", mail("a", time.Now().Add(-time.Hour)))
+	var once sync.Once
+	h.box.OnCall(func(_ context.Context, c providertest.Call) error {
+		if c.Method != providertest.MethodIdle {
+			return nil
+		}
+		boom := false
+		once.Do(func() { boom = true })
+		if boom {
+			panic("the words of a server")
+		}
+		return nil
+	})
+	h.start()
+	h.waitLive()
+	h.waitFor("the idle connection to come back", 5*time.Second, func() bool { return h.box.OpenSessions(provider.RoleIdle) == 1 })
+	if n := h.box.Opens(provider.RoleSync); n != 1 {
+		t.Errorf("%d sync connections: the idle one's panic cost the account its own", n)
+	}
+	if said := logs.String(); !strings.Contains(said, "panic_type=string") || strings.Contains(said, "the words of a server") {
+		t.Errorf("the log should name the panic by its type alone:\n%s", said)
 	}
 }
 

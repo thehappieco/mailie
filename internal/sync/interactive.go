@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/thehappieco/mailie/internal/account"
+	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/service"
 )
@@ -198,6 +199,13 @@ func (s *slot) expire() {
 		return
 	}
 	defer func() { <-s.sem }()
+	defer func() {
+		if p := recover(); p != nil {
+			// Whatever is left of the connection is not used again.
+			s.sess = nil
+			obs.Panicked(s.m.log, "logging out an idle connection panicked", p, "account", s.id)
+		}
+	}()
 	s.timer = nil
 	s.drop()
 }

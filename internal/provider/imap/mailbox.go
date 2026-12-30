@@ -94,17 +94,13 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 		spool:    m.cfg.SpoolDir,
 		password: !m.cfg.Credentials.UsesOAuth(),
 		events:   events,
+		log:      m.cfg.Log,
 	}
 
 	options := &imapclient.Options{
-		TLSConfig: m.tlsConfig(),
 		// Without this, a subject encoded in anything but UTF-8 arrives as
 		// mojibake and stays that way in the index.
 		WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader},
-		// Control runs on the resolved address, so a host that passed the
-		// check when the account was added and resolves somewhere private now
-		// is still refused.
-		Dialer: &net.Dialer{Timeout: dialTimeout, Control: m.cfg.DialControl},
 	}
 	if m.cfg.DebugWriter != nil {
 		sess.trace = &trace{to: m.cfg.DebugWriter}
@@ -114,10 +110,11 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 		options.UnilateralDataHandler = sess.unilateralHandler()
 	}
 
-	client, err := m.dial(ctx, options)
+	conn, err := m.dial(ctx)
 	if err != nil {
 		return nil, classify(err, nil)
 	}
+	client := imapclient.New(conn, options)
 	sess.client = client
 
 	// Nobody else holds this connection yet, so a caller that gives up has
@@ -125,6 +122,7 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 	// run would do for a connection other callers share. It is also what
 	// ends the CAPABILITY go-imap sends on its own.
 	stop := context.AfterFunc(ctx, func() {
+		defer sess.recovered("closing a connection nobody waits for")
 		//nolint:errcheck // the end of the context is what gets reported
 		_ = client.Close()
 	})
@@ -213,36 +211,28 @@ func (m *Mailbox) tlsConfig() *tls.Config {
 	return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 }
 
-func (m *Mailbox) dial(ctx context.Context, options *imapclient.Options) (*imapclient.Client, error) {
-	type result struct {
-		client *imapclient.Client
-		err    error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		if m.cfg.AllowInsecureAuth {
-			// Tests only: the in-process server speaks plain TCP.
-			client, err := imapclient.DialInsecure(m.cfg.IMAPAddr, options)
-			ch <- result{client, err}
-			return
+// dial connects, and stops with ctx: the resolution, the connection and the
+// TLS handshake alike, on no goroutine of its own. The library dials the same
+// way, but takes no context.
+func (m *Mailbox) dial(ctx context.Context) (net.Conn, error) {
+	// Control runs on the resolved address, so a host that passed the check
+	// when the account was added and resolves somewhere private now is still
+	// refused.
+	dialer := &net.Dialer{Timeout: dialTimeout, Control: m.cfg.DialControl}
+	dial := dialer.DialContext
+	// Tests only: the in-process server speaks plain TCP.
+	if !m.cfg.AllowInsecureAuth {
+		config := m.tlsConfig().Clone()
+		if config.NextProtos == nil {
+			config.NextProtos = []string{"imap"}
 		}
-		client, err := imapclient.DialTLS(m.cfg.IMAPAddr, options)
-		ch <- result{client, err}
-	}()
-
-	select {
-	case r := <-ch:
-		return r.client, r.err
-	case <-ctx.Done():
-		// The dial goroutine will finish and close whatever it opened.
-		go func() {
-			//nolint:errcheck // cleaning up a dial nobody is waiting for
-			if r := <-ch; r.client != nil {
-				_ = r.client.Close()
-			}
-		}()
+		dial = (&tls.Dialer{NetDialer: dialer, Config: config}).DialContext
+	}
+	conn, err := dial(ctx, "tcp", m.cfg.IMAPAddr)
+	if err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	return conn, err
 }
 
 func (m *Mailbox) authenticate(ctx context.Context, sess *session, forceRefresh bool) error {
@@ -351,7 +341,8 @@ func (s *session) unilateralHandler() *imapclient.UnilateralDataHandler {
 		Fetch: func(msg *imapclient.FetchMessageData) {
 			// This one is invoked in its own goroutine, unlike the two above,
 			// and it carries a stream that must be drained before the client
-			// can move on.
+			// can move on. It may still run once the session is closed.
+			defer s.recovered("reading what an idle connection heard")
 			if _, err := msg.Collect(); err != nil {
 				return
 			}
@@ -361,6 +352,11 @@ func (s *session) unilateralHandler() *imapclient.UnilateralDataHandler {
 }
 
 func (s *session) push(ev provider.IdleEvent) {
+	s.eventsMu.Lock()
+	defer s.eventsMu.Unlock()
+	if s.eventsOver {
+		return
+	}
 	select {
 	case s.events <- ev:
 	default:

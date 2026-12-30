@@ -18,6 +18,7 @@ import (
 	"golang.org/x/oauth2/google"
 	"golang.org/x/oauth2/microsoft"
 
+	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/store"
 )
@@ -548,8 +549,15 @@ func listenLoopback(kind provider.Kind, path, state string, log *slog.Logger) (*
 
 	// Serve always ends with an error, and the only one that can happen here
 	// is the shutdown this flow asked for.
-	//nolint:errcheck // shutdown is the expected end
-	go func() { _ = s.server.Serve(listener) }()
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				obs.Panicked(log, "an authorization's listener panicked", p)
+			}
+		}()
+		//nolint:errcheck // shutdown is the expected end
+		_ = s.server.Serve(listener)
+	}()
 	return s, nil
 }
 

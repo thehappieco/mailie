@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime/debug"
 	"time"
 
+	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
 )
 
@@ -77,10 +77,9 @@ func permanentForIdle(err error) bool {
 // whether it got as far as idling, which resets the backoff.
 func (w *worker) idleConnection(ctx context.Context, mb provider.Mailbox) (up bool, err error) {
 	defer func() {
-		if r := recover(); r != nil {
-			w.m.log.Error("the idle loop panicked; reconnecting", "account", w.id, "panic", fmt.Sprint(r),
-				"stack", string(debug.Stack()))
-			err = fmt.Errorf("sync: idle panic: %v", r)
+		if p := recover(); p != nil {
+			obs.Panicked(w.m.log, "the idle loop panicked; reconnecting", p, "account", w.id)
+			err = errPanicked
 		}
 	}()
 	o := w.m.opts
@@ -190,7 +189,15 @@ func (w *worker) idleWait(ctx context.Context, sess provider.Session, renew time
 // shutdown, forever.
 func (w *worker) stopIdle(handle provider.IdleHandle, sess provider.Session) error {
 	done := make(chan error, 1)
-	go func() { done <- handle.Stop() }()
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				obs.Panicked(w.m.log, "ending an IDLE panicked; reconnecting", p, "account", w.id)
+				done <- errPanicked
+			}
+		}()
+		done <- handle.Stop()
+	}()
 	t := time.NewTimer(w.m.opts.IdleStopTimeout)
 	defer t.Stop()
 	select {

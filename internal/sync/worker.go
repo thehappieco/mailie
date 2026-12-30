@@ -3,15 +3,14 @@ package sync
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/thehappieco/mailie/internal/account"
+	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/store"
 )
@@ -307,16 +306,20 @@ func exponential(base, limit time.Duration, n int) time.Duration {
 	return max(d+jitter, time.Millisecond)
 }
 
+// errPanicked is a connection a panic of this side ended. What panicked is in
+// the log, by its type and stack (obs.Panicked): its text may hold a server's
+// words, and this error is logged and classed as any other.
+var errPanicked = errors.New("sync: a connection ended in a panic")
+
 // connected runs one sync connection from dial to failure. A panic is caught
 // and becomes an error: one account's bug must not take the daemon down,
 // and a reconnection is the right answer to not knowing what state a
 // connection was left in.
 func (w *worker) connected(ctx context.Context) (err error) {
 	defer func() {
-		if r := recover(); r != nil {
-			w.m.log.Error("account sync panicked; reconnecting", "account", w.id, "panic", fmt.Sprint(r),
-				"stack", string(debug.Stack()))
-			err = fmt.Errorf("sync: panic: %v", r)
+		if p := recover(); p != nil {
+			obs.Panicked(w.m.log, "account sync panicked; reconnecting", p, "account", w.id)
+			err = errPanicked
 		}
 	}()
 	// A nudge asks for a fresh start, and this is one.
@@ -373,6 +376,11 @@ func (w *worker) connected(ctx context.Context) (err error) {
 	if caps.Idle {
 		go func() {
 			defer close(idleDone)
+			defer func() {
+				if p := recover(); p != nil {
+					obs.Panicked(w.m.log, "watching the inbox panicked; it is polled instead", p, "account", w.id)
+				}
+			}()
 			w.idleLoop(idleCtx, mb)
 		}()
 	} else {

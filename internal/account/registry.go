@@ -22,6 +22,7 @@ import (
 
 	"github.com/thehappieco/mailie/internal/events"
 	"github.com/thehappieco/mailie/internal/netguard"
+	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
 	imapprovider "github.com/thehappieco/mailie/internal/provider/imap"
 	"github.com/thehappieco/mailie/internal/store"
@@ -1074,6 +1075,10 @@ func (r *Registry) awaitDevice(ctx context.Context, accountID, state string, con
 	}
 }
 
+// errPanicked is an attempt a panic of this side ended, which the log says by
+// its type and stack (obs.Panicked).
+var errPanicked = errors.New("account: the attempt ended in a panic")
+
 // launch runs an attempt the daemon completes by itself, on a context of the
 // daemon's that ends after wait, and registers it so it can be stopped.
 //
@@ -1112,6 +1117,12 @@ func (r *Registry) launch(accountID, state string, wait time.Duration, run func(
 			}
 			r.mu.Unlock()
 			close(w.done)
+		}()
+		defer func() {
+			if p := recover(); p != nil {
+				obs.Panicked(r.log, "an authorization panicked", p, "account", accountID)
+				r.fail(ctx, accountID, state, errPanicked)
+			}
 		}()
 		run(ctx)
 	}()
@@ -1777,6 +1788,7 @@ func (r *Registry) providerConfig(a Account, creds provider.Credentials) provide
 		Credentials:       creds,
 		SpoolDir:          r.spoolDir,
 		DebugWriter:       r.debug,
+		Log:               r.log.With("account", a.ID),
 		AllowInsecureAuth: r.insecure,
 		DialControl:       r.dialControl(),
 	}

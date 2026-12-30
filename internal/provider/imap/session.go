@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -38,6 +39,7 @@ import (
 	gomail "github.com/emersion/go-message/mail"
 	"github.com/emersion/go-message/textproto"
 
+	"github.com/thehappieco/mailie/internal/obs"
 	"github.com/thehappieco/mailie/internal/provider"
 )
 
@@ -78,6 +80,14 @@ type session struct {
 
 	events   chan provider.IdleEvent
 	overflow atomic.Bool
+	// eventsOver is the channel closed. What feeds it runs on goroutines of
+	// the client's, which a session that closes does not wait for (push).
+	eventsMu   sync.Mutex
+	eventsOver bool
+
+	// log is where the connection says what nobody it returns to would, nil
+	// for the default logger (logger).
+	log *slog.Logger
 
 	// trace is this connection's raw protocol trace, nil when it has none.
 	trace *trace
@@ -162,6 +172,7 @@ func (s *session) runCommand(ctx context.Context, timeout time.Duration, write b
 	done := make(chan struct{})
 	var timedOut atomic.Bool
 	timer := time.AfterFunc(timeout, func() {
+		defer s.recovered("closing a connection that did not answer")
 		select {
 		case <-done:
 		default:
@@ -227,7 +238,14 @@ func (s *session) runCommand(ctx context.Context, timeout time.Duration, write b
 func (s *session) runOpening(ctx context.Context, fn func() error) error {
 	return s.run(ctx, opTimeout, func() error {
 		done := make(chan error, 1)
-		go func() { done <- fn() }()
+		go func() {
+			defer func() {
+				if p := recover(); p != nil {
+					done <- s.panicked("opening a connection", p)
+				}
+			}()
+			done <- fn()
+		}()
 		select {
 		case err := <-done:
 			return err
@@ -960,6 +978,7 @@ func (s *session) Close() error {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
+				defer s.recovered("logging out")
 				// A courtesy. A server that will not answer must not hold up
 				// a shutdown, which is what the timeout below is for.
 				//nolint:errcheck // best-effort politeness
@@ -974,10 +993,48 @@ func (s *session) Close() error {
 		if err != nil && errors.Is(err, net.ErrClosed) {
 			err = nil
 		}
+		s.eventsMu.Lock()
+		s.eventsOver = true
 		close(s.events)
+		s.eventsMu.Unlock()
 	})
 	return err
 }
+
+// logger is where this connection logs: with its account, and its role.
+func (s *session) logger() *slog.Logger {
+	log := s.log
+	if log == nil {
+		log = slog.Default()
+	}
+	return log.With("role", string(s.role))
+}
+
+// recovered is what every goroutine and timer of a connection defers. A panic
+// there would otherwise end the daemon and every other account's connection
+// with it: it is said in the log, by its type and stack (obs.Panicked), and
+// the connection ends, since nobody knows what state it was left in.
+func (s *session) recovered(doing string) {
+	if p := recover(); p != nil {
+		s.panicked(doing, p)
+	}
+}
+
+// panicked is recovered with the panic in hand, for a goroutine somebody
+// waits on, and what that somebody is told.
+func (s *session) panicked(doing string, p any) error {
+	obs.Panicked(s.logger(), "a connection panicked and is ended", p, "doing", doing)
+	s.closedHere(errPanicked)
+	// On a goroutine of its own: Close waits for the client's reader, which
+	// may be waiting for this one.
+	//nolint:errcheck // the panic is what gets reported
+	go func() { _ = s.client.Close() }()
+	return errPanicked
+}
+
+// errPanicked is a connection a panic of this side ended.
+var errPanicked = wrap(provider.ErrConnClosed, errors.New("imap: a panic ended the connection"),
+	"the connection ended in a panic")
 
 func (s *session) Closed() <-chan struct{} { return s.client.Closed() }
 
