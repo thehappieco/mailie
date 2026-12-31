@@ -181,11 +181,9 @@ func TestAnAnswerNoServerGivesEndsItsConnectionAndIsSaidOnce(t *testing.T) {
 		"an answer of a type there is none of":   "* VANISHED (EARLIER) 1:9\r\n",
 		"a code that goes past its line":         "* OK [X-MORE \r\n] " + secret + "\r\n",
 		"a line that is none":                    secret + "\r\n",
-		"more than anybody asked":                strings.Repeat("* OK "+strings.Repeat("x", 1<<20)+"\r\n", 17),
 		"a body longer than all that":            "* 1 FETCH (BODY[] {17000000}\r\n" + strings.Repeat("x", 17_000_000) + ")\r\n",
 		"a structure nested past any there is":   "* 1 FETCH (BODY " + strings.Repeat("(", 300) + secret + ")\r\n",
 		"a number longer than any there is":      "* 99999999999 EXISTS\r\n",
-		"a list that never ends":                 "* 1 FETCH (FLAGS (" + strings.Repeat("a ", 9_000_000) + "))\r\n",
 		"a text longer than any, only announced": "* 1 FETCH (BODY[] {9000000000}\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -201,6 +199,40 @@ func TestAnAnswerNoServerGivesEndsItsConnectionAndIsSaidOnce(t *testing.T) {
 				t.Errorf("a server's words are repeated: %s, %v", said.String(), err)
 			}
 		})
+	}
+}
+
+func TestAServerIsHeardOnlySoLongUnasked(t *testing.T) {
+	for name, answer := range map[string]string{
+		"in many lines": strings.Repeat("* OK "+strings.Repeat("x", 1<<10)+"\r\n", 1<<9),
+		"in one line":   "* 1 FETCH (FLAGS (" + strings.Repeat("a ", 1<<18) + "a))\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Most of it was said before: to read all of it takes longer under the
+			// race detector than a NOOP is waited for, and nothing is different there.
+			sess := piped(t, func(w *wire) { w.noise = maxNoise - 1<<18 }, func(conn net.Conn, tag string) {
+				_, _ = io.WriteString(conn, answer+tag+" OK done\r\n")
+			})
+			var said bytes.Buffer
+			sess.log = obs.NewLoggerTo(&said, "info", "text")
+			refusedAnswer(t, sess, sess.Noop(t.Context()))
+			if n := strings.Count(said.String(), "the server said more than anybody asked it for"); n != 1 {
+				t.Errorf("it was said %d times: %s", n, said.String())
+			}
+		})
+	}
+}
+
+func TestAnAnswerNobodyAskedForIsReadNoFurtherThanAnyIsLong(t *testing.T) {
+	// In the middle of one, with nearly all of it read.
+	conn := newReplies()
+	conn.left = strings.NewReader("FLAGS (" + strings.Repeat("a ", 4<<10))
+	w := newWire(conn, func(error) {})
+	w.opening.Store(false)
+	w.fetch, w.read = &fetchReply{}, maxAnswer-1<<10
+	_, err := io.ReadAll(w)
+	if !errors.Is(err, provider.ErrConnClosed) || !strings.Contains(err.Error(), "longer than any there is") {
+		t.Errorf("it was read as %v", err)
 	}
 }
 
