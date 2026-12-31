@@ -245,13 +245,22 @@ func addresses(in []imap.Address) []provider.Address {
 }
 
 // addressText is what the full-text index sees for a list of addresses: names
-// and addresses both, so a search finds a person by either.
+// and addresses both, so a search finds a person by either. The first ones,
+// each whole, as many as provider.MaxSearchedBytes has room for; the message
+// itself keeps the others.
 func addressText(list []provider.Address) string {
-	parts := make([]string, 0, len(list))
-	for _, a := range list {
-		parts = append(parts, strings.TrimSpace(a.Name+" "+a.Email))
+	var text strings.Builder
+	for i, a := range list {
+		one := strings.TrimSpace(a.Name + " " + a.Email)
+		if i > 0 {
+			one = ", " + one
+		}
+		if text.Len()+len(one) > provider.MaxSearchedBytes {
+			break
+		}
+		text.WriteString(one)
 	}
-	return strings.Join(parts, ", ")
+	return text.String()
 }
 
 // recentFlag is \Recent, which is not a property of the message but of the

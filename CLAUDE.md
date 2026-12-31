@@ -460,8 +460,9 @@ the long form of this file.
   until the body begins (`ErrOutcomeUnknown` past it); `SendResult` carries no server's reply. What
   is kept of a message has
   its figures in `kept.go`, applied in `imap/summary.go` and `imap/references.go` before anything
-  else sees the message, and again where an older row is read (`internal/store/read.go`): a new text
-  kept of a message needs a bound there. Ids are read by a one-pass reader of ours, held to
+  else sees the message, and again where an older row is read (`internal/store/read.go`), and, for
+  what a search looks through of a message's people (`MaxSearchedBytes`), where it is indexed
+  (`internal/store/messages.go`): a new text kept of a message needs a bound there. Ids are read by a one-pass reader of ours, held to
   go-message's answers by a table and a fuzz target; `FlattenBodyStructure` walks by itself, never
   with go-imap's `Walk`; a structure left out is a message with no parts. `hosts.go` (`OwnHost`)
   names each provider's own mail servers, whole names and those a mailbox is given alone.

@@ -1091,6 +1091,106 @@ func TestSummariesAreStoredAsMetadataOnly(t *testing.T) {
 	}
 }
 
+func TestAMessageToFourHundredPeopleIsFoundByAnyOfThem(t *testing.T) {
+	f := newIndex(t)
+	sum := mail(1, "party")
+	sum.Envelope.To, sum.Envelope.Cc, sum.Envelope.Bcc = nil, nil, nil
+	for i := range 400 {
+		who := imap.Address{Name: fmt.Sprintf("Firstname%03d Surname%03d", i, i),
+			Mailbox: fmt.Sprintf("person%03d", i), Host: "department.example.com"}
+		if i < 200 {
+			sum.Envelope.To = append(sum.Envelope.To, who)
+		} else {
+			sum.Envelope.Cc = append(sum.Envelope.Cc, who)
+		}
+	}
+	f.live(f.gmailFolders()["INBOX"], sum)
+	for _, typed := range []string{"surname000", "person199@department.example.com", "surname200", "firstname399 surname399"} {
+		if got := f.match(typed); !slices.Equal(got, []string{"party"}) {
+			t.Errorf("searching %q found %v, want the message", typed, got)
+		}
+	}
+}
+
+func TestASearchLooksThroughABoundedTextOfOneMessagesPeople(t *testing.T) {
+	// Whoever writes a message says how many people it is from and to. Its first
+	// ones are what it is found by, each of them whole, and it keeps them all.
+	f := newIndex(t)
+	inbox := f.gmailFolders()["INBOX"]
+	sum := mail(1, "crowd")
+	sum.Envelope.From, sum.Envelope.To = nil, nil
+	for i := range 1000 {
+		who := imap.Address{Name: fmt.Sprintf("Person%04d %s", i, strings.Repeat("nome ", 15)),
+			Mailbox: fmt.Sprintf("p%04d", i), Host: "example.com"}
+		sum.Envelope.From, sum.Envelope.To = append(sum.Envelope.From, who), append(sum.Envelope.To, who)
+	}
+	f.live(inbox, sum)
+	id := f.msgID(inbox, 1)
+
+	for _, column := range []string{"from_text", "to_text"} {
+		text := f.str(`SELECT `+column+` FROM messages WHERE id = ?`, id)
+		if len(text) > provider.MaxSearchedBytes || len(text) < provider.MaxSearchedBytes-200 {
+			t.Errorf("%s has %d bytes, want nearly all of %d and no more", column, len(text), provider.MaxSearchedBytes)
+		}
+		if !strings.HasPrefix(text, "Person0000 ") || !strings.HasSuffix(text, "@example.com") {
+			t.Errorf("%s begins %.20q and ends %q, want the first people, each whole", column, text, text[max(len(text)-20, 0):])
+		}
+	}
+	if got := f.match("person0000"); !slices.Equal(got, []string{"crowd"}) {
+		t.Errorf("the first person's message was not found: %v", got)
+	}
+	row, err := f.db.Message(t.Context(), id)
+	if err != nil || len(row.From) != 1000 || len(row.To) != 1000 {
+		t.Errorf("the message has %d senders and %d recipients, want all 1000 of each: %v", len(row.From), len(row.To), err)
+	}
+}
+
+func TestARowIndexedWithMorePeopleThanASearchLooksThroughNowIsKeptWholeAndGoesWhole(t *testing.T) {
+	// A row of an earlier release has the text it was indexed with. It is what
+	// the full-text index gives back when the row goes, and what the totals of
+	// what a mailbox holds count, so nothing that happens to the row rewrites it.
+	f := newIndex(t)
+	folders := f.gmailFolders()
+	inbox, receipts := folders["INBOX"], folders["Receipts"]
+	old := strings.Repeat("Elderly correspondent@example.org, ", 4*provider.MaxSearchedBytes/35) + "Lastone lastone@example.org"
+	for i, key := range []string{"a", "b", "c", "d"} {
+		f.exec(`INSERT INTO messages(account_id, folder_id, uidvalidity, uid, message_id, group_key, subject, from_text, to_text,
+			internal_date, size, first_seen_at, updated_at) VALUES (?, ?, 7, ?, ? || '@mail.example.com', 'mid:' || ? || '@mail.example.com',
+			'Subject ' || ?, ?, ?, 1767000000, 1234, 1, 1)`, f.account, inbox, i+1, key, key, key, old, old)
+	}
+
+	whole := func(step string, rows int) {
+		t.Helper()
+		if n := f.int(`SELECT count(*) FROM messages WHERE to_text = ? AND from_text = ?`, old, old); n != int64(rows) {
+			t.Fatalf("after %s %d rows have the text they were indexed with, want %d", step, n, rows)
+		}
+		if n := f.int(`SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'lastone'`); n != int64(rows) {
+			t.Fatalf("after %s %d rows are found by their last person, want %d", step, n, rows)
+		}
+		if _, err := f.db.Writer().ExecContext(t.Context(),
+			`INSERT INTO messages_fts(messages_fts, rank) VALUES ('integrity-check', 1)`); err != nil {
+			t.Fatalf("after %s the full-text index is not what the rows hold: %v", step, err)
+		}
+		totalsHold(t, f.db, step)
+	}
+	whole("the upgrade", 4)
+
+	f.live(inbox, mail(1, "a", imap.FlagSeen))
+	f.flags(inbox, 0, provider.FlagUpdate{UID: 2, Flags: []imap.Flag{imap.FlagFlagged}})
+	whole("a refresh", 4)
+
+	f.move(store.ActionMove{FromFolderID: inbox, ToFolderID: receipts, DestUIDValidity: 7,
+		Moves: []store.MovedRow{{ID: f.msgID(inbox, 2), UID: 2, DestUID: 9}}})
+	whole("a move", 4)
+
+	f.diff(inbox, 1, 1, 4)
+	f.diff(inbox, 1, 1, 4)
+	whole("a deletion", 3)
+
+	f.write(func(ctx context.Context, tx *sql.Tx) error { return store.ForgetIndexTx(ctx, tx, []string{f.account}) })
+	whole("a purge", 0)
+}
+
 func TestAMessageWithoutMessageIDGroupsByContent(t *testing.T) {
 	a := store.GroupKey("", "Hello", "a@example.com", 100)
 	b := store.GroupKey("", "Hello", "a@example.com", 100)

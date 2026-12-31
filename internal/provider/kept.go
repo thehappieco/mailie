@@ -24,6 +24,11 @@ const (
 	// MaxAddressBytes is the most text all the addresses of a message are, names
 	// and addresses: MaxAddresses of them, at some 130 bytes each.
 	MaxAddressBytes = 256 << 10
+	// MaxSearchedBytes is the most text of a message's senders, and of its
+	// recipients, that a search looks through: five hundred people at some 60
+	// bytes each. A search gathers in memory every place a word is in, so this is
+	// what one message may cost it.
+	MaxSearchedBytes = 32 << 10
 	// MaxSubjectChars, MaxNameChars and MaxTokenChars are the most characters of
 	// a subject, of the name beside an address, and of a word MIME says something
 	// of a part with: its type, its encoding, its charset, its disposition.
