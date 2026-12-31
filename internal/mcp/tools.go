@@ -133,8 +133,7 @@ func toolDefinitions() map[string]*sdk.Tool {
 		Name:  "search_messages",
 		Title: "Search messages",
 		Description: "Searches the index of synced mailboxes, newest first. q matches words in the subject, sender " +
-			"and recipients, the last word as a prefix from three characters on; message bodies are not indexed " +
-			"and not searched. " +
+			"and recipients, the last word as a prefix; message bodies are not indexed and not searched. " +
 			"Without folder, each message is listed once even when it is in several folders (Gmail labels). " +
 			"Returns up to limit messages (default 20) and, when there are more, a next_cursor to pass as cursor. " +
 			"Searching reads only the index and marks nothing as read.",

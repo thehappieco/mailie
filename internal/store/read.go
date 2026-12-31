@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -23,17 +22,6 @@ import (
 
 // ErrNoMessage is a message id that is not in the index.
 var ErrNoMessage = errors.New("store: no such message")
-
-// ErrBadMatch is search text the full-text index cannot take: too long, or
-// too many words.
-var ErrBadMatch = errors.New("store: unusable search text")
-
-// Search text limits. A person types a few words; a query past these is not
-// a search, and a long MATCH expression is work for nothing.
-const (
-	MaxMatchRunes = 256
-	MaxMatchTerms = 16
-)
 
 // Bounds of Correspondents.
 const (
@@ -96,8 +84,8 @@ type MessageQuery struct {
 	// Without it every message is listed once: label copies (Gmail shows a
 	// message once per label) are folded into the group's primary row.
 	FolderID int64
-	// Match is a full-text expression from MatchQuery; empty matches all.
-	Match string
+	// Match is the words to look for, from MatchQuery; none matches all.
+	Match Match
 	// From is a substring of the sender's name or address.
 	From string
 	// Seen, Flagged and HasAttachments filter when set.
@@ -211,31 +199,13 @@ func firstOf[T any](raw string, most int) []T {
 	return out
 }
 
-// matching is held by the one search that is reading the full-text index, in
-// the whole process. What a word begins is gathered from every mailbox's
-// messages before the first row is answered, in memory SQLite takes outside
-// the Go heap, where GOMEMLIMIT does not see it: how much is what senders
-// wrote, and it is not to be multiplied by how many people search at once. An
-// ordinary search takes milliseconds, so its turn comes at once.
-var matching = make(chan struct{}, 1)
-
-// takeMatching waits for the full-text index for as long as ctx lives, and
-// returns what gives it back.
-func takeMatching(ctx context.Context) (giveBack func(), err error) {
-	select {
-	case matching <- struct{}{}:
-		return func() { <-matching }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
 // SearchMessages lists the rows matching q, newest first by INTERNALDATE and
 // then by id, which is the order a Cursor continues. Rows that are gone from
 // their folder (vanished) or waiting for a resync (stale) are never listed.
 //
 // One with text (q.Match) waits its turn at the full-text index, holding no
-// connection meanwhile, so that what waits keeps no other read waiting.
+// connection meanwhile, so that what waits keeps no other read waiting. From
+// then on it has maxMatching, and is ErrMatchTooLong past it.
 //
 // Each row has what a listing shows of a message: its subject, the first
 // MaxListedAddresses of From and of To, its dates and its flags. Its ids and
@@ -244,6 +214,30 @@ func (s *Store) SearchMessages(ctx context.Context, q MessageQuery) ([]MessageRo
 	if len(q.AccountIDs) == 0 || q.Limit <= 0 {
 		return []MessageRow{}, nil
 	}
+	if q.Match.IsZero() {
+		return s.searchMessages(ctx, q, "")
+	}
+	giveBack, err := takeMatching(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("store: search messages: %w", err)
+	}
+	defer giveBack() // after the rows are closed, whatever ends this
+	ctx, end := context.WithTimeoutCause(ctx, maxMatching, ErrMatchTooLong)
+	defer end()
+	var rows []MessageRow
+	expr, err := s.expression(ctx, q.Match)
+	if err == nil {
+		rows, err = s.searchMessages(ctx, q, expr)
+	}
+	if err != nil && errors.Is(context.Cause(ctx), ErrMatchTooLong) {
+		return nil, ErrMatchTooLong
+	}
+	return rows, err
+}
+
+// searchMessages is SearchMessages for the full-text expression expr, or for
+// none.
+func (s *Store) searchMessages(ctx context.Context, q MessageQuery, expr string) ([]MessageRow, error) {
 	var (
 		where []string
 		args  []any
@@ -261,8 +255,8 @@ func (s *Store) SearchMessages(ctx context.Context, q MessageQuery) ([]MessageRo
 	} else {
 		add(`m.dup_of IS NULL`)
 	}
-	if q.Match != "" {
-		add(`m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)`, q.Match)
+	if expr != "" {
+		add(`m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)`, expr)
 	}
 	if from := strings.TrimSpace(q.From); from != "" {
 		add(`m.from_text LIKE ? ESCAPE '\'`, "%"+escapeLike(from)+"%")
@@ -292,13 +286,6 @@ func (s *Store) SearchMessages(ctx context.Context, q MessageQuery) ([]MessageRo
 	query := `SELECT ` + listedRowColumns + ` FROM messages m JOIN folders f ON f.id = m.folder_id
 		WHERE ` + strings.Join(where, " AND ") + `
 		ORDER BY m.internal_date DESC, m.id DESC LIMIT ?`
-	if q.Match != "" {
-		giveBack, err := takeMatching(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("store: search messages: %w", err)
-		}
-		defer giveBack() // after the rows are closed, whatever ends this
-	}
 	rows, err := s.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: search messages: %w", err)
@@ -543,118 +530,6 @@ func (s *Store) FolderByID(ctx context.Context, id int64) (Folder, error) {
 	}
 	return f, nil
 }
-
-// MatchQuery turns what a person typed into a full-text expression over the
-// three indexed columns — subject, sender, recipients — that means only
-// "these words": every word is quoted, so nothing typed can be an FTS5
-// operator (AND, OR, NOT, NEAR, a column filter, ^, *, parentheses), and the
-// last word matches as a prefix, so a search narrows while it is typed.
-//
-// Words with no letter or digit are dropped; none left is "" (no text
-// filter). Text past MaxMatchRunes or MaxMatchTerms words is ErrBadMatch
-// rather than cut: a search that silently ignored part of what was asked
-// for would show more than asked.
-func MatchQuery(input string) (string, error) {
-	if n := len([]rune(input)); n > MaxMatchRunes {
-		return "", fmt.Errorf("%w: %d characters, at most %d", ErrBadMatch, n, MaxMatchRunes)
-	}
-	clean := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return ' '
-		}
-		return r
-	}, input)
-	var words []string
-	for _, word := range strings.Fields(clean) {
-		if strings.IndexFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) >= 0 {
-			words = append(words, word)
-		}
-	}
-	if len(words) > MaxMatchTerms {
-		return "", fmt.Errorf("%w: %d words, at most %d", ErrBadMatch, len(words), MaxMatchTerms)
-	}
-	if len(words) == 0 {
-		return "", nil
-	}
-	last := len(words) - 1
-	start, prefix := stillTyped(words[last])
-	if prefix {
-		words[last] = start
-	}
-	for i, word := range words {
-		words[i] = `"` + strings.ReplaceAll(word, `"`, `""`) + `"`
-	}
-	if prefix {
-		words[last] += "*"
-	}
-	return "{subject from_text to_text} : (" + strings.Join(words, " ") + ")", nil
-}
-
-// minPrefix is how many characters of a word say what else it may be. Fewer
-// begin a good part of all the words there are, in every mailbox, and FTS5
-// gathers each place one of them is in before it answers.
-const minPrefix = 3
-
-// stillTyped says whether the last word of a search is matched by how it
-// begins, and then what of it is: what follows its last letter or digit is left
-// out. Otherwise it is matched whole.
-//
-// What counts is the last token the index makes of it ("ana@example" ends in
-// "example"), since that is what FTS5 takes as the prefix. One shorter than
-// minPrefix is one only outside the alphabets: in Chinese, Japanese or Korean a
-// character or two are a word, and the tokenizer (unicode61) makes one token of
-// everything up to the next space or mark, so that a word is found there only by
-// how its token begins; in Thai or Hindi it ends a token at every vowel sign.
-func stillTyped(word string) (string, bool) {
-	runes := []rune(word)
-	end := len(runes)
-	for end > 0 && !inToken(runes[end-1]) {
-		end--
-	}
-	n := 0
-	for i := end - 1; i >= 0; i-- {
-		switch r := runes[i]; {
-		case unicode.Is(foldedMarks, r):
-		case !inToken(r):
-			return "", false
-		case !unicode.In(r, alphabets...):
-			return string(runes[:end]), true
-		default:
-			if n++; n == minPrefix {
-				return string(runes[:end]), true
-			}
-		}
-	}
-	return "", false
-}
-
-// alphabets are the scripts whose words are written apart, a letter for each
-// sound. Common has the digits.
-var alphabets = []*unicode.RangeTable{
-	unicode.Latin, unicode.Greek, unicode.Cyrillic, unicode.Armenian, unicode.Georgian, unicode.Hebrew,
-	unicode.Arabic, unicode.Common,
-}
-
-// inToken reports whether the index's tokenizer keeps r in a token: letters,
-// numbers and private characters, but for the few that became letters after its
-// tables were made. What it knows and Go does not call a letter is left out, so
-// that a token is never thought longer than it is.
-func inToken(r rune) bool {
-	return (unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r)) && !unicode.Is(lettersSince, r)
-}
-
-// foldedMarks are the accents written after their letter that the tokenizer
-// takes away without ending the token.
-var foldedMarks = &unicode.RangeTable{R16: []unicode.Range16{
-	{Lo: 0x0300, Hi: 0x0304, Stride: 1}, {Lo: 0x0306, Hi: 0x030c, Stride: 1}, {Lo: 0x030f, Hi: 0x0311, Stride: 2},
-	{Lo: 0x031b, Hi: 0x031b, Stride: 1}, {Lo: 0x0323, Hi: 0x0328, Stride: 1}, {Lo: 0x032d, Hi: 0x032e, Stride: 1},
-	{Lo: 0x0330, Hi: 0x0331, Stride: 1},
-}}
-
-// lettersSince are the letters the tokenizer's tables have as marks.
-var lettersSince = &unicode.RangeTable{R16: []unicode.Range16{
-	{Lo: 0x19b0, Hi: 0x19c0, Stride: 1}, {Lo: 0x19c8, Hi: 0x19c9, Stride: 1}, {Lo: 0x1cf2, Hi: 0x1cf3, Stride: 1},
-}}
 
 // escapeLike makes s match itself in a LIKE with ESCAPE '\'.
 func escapeLike(s string) string {

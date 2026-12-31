@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unicode"
+	"time"
 )
 
 // SentRecipientsQuery is what Correspondents reads, for the test of the index
@@ -18,11 +18,19 @@ var SentRecipientsQuery = sentRecipientsQuery
 // MostCopies is how many rows are kept as copies of one message.
 const MostCopies = mostCopies
 
-// InToken and FoldedMark are what a search takes a character for.
-var (
-	InToken    = inToken
-	FoldedMark = func(r rune) bool { return unicode.Is(foldedMarks, r) }
-)
+// MaxMatchTokens is the most words between marks one search may have.
+const MaxMatchTokens = maxMatchTokens
+
+// BoundSearches has a search gather at most places, and take at most long,
+// until the test ends.
+func BoundSearches(t testing.TB, places int, long time.Duration) {
+	p, l := maxPlaces, maxMatching
+	maxPlaces, maxMatching = places, long
+	t.Cleanup(func() { maxPlaces, maxMatching = p, l })
+}
+
+// Expression is what a search for m asks FTS5 for, now.
+func (s *Store) Expression(ctx context.Context, m Match) (string, error) { return s.expression(ctx, m) }
 
 // FindsAMessage is what finds a message the index holds under another UID, by
 // the index each is to be read through.

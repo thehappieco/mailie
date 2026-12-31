@@ -57,6 +57,9 @@ type Service struct {
 	// it moved.
 	noticeEpoch atomic.Int64
 
+	// searches has each caller search for text once at a time (messages.go).
+	searches turns
+
 	// publicURL is the console's origin: the base of every invite link.
 	publicURL string
 	// localConsole is whether a browser using the console runs on this

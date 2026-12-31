@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thehappieco/mailie/internal/account"
@@ -296,8 +297,23 @@ func (s *Service) SearchMessages(ctx context.Context, p Principal, req SearchReq
 
 	limit := q.Limit
 	q.Limit = limit + 1 // one more says whether there is a next page
+	if !q.Match.IsZero() {
+		// The index is read by one search at a time, first come first served:
+		// whoever asks for many waits for their own, and keeps nobody else
+		// waiting for more than one of them.
+		done, err := s.searches.take(ctx, searcher(p))
+		if err != nil {
+			return MessagePage{}, E(CodeInternal, "searching the index failed", err)
+		}
+		defer done()
+	}
 	rows, err := s.store.SearchMessages(ctx, q)
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrBadMatch):
+		return MessagePage{}, badMatch(err)
+	case errors.Is(err, store.ErrMatchTooLong):
+		return MessagePage{}, E(CodeInternal, "that search takes too long; search for other words, or for fewer", err)
+	case err != nil:
 		return MessagePage{}, E(CodeInternal, "searching the index failed", err)
 	}
 	page := MessagePage{}
@@ -321,6 +337,64 @@ func (s *Service) SearchMessages(ctx context.Context, p Principal, req SearchReq
 	return page, nil
 }
 
+func badMatch(err error) error {
+	return Ef(CodeBadRequest, err, "the search text is too long: at most %d characters and %d words",
+		store.MaxMatchRunes, store.MaxMatchTerms)
+}
+
+// searcher is whose searches wait for one another: a person's, their sessions'
+// and the keys they made alike, and an instance key's own.
+func searcher(p Principal) string {
+	switch {
+	case p.UserID != "":
+		return p.UserID
+	case p.IsWorkspaceKey() && p.CreatedBy != "":
+		return p.CreatedBy
+	}
+	return "key:" + p.KeyPrefix
+}
+
+// turns has each caller do one thing at a time. The zero one is ready, and it
+// remembers only whoever is doing something or waiting to.
+type turns struct {
+	mu sync.Mutex
+	of map[string]*turn
+}
+
+type turn struct {
+	free chan struct{}
+	here int // doing it, and waiting to
+}
+
+// take waits for who's turn for as long as ctx lives, and returns what ends it.
+func (t *turns) take(ctx context.Context, who string) (done func(), err error) {
+	t.mu.Lock()
+	one := t.of[who]
+	if one == nil {
+		if t.of == nil {
+			t.of = map[string]*turn{}
+		}
+		one = &turn{free: make(chan struct{}, 1)}
+		t.of[who] = one
+	}
+	one.here++
+	t.mu.Unlock()
+	leave := func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if one.here--; one.here == 0 {
+			delete(t.of, who)
+		}
+	}
+	select {
+	case one.free <- struct{}{}:
+		return func() { <-one.free; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
+}
+
 // parseSearch checks what can be checked before anything is read, and turns
 // the request into the index's query, without its accounts.
 func parseSearch(req SearchRequest) (store.MessageQuery, error) {
@@ -338,8 +412,7 @@ func parseSearch(req SearchRequest) (store.MessageQuery, error) {
 	}
 	match, err := store.MatchQuery(req.Query)
 	if err != nil {
-		return q, Ef(CodeBadRequest, err, "the search text is too long: at most %d characters and %d words",
-			store.MaxMatchRunes, store.MaxMatchTerms)
+		return q, badMatch(err)
 	}
 	q.Match = match
 	if len([]rune(req.From)) > maxFromRunes {

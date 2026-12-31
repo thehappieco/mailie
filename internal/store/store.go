@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -35,6 +36,10 @@ import (
 type Store struct {
 	w *sql.DB // writer: one connection, BEGIN IMMEDIATE
 	r *sql.DB // readers: query_only, several connections
+	// words is one connection for what a search counts first (beginsFew), which
+	// keeps tables of its own in memory, so no query_only one. It is opened by
+	// the first search, and nothing else runs on it.
+	words *sql.DB
 
 	path string
 	now  func() time.Time
@@ -135,6 +140,14 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("store: connect reader: %w", err)
 	}
 	s.r = r
+
+	s.words, err = sql.Open("sqlite", ownTablesDSN(path))
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("store: open the search's connection: %w", err), s.Close())
+	}
+	s.words.SetMaxOpenConns(1)
+	s.words.SetMaxIdleConns(1)
+	s.words.SetConnMaxLifetime(0)
 	return s, nil
 }
 
@@ -165,6 +178,12 @@ func dsn(path string, writer bool) string {
 	return "file:" + path + "?" + q + "&_pragma=query_only(1)"
 }
 
+// ownTablesDSN is the reader's, for a connection that may have tables of its
+// own, in memory. It writes nothing to the database.
+func ownTablesDSN(path string) string {
+	return strings.Replace(dsn(path, false), "query_only(1)", "temp_store(MEMORY)", 1)
+}
+
 // chmodDatabase tightens the database and its WAL sidecars.
 func chmodDatabase(path string) error {
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
@@ -181,6 +200,11 @@ func (s *Store) Close() error {
 	if s.r != nil {
 		if err := s.r.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("store: close reader: %w", err))
+		}
+	}
+	if s.words != nil {
+		if err := s.words.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("store: close the search's connection: %w", err))
 		}
 	}
 	if s.w != nil {

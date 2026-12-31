@@ -1145,6 +1145,23 @@ func TestASearchLooksThroughABoundedTextOfOneMessagesPeople(t *testing.T) {
 	}
 }
 
+func TestLongNamesBeforeThemHideNobodyOfACrowd(t *testing.T) {
+	f := newIndex(t)
+	sum := mail(1, "crowd")
+	sum.Envelope.To, sum.Envelope.Cc = nil, nil
+	for i := range 130 {
+		sum.Envelope.To = append(sum.Envelope.To, imap.Address{Name: strings.Repeat("é", 250), Mailbox: fmt.Sprintf("p%03d", i), Host: "example.com"})
+	}
+	sum.Envelope.To = append(sum.Envelope.To, imap.Address{Mailbox: "ana.real", Host: "example.org"})
+	sum.Envelope.Cc = []imap.Address{{Name: "Rui", Mailbox: "copied", Host: "example.org"}}
+	f.live(f.gmailFolders()["INBOX"], sum)
+	for _, typed := range []string{"ana.real@example.org", "rui", "p129"} {
+		if got := f.match(typed); !slices.Equal(got, []string{"crowd"}) {
+			t.Errorf("searching %q found %v, want the message", typed, got)
+		}
+	}
+}
+
 func TestARowIndexedWithMorePeopleThanASearchLooksThroughNowIsKeptWholeAndGoesWhole(t *testing.T) {
 	// A row of an earlier release has the text it was indexed with. It is what
 	// the full-text index gives back when the row goes, and what the totals of

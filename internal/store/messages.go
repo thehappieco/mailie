@@ -246,22 +246,35 @@ func addresses(in []imap.Address) []provider.Address {
 
 // addressText is what the full-text index sees for a list of addresses: names
 // and addresses both, so a search finds a person by either. The first ones,
-// each whole, as many as provider.MaxSearchedBytes has room for; the message
-// itself keeps the others.
+// as many as provider.MaxSearchedBytes has room for; the message itself keeps
+// the others. Where there is no room for all, a name is its first
+// longListName characters, so that long ones leave room for the people after.
 func addressText(list []provider.Address) string {
+	one := func(a provider.Address) string { return strings.TrimSpace(a.Name + " " + a.Email) }
+	size := 0
+	for _, a := range list {
+		size += len(one(a)) + len(", ")
+	}
 	var text strings.Builder
 	for i, a := range list {
-		one := strings.TrimSpace(a.Name + " " + a.Email)
-		if i > 0 {
-			one = ", " + one
+		if name := []rune(a.Name); size > provider.MaxSearchedBytes && len(name) > longListName {
+			a.Name = string(name[:longListName])
 		}
-		if text.Len()+len(one) > provider.MaxSearchedBytes {
+		next := one(a)
+		if i > 0 {
+			next = ", " + next
+		}
+		if text.Len()+len(next) > provider.MaxSearchedBytes {
 			break
 		}
-		text.WriteString(one)
+		text.WriteString(next)
 	}
 	return text.String()
 }
+
+// longListName is what a search finds of a name in a list of more people than
+// it looks through.
+const longListName = 64
 
 // recentFlag is \Recent, which is not a property of the message but of the
 // session that happened to see it first: the server hands it to one
