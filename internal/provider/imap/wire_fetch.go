@@ -1,6 +1,7 @@
 package imap
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 )
@@ -153,9 +154,7 @@ func (w *wire) fetchItem() bool {
 		w.envelope()
 		return asked != nil
 	case "BODY", "BODYSTRUCTURE":
-		w.nodes = 0
-		w.limit = len(w.out) + maxStructure
-		w.body(1)
+		w.structure()
 		return asked != nil
 	default:
 		w.lost()
@@ -285,6 +284,26 @@ func (w *wire) people(most int) {
 	})
 }
 
+// structure is the description of the parts of a message. A server describes what
+// a sender wrote, and does not always do it in the words of the grammar: what
+// cannot be read as one is read to its end, and left out as what is past a bound
+// is, with the message there without it.
+func (w *wire) structure() {
+	w.nodes, w.open, w.limit = 0, 0, len(w.out)+maxStructure
+	if w.peek() != '(' {
+		w.over = true
+		w.value()
+		return
+	}
+	w.lenient = true
+	w.body(1)
+	w.lenient = false
+	if errors.Is(w.err, errAstray) {
+		w.err, w.over = nil, true
+		w.away()
+	}
+}
+
 // body is readBody: a part, and every part in it. Past a bound the rest of the
 // structure is followed by the same grammar and none of it is kept, but for
 // what is too deep, which is passed over as any value is; and go-imap is told
@@ -304,7 +323,7 @@ func (w *wire) body(depth int) {
 	w.expect('(')
 	w.emit("(")
 	if w.str(maxString) {
-		w.single(depth)
+		w.single()
 	} else {
 		w.several(depth)
 	}
@@ -316,7 +335,7 @@ func (w *wire) body(depth int) {
 }
 
 // single is readBodyType1part: a part that is no multipart, past its type.
-func (w *wire) single(depth int) {
+func (w *wire) single() {
 	isText, isMessage := w.is("text"), w.is("message")
 	w.space()
 	w.need(maxString)
@@ -339,20 +358,37 @@ func (w *wire) single(depth int) {
 	}
 	w.emit(" ")
 	if isMessage {
-		w.envelope()
-		w.space()
-		w.body(depth + 1)
-		w.space()
+		w.attached()
 	}
 	if isMessage || isText {
-		w.figure(63) // its lines
-		if !w.blank() {
-			return
+		if digit(w.peek()) {
+			w.figure(63) // its lines
+			if !w.blank() {
+				return
+			}
+			w.emit(" ")
+		} else {
+			w.emit("0 ")
 		}
-		w.emit(" ")
 	}
 	w.nstring(maxString) // its MD5
 	w.extended()
+}
+
+// attached is what a server says of the message inside a part: who it is from,
+// and its own parts. Nobody here reads any of it, since a message that came in
+// another is read as one when somebody asks for it, so go-imap gets the least it
+// takes for one. Not every server says either.
+func (w *wire) attached() {
+	w.emit(`(NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 0 0) `)
+	for range 2 {
+		if w.peek() == '(' {
+			w.value()
+			if !w.blank() {
+				w.lost()
+			}
+		}
+	}
 }
 
 // several is readBodyTypeMpart: a multipart, from its first part.
@@ -392,11 +428,28 @@ func (w *wire) extended() {
 	}
 }
 
-// params is readBodyFldParam.
+// params is readBodyFldParam: names, each with its value. A server may give one
+// without a name: it is left out with its value, and so is a name without a
+// value, since go-imap would take the one for the other.
 func (w *wire) params() {
-	if !w.null() {
-		w.list(func() { w.apart(); w.need(maxString) })
+	if w.null() {
+		return
 	}
+	w.list(func() {
+		start := len(w.out)
+		w.apart()
+		w.need(maxString)
+		named := w.wordLen > 0
+		if w.peek() == ')' {
+			named = false
+		} else {
+			w.space()
+			w.need(maxString)
+		}
+		if !named {
+			w.out = w.out[:start]
+		}
+	})
 }
 
 // disposition is readBodyFldDsp.

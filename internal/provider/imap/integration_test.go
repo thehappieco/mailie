@@ -476,6 +476,48 @@ func TestACopyAndASearchByMessageIDOnARealServer(t *testing.T) {
 	}
 }
 
+func TestWhatARealServerSaysOfAnyMessageLeavesItAndTheOthersReadable(t *testing.T) {
+	sess := openDovecot(t, provider.RoleSync)
+	// Whatever a message says it is, with whatever beside it.
+	var kinds []string
+	for _, kind := range []string{
+		"text/plain", "text/html", "text/calendar", "image/png", "application/pdf", "application/octet-stream",
+		"message/rfc822", "message/global", "message/delivery-status", "multipart/mixed", "/",
+	} {
+		kinds = append(kinds, kind)
+		for _, name := range []string{"name", "x", ""} {
+			for _, value := range []string{"a.txt", "x", ""} {
+				kinds = append(kinds, kind+"; "+name+"="+value)
+			}
+		}
+	}
+	for _, kind := range kinds {
+		raw := "From: Ana <ana@example.com>\r\nSubject: odd\r\nMIME-Version: 1.0\r\nContent-Type: " + kind + "\r\n\r\nSubject: inside\r\n\r\nhi\r\n"
+		if _, err := sess.Append(t.Context(), "INBOX", strings.NewReader(raw), int64(len(raw)), nil, time.Now()); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+	if _, err := sess.Select(t.Context(), "INBOX", true, 0); err != nil {
+		t.Fatal(err)
+	}
+	read := map[goimap.UID]provider.Summary{}
+	err := sess.FetchSummaries(t.Context(), goimap.UIDSet{{Start: 1}}, 0, func(s provider.Summary) error {
+		read[s.UID] = s
+		return nil
+	})
+	if err != nil || len(read) != len(kinds) {
+		t.Fatalf("%d messages of %d were read, and %v", len(read), len(kinds), err)
+	}
+	for uid, s := range read {
+		kind := kinds[uid-1]
+		if s.Envelope == nil || s.Envelope.Subject != "odd" || len(s.Parts) != 1 {
+			t.Errorf("%q has the parts %+v", kind, s.Parts)
+		} else if got := s.Parts[0].Params["charset"]; strings.HasPrefix(kind, "text/") && got != "us-ascii" {
+			t.Errorf("the charset of %q is %q", kind, got)
+		}
+	}
+}
+
 func TestAFolderARealServerNamesAsItWasWrittenDoesNotHideTheOthers(t *testing.T) {
 	// Once a client says it reads UTF-8, Dovecot takes and gives an & as it is,
 	// which in the older form of a name begins a word in base64.

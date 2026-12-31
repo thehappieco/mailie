@@ -98,7 +98,9 @@ type wire struct {
 	enabled bool        // an ENABLED answer came
 	noise   float64     // bytes nobody asked for, less what time gave back
 	noiseAt time.Time
-	nodes   int // of the structure being read
+	nodes   int  // of the structure being read
+	open    int  // its parentheses that are not closed yet
+	lenient bool // what cannot be read of it is left out (structure)
 
 	opening atomic.Bool
 
@@ -189,8 +191,15 @@ var errRefused = errors.New("imap: an answer past what this client reads")
 // tooMuch is an answer past a bound.
 func (w *wire) tooMuch(why string) { w.refuse(w.unread(), why) }
 
+// errAstray is a structure that is none (lost), until its end is read.
+var errAstray = errors.New("imap: a structure this client cannot read")
+
 // lost is an answer that is not what go-imap would read.
 func (w *wire) lost() {
+	if w.lenient && w.err == nil {
+		w.err = errAstray
+		return
+	}
 	if sentinel := w.unread(); errors.Is(sentinel, provider.ErrUnreadable) {
 		w.refuse(sentinel, "the server sent an answer this client cannot read")
 	} else {
@@ -405,6 +414,12 @@ func (w *wire) accept(want byte) bool {
 		return false
 	}
 	w.next()
+	switch want {
+	case '(':
+		w.open++
+	case ')':
+		w.open--
+	}
 	return w.err == nil
 }
 
@@ -647,11 +662,9 @@ func (w *wire) value() {
 	w.mute = true
 	for depth := 0; w.err == nil; {
 		switch b := w.peek(); {
-		case b == '(':
-			w.next()
+		case w.accept('('):
 			depth++
-		case b == ')' && depth > 0:
-			w.next()
+		case depth > 0 && w.accept(')'):
 			depth--
 		case b == ' ' && depth > 0:
 			w.next()
@@ -668,6 +681,22 @@ func (w *wire) value() {
 		}
 	}
 	w.mute = mute
+}
+
+// away reads on to where the parentheses that are open close, whatever comes
+// before that but the end of a line.
+func (w *wire) away() {
+	w.mute = true
+	for w.open > 0 && w.err == nil {
+		switch b := w.peek(); {
+		case b == '\r' || b == '\n':
+			w.lost()
+		case w.accept('('), w.accept(')'), w.str(0):
+		default:
+			w.next()
+		}
+	}
+	w.mute = false
 }
 
 func anyWord(b byte) bool {

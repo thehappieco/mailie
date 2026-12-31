@@ -88,7 +88,9 @@ var readings = []func(c *imapclient.Client, w *wire) (any, error){
 			BodySection:   []*imap.FetchItemBodySection{referencesSection},
 		})
 		for msg := cmd.Next(); msg != nil; msg = cmd.Next() {
-			got = append(got, collect(msg))
+			buf := collect(msg)
+			withoutAttached(buf.BodyStructure)
+			got = append(got, buf)
 		}
 		return got, cmd.Close()
 	},
@@ -124,6 +126,21 @@ var readings = []func(c *imapclient.Client, w *wire) (any, error){
 	func(c *imapclient.Client, _ *wire) (any, error) {
 		return c.Copy(imap.UIDSetNum(7, 8), "Archive").Wait()
 	},
+}
+
+// withoutAttached leaves out what a wire does not hand on: what a server says of
+// a message inside another (wire.attached).
+func withoutAttached(bs imap.BodyStructure) {
+	switch bs := bs.(type) {
+	case *imap.BodyStructureMultiPart:
+		for _, part := range bs.Children {
+			withoutAttached(part)
+		}
+	case *imap.BodyStructureSinglePart:
+		if bs.MessageRFC822 != nil {
+			bs.MessageRFC822.Envelope, bs.MessageRFC822.BodyStructure = nil, nil
+		}
+	}
 }
 
 // readThrough is what go-imap reads of an answer, behind a wire or alone, and what the
@@ -190,6 +207,7 @@ func FuzzTheWireReadsAsTheLibraryDoes(f *testing.F) {
 	}
 	f.Add(byte(2), "* SEARCH 9 8 7 3 (MODSEQ 4)\r\n* SEARCH\r\n"+ok)
 	f.Add(byte(0), "* 1 FETCH (UID 7 BODYSTRUCTURE (\"MESSAGE\" \"RFC822\" NIL NIL NIL \"7BIT\" -1 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) (\"text\" \"plain\" NIL NIL NIL NIL 3 1) 4 NIL NIL (\"en\" {2}\r\npt) \"x\" (1 (2) \"3\") a))\r\n"+ok)
+	f.Add(byte(0), "* 1 FETCH (UID 7 BODYSTRUCTURE ((\"message\" \"global\" NIL NIL NIL \"7bit\" 30 NIL (\"inline\" (\"a\" \"b\" \"c\" \"d\")) NIL NIL)(\"text\" \"plain\" (\"\" \"x\" \"charset\" \"a\") NIL NIL \"7bit\" 3 1) \"mixed\"))\r\n"+ok)
 	f.Add(byte(1), "* LIST () \"/\" \"R&D\"\r\n* LIST () \"/\" \"a&2D3eAA-&-&AOkA6Q-,\"\r\n* LIST () \"/\" caf\xe9\r\n"+ok)
 	f.Add(byte(0), "* 9 FETCH (FLAGS ( a) UID 8 RFC822.SIZE 3 BODY[] {3}\r\nabc BODY[HEADER.FIELDS (\"References\")]<0> \"a\\\"\" MODSEQ (7) BODY (\"a\" \"b\" (\"c\" \"d\") NIL NIL NIL 3))\r\n"+ok)
 	f.Fuzz(func(t *testing.T, which byte, answer string) {
@@ -206,7 +224,7 @@ func FuzzTheWireReadsAsTheLibraryDoes(f *testing.F) {
 			return // on purpose
 		}
 		alone, aloneErr, _ := readThrough(which, answer, false)
-		if aloneErr != nil {
+		if aloneErr != nil || emptyName.MatchString(answer) {
 			return
 		}
 		if err != nil {
@@ -217,6 +235,10 @@ func FuzzTheWireReadsAsTheLibraryDoes(f *testing.F) {
 		}
 	})
 }
+
+// emptyName is what a parameter without a name has for one, where go-imap takes
+// its value for the name of the next (wire.params).
+var emptyName = regexp.MustCompile(`""|\{0+\}`)
 
 // brokenLiteral is a literal with no length, which go-imap takes for whatever
 // comes after its brace.

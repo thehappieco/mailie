@@ -145,17 +145,16 @@ func tail(s string) string { return s[max(0, len(s)-24):] }
 
 func TestAnAnswerThatCameWholeAndCannotBeReadIsAnUnreadableMessage(t *testing.T) {
 	for name, broken := range map[string][2]string{
-		"an unclosed list in a body structure":   {`("BOUNDARY" "x") NIL NIL NIL)`, `("BOUNDARY" "x" NIL NIL NIL)`},
-		"a body structure with a word for lines": {`"QUOTED-PRINTABLE" 240 9`, `"QUOTED-PRINTABLE" 240 nine`},
-		"a body structure with a list for size":  {`"BASE64" 90000`, `"BASE64" (90000)`},
-		"a body structure that is no list":       {`BODYSTRUCTURE ("TEXT"`, `BODYSTRUCTURE "TEXT"`},
-		"a subject that never ends":              {`"Fatura \"9\""`, `"Fatura \"9`},
-		"an envelope one field short":            {`NIL NIL "<a@mail.example>"`, `NIL "<a@mail.example>"`},
-		"an address that is no list":             {`((NIL NIL "person" "mail.example"))`, `"person@mail.example"`},
-		"a date that is none":                    {`21-Sep-2026 10:15:00 -0300" RFC822`, `yesterday" RFC822`},
-		"a literal longer than it says":          {"{2}\r\n\r\n)", "{2}\r\n\r\nmore)"},
-		"an item nobody asked for":               {"UID 8 FLAGS ()", "UID 8 X-WHAT () FLAGS ()"},
-		"a word after the end of an answer":      {"{2}\r\n\r\n)", "{2}\r\n\r\n)more"},
+		"an unclosed list in a body structure": {`("BOUNDARY" "x") NIL NIL NIL)`, `("BOUNDARY" "x" NIL NIL NIL)`},
+		"a literal with no length":             {`{5}` + "\r\nPhoto", `{}` + "\r\nPhoto"},
+		"a body structure that is no list":     {`BODYSTRUCTURE ("TEXT"`, `BODYSTRUCTURE "TEXT"`},
+		"a subject that never ends":            {`"Fatura \"9\""`, `"Fatura \"9`},
+		"an envelope one field short":          {`NIL NIL "<a@mail.example>"`, `NIL "<a@mail.example>"`},
+		"an address that is no list":           {`((NIL NIL "person" "mail.example"))`, `"person@mail.example"`},
+		"a date that is none":                  {`21-Sep-2026 10:15:00 -0300" RFC822`, `yesterday" RFC822`},
+		"a literal longer than it says":        {"{2}\r\n\r\n)", "{2}\r\n\r\nmore)"},
+		"an item nobody asked for":             {"UID 8 FLAGS ()", "UID 8 X-WHAT () FLAGS ()"},
+		"a word after the end of an answer":    {"{2}\r\n\r\n)", "{2}\r\n\r\n)more"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, password := range []bool{false, true} {

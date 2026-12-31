@@ -347,7 +347,8 @@ func TestAMessageWhoseStructureIsPastAnyBoundIsReadWithoutIt(t *testing.T) {
 			if len(got) != 3 {
 				t.Fatalf("%d of 3 messages were read", len(got))
 			}
-			kept := strings.HasPrefix(name, "something") || strings.HasPrefix(name, "what")
+			// A message in a message is one part, however many there are in it.
+			kept := strings.HasPrefix(name, "something") || strings.HasPrefix(name, "what") || strings.HasPrefix(name, "messages")
 			if n := len(got[2].Parts); n > 0 != kept {
 				t.Errorf("it has %d parts", n)
 			}
