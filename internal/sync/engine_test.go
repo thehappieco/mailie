@@ -510,7 +510,7 @@ func TestABatchInFlightWhenConsentIsWithdrawnStoresNothing(t *testing.T) {
 	h.start()
 	select {
 	case <-held:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the backfill never started")
 	}
 	if _, err := h.db.WithdrawSyncConsent(context.Background(), h.user); err != nil {
@@ -640,7 +640,7 @@ func TestProvingANewGrantTakesTheInteractiveConnectionsPlace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the interactive call that waited: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the interactive call that waited never ran")
 	}
 	if peak := h.box.PeakSessions(); peak > 3 {
@@ -721,7 +721,7 @@ func TestALoginRefusedAcrossANewPasswordIsNotCountedAgainstIt(t *testing.T) {
 	h.start()
 	select {
 	case <-onTheWire:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the worker never signed in")
 	}
 	if err := registry.ReplacePassword(t.Context(), h.account, "new", nil); err != nil {

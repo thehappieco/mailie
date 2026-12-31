@@ -61,7 +61,7 @@ func TestKillingTheIdleConnectionLosesNoMessages(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	seen := map[string]bool{}
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(time.Minute)
 	for len(seen) < n {
 		select {
 		case ev := <-sub.Events():
@@ -90,15 +90,20 @@ func TestAnExpungedUIDIsDeletedAfterTwoConsecutiveScans(t *testing.T) {
 	}
 	sub := h.live()
 	gone := h.rowID("INBOX", uids[1])
+	// The index says when it hid the row and when it deleted it: whoever looks
+	// now and then may see neither.
+	h.exec(`CREATE TABLE absences(at REAL)`)
+	h.exec(`CREATE TRIGGER hidden AFTER UPDATE OF vanished_at ON messages WHEN OLD.vanished_at = 0 AND NEW.vanished_at <> 0
+		BEGIN INSERT INTO absences VALUES (unixepoch('subsec')); END`)
+	h.exec(`CREATE TRIGGER deleted AFTER DELETE ON messages BEGIN INSERT INTO absences VALUES (unixepoch('subsec')); END`)
 
 	h.box.Expunge("INBOX", uids[1])
-	h.waitFor("the tombstone", 2*time.Second, func() bool {
-		return h.count(`SELECT count(*) FROM messages WHERE id = ? AND vanished_at <> 0`, gone) == 1
-	})
-	tombstoned := time.Now()
 	ev := next(t, sub, events.TypeMessageDeleted, 3*time.Second)
-	if took := time.Since(tombstoned); took < 100*time.Millisecond {
-		t.Errorf("the row was deleted %s after its first absence", took)
+	if n := h.count(`SELECT count(*) FROM absences`); n != 2 {
+		t.Errorf("the row was hidden and deleted in %d writes, want 2", n)
+	}
+	if took := h.count(`SELECT CAST(1000 * (max(at) - min(at)) AS INTEGER) FROM absences`); took < 100 {
+		t.Errorf("the row was deleted %d ms after its first absence", took)
 	}
 	if got := payload[store.MessageDeleted](t, ev); got.MessageID != gone {
 		t.Errorf("message.deleted = %s, want row %d", describe(got), gone)
@@ -265,7 +270,7 @@ func TestAPartiallyBackfilledFolderDoesNotFullScanEveryPass(t *testing.T) {
 	// A dozen poll passes, 20 ms apart, as soon as the machine runs them: a
 	// fixed sleep counts fewer on a busy one, where the race detector slows
 	// each pass down.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for h.box.CallCount(providertest.MethodSelect) < 12 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}

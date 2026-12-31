@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,9 +51,9 @@ func TestABatchOfHeavyMessagesIsWrittenInMoreThanOneTransaction(t *testing.T) {
 	// all of them are indexed, with everything of theirs, and the writer is let
 	// go of along the way.
 	const messages = 7
-	deliver := func(h *harness) {
+	deliver := func(h *harness, at time.Time) {
 		for i := range messages {
-			h.box.Deliver("Receipts", heavyMail(fmt.Sprintf("m%d", i), time.Now()))
+			h.box.Deliver("Receipts", heavyMail(fmt.Sprintf("m%d", i), at))
 		}
 	}
 	for _, way := range []struct {
@@ -62,12 +63,12 @@ func TestABatchOfHeavyMessagesIsWrittenInMoreThanOneTransaction(t *testing.T) {
 		said int
 	}{
 		{name: "the first sync", run: func(h *harness) {
-			deliver(h)
+			deliver(h, time.Now())
 			h.start()
 		}},
 		{name: "new mail", said: messages, run: func(h *harness) {
 			h.live()
-			deliver(h)
+			deliver(h, time.Now())
 			h.triggered()
 		}},
 		{name: "a folder numbered again", run: func(h *harness) {
@@ -75,9 +76,19 @@ func TestABatchOfHeavyMessagesIsWrittenInMoreThanOneTransaction(t *testing.T) {
 			h.box.Deliver("Receipts", mail("first", time.Now().Add(-100*time.Hour)))
 			h.triggered()
 			h.waitFor("the first message", 10*time.Second, func() bool { return h.indexed("Receipts") == 1 })
+			// All of it at once, for a pass still under way, and dated from
+			// before the last one: what came since is new, and announced.
+			var changing sync.Mutex
+			changing.Lock()
+			h.box.OnCall(func(context.Context, providertest.Call) error {
+				changing.Lock()
+				defer changing.Unlock()
+				return nil
+			})
 			h.box.Expunge("Receipts", 1)
-			deliver(h)
+			deliver(h, time.Now().Add(-time.Hour))
 			h.box.ChangeUIDValidity("Receipts")
+			changing.Unlock()
 			h.triggered()
 		}},
 	} {

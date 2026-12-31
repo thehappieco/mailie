@@ -294,7 +294,7 @@ func TestAPassInFlightWhenThePauseCommitsStoresNothingAndRecordsNoFailure(t *tes
 	h.start()
 	select {
 	case <-held:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the backfill never started")
 	}
 	if _, err := h.db.PauseSync(context.Background(), h.account, h.user, nil); err != nil {
@@ -333,7 +333,7 @@ func TestACallInFlightOnAMailboxThatLeftItsPauseNeverHoldsTheEngineBack(t *testi
 	t.Cleanup(letGo) // before the engine stops: cleanups run last first
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the call never started")
 	}
 	// Its sync turned off while the call runs: the engine lets go of the

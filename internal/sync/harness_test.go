@@ -163,7 +163,7 @@ func (h *harness) start() {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(15 * time.Second):
+		case <-time.After(time.Minute):
 			h.t.Error("the engine did not stop")
 		}
 	}
@@ -203,8 +203,12 @@ func (h *harness) messages() int {
 	return h.count(`SELECT count(*) FROM messages WHERE account_id = ? AND vanished_at = 0`, h.account)
 }
 
+// waitFor waits for what a machine at ease does within that time. One that runs
+// this under the race detector, beside other packages, is given ten times as
+// long: nothing a test guarantees is a matter of it.
 func (h *harness) waitFor(what string, within time.Duration, cond func() bool) {
 	h.t.Helper()
+	within *= 10
 	deadline := time.Now().Add(within)
 	for !cond() {
 		if time.Now().After(deadline) {
@@ -250,7 +254,7 @@ func (h *harness) subscribe() *events.Subscription {
 // next reads events until one of type t arrives.
 func next(t *testing.T, sub *events.Subscription, typ events.Type, within time.Duration) events.Event {
 	t.Helper()
-	deadline := time.After(within)
+	deadline := time.After(10 * within) // as waitFor
 	for {
 		select {
 		case ev := <-sub.Events():

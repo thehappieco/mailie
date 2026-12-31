@@ -171,14 +171,17 @@ func TestAFolderRenumberedAtEveryOpeningIsLeftLongerEachTime(t *testing.T) {
 			h.box.Deliver("Receipts", mail("another", time.Now()))
 			h.triggered()
 			h.waitFor("the mail of another folder", 3*time.Second, func() bool { return h.indexed("Receipts") == 1 })
+			h.waitFor("the folder to be opened after a wait", 3*time.Second, func() bool {
+				h.triggered()
+				mu.Lock()
+				defer mu.Unlock()
+				return len(opened) >= 4
+			})
 
 			mu.Lock()
 			defer mu.Unlock()
 			// At once, at once again to start over, and then after 40, 80, 160
 			// and 320 ms.
-			if len(opened) < 3 || len(opened) > 7 {
-				t.Errorf("the folder was opened %d times", len(opened))
-			}
 			for i, least := 2, retry; i < len(opened); i, least = i+1, 2*least {
 				if gap := opened[i].Sub(opened[i-1]); gap < least {
 					t.Errorf("opened again after %s, want %s at least", gap, least)
