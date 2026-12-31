@@ -52,9 +52,14 @@ type worker struct {
 	// the sync loop, and longer than any one connection.
 	renumberings map[int64]renumbering
 
-	// Retry bookkeeping, owned by the sync loop.
+	// resumes is a worker the engine's own start began: it goes on with the
+	// wait the account was in when the last one stopped.
+	resumes bool
+
+	// Retry bookkeeping, owned by the sync loop. triedAt is when the
+	// connection after the last failure was to begin.
 	failures    int
-	lastFailure time.Time
+	triedAt     time.Time
 	lastOKWrite time.Time
 	recordedBad bool
 }
@@ -178,6 +183,7 @@ func (w *worker) run(ctx context.Context) {
 		}
 	}
 	log := w.m.log.With("account", w.id)
+	w.resume(ctx)
 	for ctx.Err() == nil {
 		err := w.connected(ctx)
 		if ctx.Err() != nil {
@@ -217,10 +223,34 @@ func (w *worker) run(ctx context.Context) {
 			log.Warn("recording a sync failure failed", "err", rerr)
 		}
 		w.recordedBad = true
-		w.setBackoff(true)
-		w.wait(ctx, delay)
-		w.setBackoff(false)
+		w.backOff(ctx, delay)
 	}
+}
+
+// backOff waits out a failure, and says meanwhile that it does.
+func (w *worker) backOff(ctx context.Context, d time.Duration) {
+	w.setBackoff(true)
+	w.wait(ctx, d)
+	w.setBackoff(false)
+}
+
+// resume goes on with a wait that a stop of the daemon cut short, and with the
+// count of failures it came of: a server that ends every connection, or the
+// daemon itself, is not met by all of them again the moment it starts.
+func (w *worker) resume(ctx context.Context) {
+	if !w.resumes {
+		return
+	}
+	acct, err := w.m.accounts.Get(ctx, w.id)
+	if err != nil {
+		return // the connection asks again, and says why
+	}
+	left := min(acct.NextRetryAt.Sub(w.m.opts.Now()), w.m.opts.LongBackoff)
+	if acct.NextRetryAt.IsZero() || left <= 0 {
+		return
+	}
+	w.failures, w.triedAt, w.recordedBad = acct.ConsecutiveFailures, acct.NextRetryAt, true
+	w.backOff(ctx, left)
 }
 
 // failureLog is how a failed sync connection is logged, by what failed and
@@ -261,15 +291,21 @@ func (w *worker) wait(ctx context.Context, d time.Duration) {
 
 // retryDelay is how long to wait after a failed connection, by what failed.
 func (w *worker) retryDelay(err error) time.Duration {
-	o := w.m.opts
-	now := o.Now()
-	if now.Sub(w.lastFailure) > o.BackoffReset {
+	now := w.m.opts.Now()
+	// Counted from when it was tried, or the longest waits would end the count
+	// that made them so long.
+	if now.Sub(w.triedAt) > w.m.opts.BackoffReset {
 		w.failures = 0
 	}
-	w.lastFailure = now
-	n := w.failures
+	delay := w.delayAfter(err, w.failures)
 	w.failures++
+	w.triedAt = now.Add(delay)
+	return delay
+}
 
+// delayAfter is retryDelay for the failure that n others came before.
+func (w *worker) delayAfter(err error, n int) time.Duration {
+	o := w.m.opts
 	switch {
 	case errors.Is(err, provider.ErrNeedsReauth), errors.Is(err, provider.ErrAuthFailed),
 		errors.Is(err, provider.ErrNotConnected):

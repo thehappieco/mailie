@@ -241,3 +241,25 @@ func TestAMailboxFullOfMessagesThatCannotBeReadIsAskedForNowAndThen(t *testing.T
 		t.Errorf("%d connections in an hour: %v", most, hours)
 	}
 }
+
+func TestAServerThatEndsEveryConnectionIsTriedLessAndLess(t *testing.T) {
+	// Each lasts for some minutes, and the longest wait is longer than what
+	// ends a count of failures: it is no pause without one.
+	now := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	w := &worker{m: &Manager{opts: Options{Now: func() time.Time { return now }}.withDefaults()}}
+	var waits []time.Duration
+	for range 40 {
+		waits = append(waits, w.retryDelay(provider.ErrConnClosed))
+		now = now.Add(waits[len(waits)-1] + 3*time.Minute)
+	}
+	for i, wait := range waits[stubbornFailures:] {
+		if wait != w.m.opts.LongBackoff {
+			t.Fatalf("after %d failures it waits %s: %v", stubbornFailures+i, wait, waits)
+		}
+	}
+	// One that held for longer than that starts over.
+	now = now.Add(w.m.opts.BackoffReset)
+	if wait := w.retryDelay(provider.ErrConnClosed); wait > 2*w.m.opts.BackoffBase {
+		t.Errorf("after a connection that held it waits %s", wait)
+	}
+}

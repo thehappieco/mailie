@@ -29,8 +29,8 @@ func (w *worker) idleLoop(ctx context.Context, mb provider.Mailbox) {
 	}()
 	o := w.m.opts
 	failures := 0
-	var lastFailure time.Time
 	for ctx.Err() == nil {
+		began := o.Now()
 		up, err := w.idleConnection(ctx, mb)
 		w.idleUp.Store(false)
 		if ctx.Err() != nil {
@@ -41,11 +41,9 @@ func (w *worker) idleLoop(ctx context.Context, mb provider.Mailbox) {
 				"class", provider.Class(err), "err", err)
 			return
 		}
-		now := o.Now()
-		if up || now.Sub(lastFailure) > o.BackoffReset {
+		if up && o.Now().Sub(began) >= settled {
 			failures = 0
 		}
-		lastFailure = now
 		delay := exponential(o.BackoffBase, o.BackoffMax, failures)
 		failures++
 		w.m.log.Debug("the idle connection dropped; reconnecting", "account", w.id, "class", provider.Class(err),
@@ -59,6 +57,10 @@ func (w *worker) idleLoop(ctx context.Context, mb provider.Mailbox) {
 		}
 	}
 }
+
+// settled is how long an idle connection has to have lasted for the next one to
+// begin at once: a server that ends each as it begins is dialled less and less.
+const settled = time.Minute
 
 // permanentForIdle is a failure the idle loop should not retry on its own.
 func permanentForIdle(err error) bool {
@@ -74,7 +76,7 @@ func permanentForIdle(err error) bool {
 }
 
 // idleConnection is one idle connection from dial to failure. It reports
-// whether it got as far as idling, which resets the backoff.
+// whether it got as far as idling, which resets the backoff once it lasted.
 func (w *worker) idleConnection(ctx context.Context, mb provider.Mailbox) (up bool, err error) {
 	defer func() {
 		if p := recover(); p != nil {

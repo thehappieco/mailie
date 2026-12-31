@@ -79,6 +79,7 @@ type Manager struct {
 	mu       sync.Mutex
 	running  bool
 	closed   bool
+	started  bool // the accounts that may sync were looked at once
 	workers  map[string]*worker
 	stopping map[string]chan struct{} // done channels of workers told to stop
 	pending  map[string]bool          // accounts to reconcile
@@ -310,6 +311,7 @@ func (m *Manager) reconcileAll(ctx context.Context) {
 			m.startLocked(ctx, id)
 		}
 	}
+	m.started = true
 }
 
 // startLocked starts a worker. A worker for the same account still logging
@@ -317,6 +319,7 @@ func (m *Manager) reconcileAll(ctx context.Context) {
 // would break the budget.
 func (m *Manager) startLocked(ctx context.Context, id string) {
 	w := newWorker(ctx, m, id, m.stopping[id])
+	w.resumes = !m.started
 	m.workers[id] = w
 	m.wg.Add(1)
 	go func() {
