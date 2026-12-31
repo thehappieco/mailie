@@ -241,8 +241,12 @@ func TestWhatHonestServersSayUnaskedCostsNothing(t *testing.T) {
 	for i := range names {
 		names[i] = fmt.Sprintf("X-EXTENSION-%d", i)
 	}
+	messages := 100_000
+	if underRace {
+		messages /= 10 // a NOOP is waited for thirty seconds
+	}
 	news := new(strings.Builder)
-	for i := range 100_000 {
+	for i := range messages {
 		fmt.Fprintf(news, "* %d FETCH (FLAGS (\\Seen $Label))\r\n", i%3+1)
 	}
 	for name, answer := range map[string]string{
@@ -252,7 +256,7 @@ func TestWhatHonestServersSayUnaskedCostsNothing(t *testing.T) {
 		"what is enabled, in a sentence":  "* NO [ALERT] * ENABLED QRESYNC\r\n",
 		"no words at all":                 "* OK\r\n* NO \r\n",
 		"what nobody uses":                "* ID (\"name\" {7}\r\nDovecot)\r\n* QUOTA \"\" (STORAGE 1 2)\r\n* 0 RECENT\r\n* LIST (\\Marked) \"/\" X\r\n* SEARCH 1\r\n",
-		"the news of a hundred thousand":  news.String(),
+		"the news of most of a folder":    news.String(),
 		"flags with a blank before them":  "* 1 FETCH (FLAGS ( \\Seen))\r\n",
 		"an EXPUNGE of a message it lost": "* 0 EXPUNGE\r\n",
 	} {
@@ -535,6 +539,7 @@ func TestABodyNobodyAskedForIsReadPastAndNotKept(t *testing.T) {
 
 func TestAMessageDescribedWithoutEndCannotBeReadAndCostsLittleMemory(t *testing.T) {
 	// Which is for the hunt by halves to find (internal/sync/unreadable.go).
+	tensOfMegabytes(t)
 	for name, c := range map[string]struct{ begins, goesOn string }{
 		"in its structure":    {"BODYSTRUCTURE (", strings.Repeat(`("text" "plain" NIL NIL NIL "7bit" 1 1)`, 1<<10)},
 		"in how much is said": {"UID 1 ", strings.Repeat("FLAGS () ", 4<<10)},

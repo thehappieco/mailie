@@ -22,9 +22,9 @@ jobs:
       - run: go build ./...
       # On Linux the race detector needs cgo: this run alone turns it on, and
       # nothing it builds ships (the Makefile's test-race does the same). The
-      # store's package runs near ten minutes under the race detector and
-      # coverage on a hosted runner, past go test's default limit: twenty.
-      - run: go test -race -timeout 20m -coverprofile=coverage.out ./...
+      # service's package runs near sixteen minutes under the race detector and
+      # coverage on a hosted runner, past go test's default limit: forty.
+      - run: go test -race -timeout 40m -coverprofile=coverage.out ./...
         env: {CGO_ENABLED: "1"}
       - name: Fuzz smoke
         run: make fuzz

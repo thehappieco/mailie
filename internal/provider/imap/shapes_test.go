@@ -81,13 +81,21 @@ func TestAParameterWithoutANameIsLeftOutAndTheOthersKeepTheirs(t *testing.T) {
 	}
 }
 
+// tensOfMegabytes is for a test in which one goroutine reads as many, a byte at
+// a time. That takes a second, and minutes under the race detector, which has
+// nothing to say of it: the integration tier runs every test without it.
+func tensOfMegabytes(t *testing.T) {
+	t.Helper()
+	if underRace || testing.Short() {
+		t.Skip("tens of megabytes, a byte at a time")
+	}
+}
+
 func TestADescriptionLongerThanAnyIsReadWhereMostOfItIsLeftOut(t *testing.T) {
 	// A large mail with many others in it may take its server several times its
 	// size to describe. Nearly none of that is kept, and the mail beside it is
 	// read.
-	if testing.Short() {
-		t.Skip("60 MB")
-	}
+	tensOfMegabytes(t)
 	inner := `("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 30 (NIL NIL ((` + `"` + strings.Repeat("n", 60<<10) + `" NIL "a" "b")) NIL NIL NIL NIL NIL NIL NIL) ` + plainStructure + ` 4)`
 	structure := "(" + strings.Repeat(inner, 1000) + ` "MIXED")`
 	if len(structure) < 2*maxAnswer-(8<<20) {
@@ -103,6 +111,7 @@ func TestADescriptionLongerThanAnyIsReadWhereMostOfItIsLeftOut(t *testing.T) {
 
 func TestAnAnswerOfWhichMoreIsKeptThanThereIsEndsTheConnection(t *testing.T) {
 	// What go-imap gets of one message has the bound the whole answer had.
+	tensOfMegabytes(t)
 	envelope := strings.Replace(plainEnvelope, "Fatura", strings.Repeat("s", 30<<10), 1)
 	said := "* 2 FETCH (UID 2" + strings.Repeat(" ENVELOPE "+envelope+" BODYSTRUCTURE "+"("+strings.Repeat(plainStructure, 11_000)+` "MIXED")`, 90) + ")\r\n"
 	sess := says(100, "UID FETCH", said).open(t, provider.RoleSync)

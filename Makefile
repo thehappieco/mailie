@@ -26,11 +26,11 @@ run: build ## Build and run the daemon (reads .env)
 test: ## Run the unit tier
 	$(GO) test $(PKGS)
 
-test-race: ## Run the unit tier with the race detector (twenty minutes a package: the store's runs near ten)
-	CGO_ENABLED=$(RACE_CGO) $(GO) test -race -timeout 20m $(PKGS)
+test-race: ## Run the unit tier with the race detector (forty minutes a package: the service's runs near sixteen on a hosted runner)
+	CGO_ENABLED=$(RACE_CGO) $(GO) test -race -timeout 40m $(PKGS)
 
 cover: ## Report coverage
-	CGO_ENABLED=$(RACE_CGO) $(GO) test -race -timeout 20m -coverprofile=coverage.out $(PKGS)
+	CGO_ENABLED=$(RACE_CGO) $(GO) test -race -timeout 40m -coverprofile=coverage.out $(PKGS)
 	$(GO) tool cover -func=coverage.out | tail -1
 
 fuzz: ## Short fuzz pass over every fuzz target (the MIME parser lives or dies here)
