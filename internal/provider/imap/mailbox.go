@@ -155,6 +155,7 @@ func (m *Mailbox) negotiate(ctx context.Context, sess *session) error {
 		return sess.classify(err)
 	}
 	sess.caps = capsFrom(caps)
+	sess.utf8Names = caps.Has(imap.CapIMAP4rev2)
 
 	// UTF8=ACCEPT, and only that, when the server offers it.
 	//
@@ -176,11 +177,16 @@ func (m *Mailbox) negotiate(ctx context.Context, sess *session) error {
 	if !caps.Has(imap.CapUTF8Accept) {
 		return nil
 	}
-	err = sess.run(ctx, opTimeout, func() error {
-		_, err := sess.client.Enable(imap.CapUTF8Accept).Wait()
+	var enabled *imapclient.EnableData
+	err = sess.run(ctx, opTimeout, func() (err error) {
+		enabled, err = sess.client.Enable(imap.CapUTF8Accept).Wait()
 		return err
 	})
-	return sess.classify(err)
+	if err != nil {
+		return sess.classify(err)
+	}
+	sess.utf8Names = sess.utf8Names || enabled.Caps.Has(imap.CapUTF8Accept)
+	return nil
 }
 
 // capabilities asks the server what it can do. Asked every time, never read

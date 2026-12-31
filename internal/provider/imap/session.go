@@ -31,7 +31,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -79,6 +78,9 @@ type session struct {
 	// password is a connection signed in with a password, whose errors keep
 	// no word of the server's (classify).
 	password bool
+	// utf8Names is a connection whose commands name a folder as it is, and not
+	// in modified UTF-7 (canName).
+	utf8Names bool
 
 	mu       sync.Mutex
 	selected *provider.FolderStatus
@@ -328,7 +330,7 @@ func (s *session) ListFolders(ctx context.Context, withStatus bool) ([]provider.
 	err := s.run(ctx, opTimeout, func() error {
 		cmd := s.client.List("", "*", &options)
 		for d := cmd.Next(); d != nil; d = cmd.Next() {
-			if canName(d.Mailbox) {
+			if s.canName(d.Mailbox) {
 				data = append(data, d)
 			} else {
 				unnamed++
@@ -366,9 +368,14 @@ func (s *session) ListFolders(ctx context.Context, withStatus bool) ([]provider.
 	return out, nil
 }
 
-// canName reports whether a folder's name is one a command can hold.
-func canName(folder string) bool {
-	return folder != "" && len(folder) <= maxFolderName && !strings.ContainsFunc(folder, unicode.IsControl)
+// canName reports whether a folder can be named to its server. In modified UTF-7
+// a name may have any character there is. One that goes as it is goes in quotes,
+// which hold any but NUL and the two that end a line. A name with what Unicode
+// has for control in it is an ordinary folder's: it is what is left of one that
+// somebody's program encoded twice.
+func (s *session) canName(folder string) bool {
+	return folder != "" && len(folder) <= maxFolderName &&
+		(!s.utf8Names || !strings.ContainsAny(folder, "\x00\r\n"))
 }
 
 func (s *session) Select(ctx context.Context, name string, readOnly bool, expectUIDValidity uint32) (provider.FolderStatus, error) {

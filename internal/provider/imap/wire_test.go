@@ -634,19 +634,51 @@ func TestAListingOfFoldersEndsAtMoreThanAnyMailboxHas(t *testing.T) {
 
 func TestAFolderNoCommandCanNameIsNotListed(t *testing.T) {
 	longest := strings.Repeat("n", maxFolderName)
-	sess := says(0, "LIST", "* LIST () \"/\" INBOX\r\n* LIST () \"/\" \"\"\r\n* LIST () \"/\" "+longest+"\r\n"+
-		"* LIST () \"/\" "+longest+"n\r\n* LIST () \"/\" \"two&AA0ACg-lines\"\r\n* LIST () \"/\" {7}\r\n&AAA-\"x\r\n* LIST () \"/\" \"Entw&APw-rfe\"\r\n").
-		open(t, provider.RoleSync)
-	folders, err := sess.ListFolders(t.Context(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, f := range folders {
-		names = append(names, f.Name)
-	}
-	if want := []string{"INBOX", longest, "Entwürfe"}; !slices.Equal(names, want) {
-		t.Errorf("the folders are %.80q", names)
+	said := "* LIST () \"/\" INBOX\r\n* LIST () \"/\" \"\"\r\n* LIST () \"/\" " + longest + "\r\n* LIST () \"/\" " + longest + "n\r\n" +
+		"* LIST () \"/\" \"Entw&APw-rfe\"\r\n" +
+		// An accented name that was encoded twice, with what Unicode has for
+		// control past ASCII in it: an ordinary folder. So is one with a tab.
+		"* LIST () \"/\" \"Relat&AMMAiQ-rios\"\r\n* LIST () \"/\" \"a&AAk-b\"\r\n* LIST () \"/\" \"a&AH8-b\"\r\n" +
+		// And these in modified UTF-7 alone.
+		"* LIST () \"/\" \"two&AA0ACg-lines\"\r\n* LIST () \"/\" {7}\r\n&AAA-\"x\r\n"
+	ordinary := []string{"INBOX", longest, "Entwürfe", "Relat\u00c3\u0089rios", "a\tb", "a\x7fb"}
+	every := append(slices.Clone(ordinary), "two\r\nlines", "\x00\"x")
+	for name, c := range map[string]struct {
+		caps, enabled string
+		want          []string
+	}{
+		"names in modified UTF-7":                 {"", "", every},
+		"names as they are":                       {"ENABLE UTF8=ACCEPT", "* ENABLED UTF8=ACCEPT\r\n", ordinary},
+		"names as they are, with nothing enabled": {"IMAP4rev2", "", ordinary},
+		"a server that enabled nothing":           {"ENABLE UTF8=ACCEPT", "* ENABLED\r\n", every},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := hostile{caps: c.caps, say: func(conn net.Conn, tag, command string) bool {
+				answer := map[string]string{"LIST": said, "ENABLE": c.enabled}
+				word, _, _ := strings.Cut(command, " ")
+				if answer[word] == "" {
+					return false
+				}
+				_, _ = io.WriteString(conn, answer[word]+tag+" OK done\r\n")
+				return true
+			}}.open(t, provider.RoleSync)
+			folders, err := sess.ListFolders(t.Context(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, f := range folders {
+				names = append(names, f.Name)
+			}
+			if !slices.Equal(names, c.want) {
+				t.Errorf("the folders are %.80q", names)
+			}
+			for _, name := range names {
+				if _, err := sess.Select(t.Context(), name, true, 0); err != nil {
+					t.Errorf("%.80q is listed and cannot be opened: %v", name, err)
+				}
+			}
+		})
 	}
 }
 
