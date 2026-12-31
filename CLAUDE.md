@@ -452,6 +452,9 @@ the long form of this file.
   whose name go-imap cannot decode (`readableName`), and for
   anything else past a bound ends the connection (`ErrConnClosed`), said once in the log with the
   account and the bound. An item that never ends is `ErrUnreadable`, for the engine's hunt by halves.
+  What all the connections hold of what their servers said has one figure too (`imap/held.go`,
+  `maxHeldByAll`, 384 MB counted at no less than it takes): past it the one that holds the most is
+  ended, whoever asked, and no other; a new answer that is kept is counted there (`held.change`).
   It alone times what a server says (`receive`), by the time waited for it. Encoded words go through
   one decoder per charset and connection (`words.go`). The raw trace is taken in front of it. Submission is metered beneath TLS and ends with its caller
   until the body begins (`ErrOutcomeUnknown` past it); `SendResult` carries no server's reply. What
@@ -602,7 +605,10 @@ the long form of this file.
   callback. A stopped account's connections end within `IdleStopTimeout`, the interactive call under
   way included, unless it was paused or started again. A folder renumbered again is left for 5
   minutes, doubled each time, 6 hours at most; a folder listed and then missing asks for no new
-  listing before its retry.
+  listing before its retry. The wait after a failure is counted from when the connection was tried,
+  and goes on over a restart of the daemon (`worker.resume`, 15 minutes at most); an idle connection
+  that lasted less than a minute has the next one wait longer. What a search found is held as numbers,
+  in order, and never in a map: a folder has millions.
 - `internal/service` — the use cases and all authorization, access to mailboxes included; a
   concrete struct, not an interface. Whether anybody signs in is decided here (`external.go`):
   `passwordsInUse` refuses every route that signs in with a password, signs up, recovers or resets
