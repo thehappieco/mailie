@@ -395,16 +395,13 @@ func (p *pass) progress(ctx context.Context, force bool) {
 	}
 }
 
+// sortedUnique puts what a search found in order, once each, where it is: a
+// folder of millions is not held twice.
 func sortedUnique(uids []imap.UID) []imap.UID {
-	out := append([]imap.UID(nil), uids...)
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	w := 0
-	for _, u := range out {
-		if u == 0 || (w > 0 && out[w-1] == u) {
-			continue
-		}
-		out[w] = u
-		w++
+	slices.Sort(uids)
+	uids = slices.Compact(uids)
+	if len(uids) > 0 && uids[0] == 0 {
+		uids = uids[1:]
 	}
-	return out[:w]
+	return uids
 }

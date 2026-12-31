@@ -366,21 +366,21 @@ func (p *pass) resync(ctx context.Context, f store.Folder, sel provider.FolderSt
 		return err
 	}
 	at := place{accountID: p.acct.ID, folderID: f.ID, uidvalidity: sel.UIDValidity}
-	newest := slices.Clone(uids) // first, as they are asked for
-	slices.Reverse(newest)
 	size := p.m.opts.BatchSize
-	for len(newest) > 0 {
-		n := p.m.unreadable.batch(at, size, len(newest), func(i int) imap.UID { return newest[i] })
-		got, err := p.fetch(ctx, at, newest[:n])
+	for left := len(uids); left > 0; {
+		n := p.m.unreadable.batch(at, size, left, func(i int) imap.UID { return uids[left-1-i] })
+		newest := slices.Clone(uids[left-n : left]) // first, as they are asked for
+		slices.Reverse(newest)
+		got, err := p.fetch(ctx, at, newest)
 		if err != nil {
 			return err
 		}
 		size = p.m.opts.nextSize(size, n, got.done)
-		newest = newest[got.done:]
+		left -= got.done
 		err = p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
 			res, err := p.m.store.ApplySummaries(ctx, tx, store.SummaryBatch{
 				AccountID: p.acct.ID, FolderID: f.ID, UIDValidity: sel.UIDValidity, Mode: store.ApplyResync,
-				Summaries: got.sums, ClaimOnly: claimOnly, ActionMark: got.mark, Now: now,
+				Summaries: got.sums, ClaimOnly: claimOnly(newest), ActionMark: got.mark, Now: now,
 			})
 			return res.Events, err
 		})
@@ -420,8 +420,9 @@ func (p *pass) resync(ctx context.Context, f store.Folder, sel provider.FolderSt
 }
 
 // resyncUIDs searches a resyncing folder: every UID that may claim a stale
-// row, and which of them are outside the folder's initial window and may only
-// claim one.
+// row, and which of a batch of them are outside the folder's initial window and
+// may only claim one. A resync lasts for as long as its server makes it, and a
+// folder holds millions, so both are lists of numbers and nothing more.
 //
 // The search starts a day before the oldest stale row. SINCE compares
 // calendar dates — in the server's zone or the message's, never more than a
@@ -429,7 +430,7 @@ func (p *pass) resync(ctx context.Context, f store.Folder, sel provider.FolderSt
 // leave the message itself out, and the resync would delete it as gone. A
 // folder whose initial sync had not finished is searched over its whole
 // window too: this resync is what finishes it.
-func (p *pass) resyncUIDs(ctx context.Context, f store.Folder, start store.ResyncStart) ([]imap.UID, map[imap.UID]bool, error) {
+func (p *pass) resyncUIDs(ctx context.Context, f store.Folder, start store.ResyncStart) ([]imap.UID, func([]imap.UID) map[imap.UID]bool, error) {
 	window := p.windowOf(f)
 	since := start.Oldest.AddDate(0, 0, -1)
 	switch {
@@ -444,21 +445,20 @@ func (p *pass) resyncUIDs(ctx context.Context, f store.Folder, start store.Resyn
 	}
 	uids := sortedUnique(found)
 	if window.IsZero() || !since.Before(window) {
-		return uids, nil, nil
+		return uids, func([]imap.UID) map[imap.UID]bool { return nil }, nil
 	}
 	inside, err := p.s.UIDs(ctx, uidRange(1, 0), window)
 	if err != nil {
 		return nil, nil, err
 	}
-	in := make(map[imap.UID]bool, len(inside))
-	for _, u := range inside {
-		in[u] = true
-	}
-	claimOnly := map[imap.UID]bool{}
-	for _, u := range uids {
-		if !in[u] {
-			claimOnly[u] = true
+	inside = sortedUnique(inside)
+	return uids, func(batch []imap.UID) map[imap.UID]bool {
+		claimOnly := map[imap.UID]bool{}
+		for _, u := range batch {
+			if _, in := slices.BinarySearch(inside, u); !in {
+				claimOnly[u] = true
+			}
 		}
-	}
-	return uids, claimOnly, nil
+		return claimOnly
+	}, nil
 }
