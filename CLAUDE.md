@@ -261,6 +261,10 @@ the long form of this file.
   removed at or after the request's first second (recovered and removed again since), and
   `DismissNoticesFor` (a person's notices by journal id, at most `MaxNoticesDismissed`, an id they
   hold none of done); `PurgedIn` reads a deletion for good from a workspace's journal.
+  A search is a `Match` (`matching.go`), and counts the places it would gather before it gathers any
+  (`Store.words`, tables of one connection's own): a last word that begins too many is matched whole,
+  and one too large is refused; one search reads the text index at a time, and in the service each
+  caller's wait for their own (`turns`). A new way to search goes through it.
   A row of `SearchMessages` has the first 100 of From and To and no Cc, Bcc, Reply-To, id,
   reference or group key: `Message` has them. What a mailbox holds (`usage.go`, `Usage`): usage rule 1 (`RuleVersion`), logical and
   deterministic, the same rows giving the same figure on every server and after every `VACUUM`:
@@ -453,8 +457,10 @@ the long form of this file.
   anything else past a bound ends the connection (`ErrConnClosed`), said once in the log with the
   account and the bound. An item that never ends is `ErrUnreadable`, for the engine's hunt by halves.
   What all the connections hold of what their servers said has one figure too (`imap/held.go`,
-  `maxHeldByAll`, 384 MB counted at no less than it takes): past it the one that holds the most is
-  ended, whoever asked, and no other; a new answer that is kept is counted there (`held.change`).
+  `maxHeldByAll`, 384 MB counted at no less than it takes): past it, whoever asked, the one that
+  holds the most is ended of the workspace whose mailboxes hold the most together
+  (`provider.Config.Whose`); a new answer that is kept is counted there (`held.change`). What this
+  side writes is never as long as a server likes either: a set of UIDs it chose is asked for as a range.
   It alone times what a server says (`receive`), by the time waited for it. Encoded words go through
   one decoder per charset and connection (`words.go`). The raw trace is taken in front of it. Submission is metered beneath TLS and ends with its caller
   until the body begins (`ErrOutcomeUnknown` past it); `SendResult` carries no server's reply. What
@@ -606,8 +612,8 @@ the long form of this file.
   callback. A stopped account's connections end within `IdleStopTimeout`, the interactive call under
   way included, unless it was paused or started again. A folder renumbered again is left for 5
   minutes, doubled each time, 6 hours at most; a folder listed and then missing asks for no new
-  listing before its retry. The wait after a failure is counted from when the connection was tried,
-  and goes on over a restart of the daemon (`worker.resume`, 15 minutes at most); an idle connection
+  listing before its retry. A failure is forgiven for every two minutes the next connection lasts
+  (`worker.retryDelay`), and a wait goes on over a restart of the daemon (`worker.resume`, 15 minutes at most); an idle connection
   that lasted less than a minute has the next one wait longer. What a search found is held as numbers,
   in order, and never in a map: a folder has millions.
 - `internal/service` — the use cases and all authorization, access to mailboxes included; a
