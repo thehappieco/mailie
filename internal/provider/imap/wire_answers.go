@@ -171,6 +171,17 @@ func (w *wire) answer(cmd *asked, kind string, most int, read func()) {
 	}
 	w.limit = maxLine
 	read()
+	if kind != "LIST" && kind != "STATUS" || w.err != nil {
+		return
+	}
+	listed, more := int64(0), weighs(w.out)
+	w.held.change(w, func(s *share) {
+		s.listed += more
+		listed = s.listed
+	})
+	if listed > maxListed {
+		w.refuse(provider.ErrConnClosed, "the server said more of the folders than any mailbox holds")
+	}
 }
 
 // rest leaves this line out, whatever is left of it, and follows of it only
@@ -306,7 +317,7 @@ func (w *wire) enabling() {
 // it is left out: none is asked for.
 func (w *wire) folder() {
 	w.space()
-	w.flags(maxLine / 4)
+	w.flags(maxAttributes)
 	w.space()
 	w.nstring(8)
 	w.space()
@@ -462,7 +473,9 @@ func (w *wire) flags(most int) {
 // They are counted as they come, before any range is written out, and asked for
 // once the command is over (result). A server may say them in several lines.
 func (w *wire) search() {
-	found := w.result()
+	w.mu.Lock()
+	found := w.found // of the lines before this one
+	w.mu.Unlock()
 	found.most = w.holds()
 	for w.err == nil && w.blank() {
 		if w.peek() == '(' { // the highest MODSEQ of them
@@ -544,6 +557,15 @@ func (w *wire) add(to *numbers, lo, hi uint32) {
 	if w.err == nil && !to.add(lo, hi) {
 		w.refuse(provider.ErrConnClosed, "the server found more messages than the folder holds")
 	}
+	if len(to.spans)%1024 == 0 {
+		w.weighFound(to)
+	}
+}
+
+// weighFound counts what a SEARCH found so far.
+func (w *wire) weighFound(found *numbers) {
+	n := int64(cap(found.spans))*eachSpan + int64(min(found.have, maxFolder))*eachNumber //nolint:gosec // no more than maxFolder
+	w.held.change(w, func(s *share) { s.found = max(s.found, n) })
 }
 
 // finds keeps what a SEARCH found, for result.
@@ -551,6 +573,7 @@ func (w *wire) finds(found numbers) {
 	if w.err != nil {
 		return
 	}
+	w.weighFound(&found)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.found = found

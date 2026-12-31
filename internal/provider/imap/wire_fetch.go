@@ -110,6 +110,8 @@ func (w *wire) fetchNext() {
 		if f.bytes += len(w.out); f.bytes > maxAnswer {
 			w.tooMuch("the server says more of a message than there is")
 		}
+		n := weighs(w.out)
+		w.held.change(w, func(s *share) { s.said += n })
 	default:
 		w.out = w.out[:0]
 	}
@@ -123,7 +125,7 @@ func (w *wire) fetchEnds() {
 		// A body section of no length, which nobody asked for and everybody
 		// passes over: go-imap reads nothing after one until somebody has.
 		w.emit(" BODY[HEADER.FIELDS (X)] {0}\r\n")
-		w.ahead = 0
+		w.ahead, w.stopped = 0, true
 	}
 	w.emit(")")
 	w.end()
@@ -227,6 +229,10 @@ func (w *wire) section() bool {
 	case w.peek() == '{':
 		w.through = w.literal()
 		w.emit("{" + strconv.FormatInt(w.through, 10) + "}\r\n")
+		if name == "HEADER" { // read whole, in a buffer that doubles, where the others go to a file
+			n := 2 * min(w.through, maxHeader)
+			w.held.change(w, func(s *share) { s.said += n })
+		}
 	default:
 		if w.need(maxStructure); w.cut {
 			w.tooMuch("the server sent a text in quotes longer than any there is")

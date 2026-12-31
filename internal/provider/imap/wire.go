@@ -48,6 +48,9 @@ const (
 	// maxFolders is the most lines of one listing of the folders, or of their
 	// figures. Exchange stops at ten thousand folders in a mailbox.
 	maxFolders = 12_000
+	// maxAttributes is how much is kept of what a folder is said to be, which
+	// the index keeps too: more than twice every attribute there is a name for.
+	maxAttributes = 512
 	// maxFolder is the most messages one folder is believed to hold, whatever
 	// it says: three times the largest anybody was seen to have.
 	maxFolder = 3_000_000
@@ -111,6 +114,9 @@ type wire struct {
 
 	said int // the most that is read of what is said of one message
 
+	held    *held // what this connection holds, among all of them
+	stopped bool  // go-imap reads on only once somebody took what it had (fetchEnds)
+
 	// How long the server is waited for (receive).
 	pause, patience time.Duration
 	left            time.Duration // of patience
@@ -148,7 +154,8 @@ type asked struct {
 // newWire puts a wire over conn. refused hears once what the wire itself ended
 // the connection for, before anything fails with it.
 func newWire(conn net.Conn, refused func(error)) *wire {
-	w := &wire{Conn: conn, refused: refused, closed: make(chan struct{}), said: maxSection, pause: answerTimeout, patience: patience}
+	w := &wire{Conn: conn, refused: refused, closed: make(chan struct{}), said: maxSection, pause: answerTimeout, patience: patience, held: byAll}
+	w.held.joins(w)
 	w.in = bufio.NewReaderSize(receiver{w}, 16<<10)
 	w.opening.Store(true)
 	return w
@@ -190,7 +197,10 @@ func (w *wire) SetReadDeadline(time.Time) error { return nil }
 // go-imap says it only once its reader has stopped, which may be waiting for
 // somebody to take what it read.
 func (w *wire) Close() error {
-	w.once.Do(func() { close(w.closed) })
+	w.once.Do(func() {
+		close(w.closed)
+		w.held.leaves(w)
+	})
 	return w.Conn.Close()
 }
 
@@ -213,6 +223,10 @@ func (w *wire) Read(p []byte) (int, error) {
 			w.out = nil // one long answer is not kept for the ones after it
 		}
 		w.out, w.limit, w.mute, w.over = w.out[:0], maxAnswer, false, false
+		if w.stopped {
+			w.stopped = false
+			w.held.change(w, func(s *share) { s.said, s.kept = 0, min(s.kept+s.said, maxKept) })
+		}
 		if w.fetch != nil {
 			w.fetchNext()
 		} else {
@@ -348,6 +362,16 @@ func (w *wire) begins(line string) error {
 	} else if cmd.name == "EXPUNGE" {
 		return errPlainExpunge
 	}
+	// Whoever asks for the next thing is done with the last.
+	w.held.change(w, func(s *share) {
+		s.said, s.kept = 0, 0
+		switch cmd.name {
+		case "SELECT", "EXAMINE":
+			s.found = 0
+		case "LIST":
+			s.listed = 0
+		}
+	})
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	switch cmd.name {
@@ -404,11 +428,14 @@ func (w *wire) holds() uint64 {
 	return min(uint64(w.exists)+arrivals, maxFolder)
 }
 
-// result is what the last SEARCH found, once the server ended it.
+// result is what the last SEARCH found, once the server ended it, and its
+// caller's from here on.
 func (w *wire) result() numbers {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.found
+	found := w.found
+	w.found = numbers{}
+	return found
 }
 
 // The words of the grammar. Each fails, once and for good, on what go-imap's
