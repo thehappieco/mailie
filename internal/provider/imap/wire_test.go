@@ -575,6 +575,71 @@ func TestAMessageDescribedWithoutEndCannotBeReadAndCostsLittleMemory(t *testing.
 	}
 }
 
+func TestWhatIsSaidOfAMessageIsHandedOnOnce(t *testing.T) {
+	// go-imap holds up to thirty-two items of a message before anybody sees the
+	// first of them, and makes much more of a structure than it takes on the wire.
+	other := strings.Replace(plainStructure, "PLAIN", "HTML", 1)
+	envelope := strings.Replace(plainEnvelope, "Fatura", "Outra", 1)
+	said := strings.TrimSuffix(described(1, plainEnvelope, plainStructure, references), ")\r\n") +
+		strings.Repeat(" ENVELOPE "+envelope+" BODYSTRUCTURE "+other+" BODY "+other, 30) + ")\r\n" +
+		described(2, envelope, other, references)
+
+	w := newWire(newReplies(said), func(error) {})
+	if _, err := io.WriteString(w, "T1 UID FETCH 1:2 (ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES)])\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	handed, err := io.ReadAll(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for item, want := range map[string]int{"ENVELOPE (": 2, "BODYSTRUCTURE (": 2, "BODY (": 0, `"Outra"`: 1, `"HTML"`: 1} {
+		if n := strings.Count(string(handed), item); n != want {
+			t.Errorf("%s was handed on %d times, want %d", item, n, want)
+		}
+	}
+	got := readAll(t, said)
+	if len(got) != 2 || got[1].Envelope.Subject != "Fatura" || got[2].Envelope.Subject != "Outra" || len(got[1].Parts) != 1 || got[1].Parts[0].MIMEType != "text/plain" {
+		t.Errorf("they were read as %+v", got)
+	}
+}
+
+func TestManyMessagesAreReadNoFurtherAheadThanOneLongOne(t *testing.T) {
+	// Each is under the bound, and all of them together are not. No body section
+	// among them, after which go-imap would wait by itself.
+	parts := "(" + strings.Repeat(plainStructure, 400) + ` "MIXED")`
+	var said strings.Builder
+	for uid := 1; uid <= 100; uid++ {
+		fmt.Fprintf(&said, "* %d FETCH (UID %d BODYSTRUCTURE %s)\r\n", uid, uid, parts)
+	}
+	var read atomic.Int64
+	sess := piped(t, func(*wire) {}, func(conn net.Conn, tag string) {
+		for rest := said.String() + tag + " OK done\r\n"; rest != ""; {
+			n, err := io.WriteString(conn, rest[:min(len(rest), 1<<10)])
+			if err != nil {
+				return
+			}
+			read.Add(int64(n))
+			rest = rest[n:]
+		}
+	})
+	seen := 0
+	err := sess.FetchSummaries(t.Context(), uidsUpTo(100), 0, func(provider.Summary) error {
+		if seen++; seen == 1 {
+			// Until nothing more is read, for as long as a moment.
+			for last := int64(-1); last != read.Load(); time.Sleep(200 * time.Millisecond) {
+				last = read.Load()
+			}
+			if n := read.Load(); n > 3*maxAhead {
+				t.Errorf("%d KB were read while somebody took the first message", n>>10)
+			}
+		}
+		return nil
+	})
+	if err != nil || seen != 100 {
+		t.Errorf("%d messages were read, and %v", seen, err)
+	}
+}
+
 func TestAnAnswerIsReadNoFurtherThanSomebodyTakesIt(t *testing.T) {
 	// Fifty messages with as much in each as is ever kept of one. Whoever asked
 	// is busy with the first, and the rest waits at the server.

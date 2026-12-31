@@ -97,6 +97,7 @@ type wire struct {
 	cut     bool        // the last string was longer than what was kept of it
 	through int64       // left of a body section handed on as it comes
 	fetch   *fetchReply // the FETCH answer being read
+	ahead   int         // handed on of such answers that nobody may have taken yet
 	read    int         // bytes of this answer, or of the whole opening
 	began   int         // what read was when this answer began
 	err     error       // what every read fails with, once one has

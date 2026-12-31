@@ -43,9 +43,9 @@ const (
 	// maxItems is the most that is said of a message at once. We ask for ten
 	// things at most.
 	maxItems = 1000
-	// maxAhead is how much of the messages of one answer go-imap reads before
-	// somebody takes them. It would go on for more than a hundred messages,
-	// each as large as these figures let it be.
+	// maxAhead is how much of what is said of messages go-imap reads before
+	// somebody takes it, the last message whole. It would go on for more than a
+	// hundred of them, and what it makes of a structure is twenty times as large.
 	maxAhead = 64 << 10
 	// maxMoved bounds what numbers out of order cost the library, which keeps
 	// them in one list in order.
@@ -60,6 +60,9 @@ type fetchReply struct {
 	items int
 	kept  int
 	bytes int // handed to go-imap
+	// The parts and the envelope were said. go-imap holds up to thirty-two items
+	// of one message before anybody sees the first, so once is all it gets.
+	structure, envelope bool
 }
 
 // fetchBegins is the beginning of one (Client.handleFetch).
@@ -116,10 +119,11 @@ func (w *wire) fetchNext() {
 }
 
 func (w *wire) fetchEnds() {
-	if w.fetch.bytes > maxAhead {
+	if w.ahead += w.fetch.bytes; w.ahead > maxAhead {
 		// A body section of no length, which nobody asked for and everybody
 		// passes over: go-imap reads nothing after one until somebody has.
 		w.emit(" BODY[HEADER.FIELDS (X)] {0}\r\n")
+		w.ahead = 0
 	}
 	w.emit(")")
 	w.end()
@@ -157,10 +161,14 @@ func (w *wire) fetchItem() bool {
 		w.need(maxIDs)
 	case "ENVELOPE":
 		w.envelope()
-		return asked != nil
+		first := !w.fetch.envelope
+		w.fetch.envelope = true
+		return asked != nil && first
 	case "BODY", "BODYSTRUCTURE":
 		w.structure()
-		return asked != nil
+		first := !w.fetch.structure
+		w.fetch.structure = true
+		return asked != nil && first
 	default:
 		w.lost()
 	}

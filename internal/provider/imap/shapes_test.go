@@ -112,8 +112,7 @@ func TestADescriptionLongerThanAnyIsReadWhereMostOfItIsLeftOut(t *testing.T) {
 func TestAnAnswerOfWhichMoreIsKeptThanThereIsEndsTheConnection(t *testing.T) {
 	// What go-imap gets of one message has the bound the whole answer had.
 	tensOfMegabytes(t)
-	envelope := strings.Replace(plainEnvelope, "Fatura", strings.Repeat("s", 30<<10), 1)
-	said := "* 2 FETCH (UID 2" + strings.Repeat(" ENVELOPE "+envelope+" BODYSTRUCTURE "+"("+strings.Repeat(plainStructure, 11_000)+` "MIXED")`, 90) + ")\r\n"
+	said := "* 2 FETCH (UID 2" + strings.Repeat(" BODY[HEADER.FIELDS ("+strings.Repeat("s", 60<<10)+")] NIL", 600) + ")\r\n"
 	sess := says(100, "UID FETCH", said).open(t, provider.RoleSync)
 	err := sess.FetchSummaries(t.Context(), uidsUpTo(100), 0, func(provider.Summary) error { return nil })
 	if !errors.Is(err, provider.ErrUnreadable) {
