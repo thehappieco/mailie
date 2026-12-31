@@ -1,6 +1,7 @@
 package sync_test
 
 import (
+	"context"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -208,4 +209,38 @@ func TestSpamIsLookedAtOnItsOwnIntervalNotTheTrashs(t *testing.T) {
 	if n := h.count(`SELECT count(*) FROM messages WHERE folder_id = ?`, h.folderID("Trash")); n != 0 {
 		t.Fatalf("the trash was passed on the spam's interval: %d messages indexed", n)
 	}
+}
+
+func TestWhatAServerSignalsWaitsForAsLongAsTheLastLookTook(t *testing.T) {
+	// A server that says all the time that something changed, and takes its time
+	// to say what, has the engine look half of the time at the most.
+	const look = 100 * time.Millisecond
+	h := newHarness(t, setup{caps: providertest.GmailCaps()})
+	uid := h.box.Deliver("INBOX", mail("first", time.Now().Add(-time.Hour)))
+	h.live()
+	h.settled()
+	var looks atomic.Int64
+	h.box.OnCall(func(_ context.Context, c providertest.Call) error {
+		if c.Method == providertest.MethodSelect && c.Role == provider.RoleSync && c.Folder == "INBOX" {
+			looks.Add(1)
+			time.Sleep(look)
+		}
+		return nil
+	})
+	began := time.Now()
+	for n := 0; time.Since(began) < 20*look; n++ {
+		flags := []imap.Flag{imap.FlagSeen}
+		h.box.SetFlags("INBOX", uid, flags[:n%2]...)
+		time.Sleep(5 * time.Millisecond)
+	}
+	took := time.Since(began)
+	h.box.OnCall(nil)
+	if n, most := looks.Load(), int64(took/(2*look))+1; n < 2 || n > most {
+		t.Errorf("%d looks in %v, each %v long, want %d at the most", n, took, look, most)
+	}
+	// Nothing that was signalled is lost for waiting.
+	h.box.SetFlags("INBOX", uid, imap.FlagFlagged)
+	h.waitFor("the last change", 5*time.Second, func() bool {
+		return h.count(`SELECT flagged FROM messages WHERE uid = ?`, uint32(uid)) == 1
+	})
 }

@@ -38,6 +38,9 @@ type pass struct {
 
 	// Signals not yet applied to a folder: the inbox may not be listed yet.
 	inboxDirty, inboxExpunge, allDirty bool
+	// restUntil is when the inbox's are next applied (restAfter), by the clock
+	// on the wall whatever Options.Now says.
+	restUntil time.Time
 
 	lastProgressAt time.Time
 	lastProgress   int
@@ -133,7 +136,11 @@ func (p *pass) loop(ctx context.Context) error {
 				continue
 			}
 			st := p.schedOf(f.ID)
+			signalled, began := st.dirty, time.Now()
 			err := p.folderPass(ctx, f, st)
+			if signalled {
+				p.restAfter(time.Since(began))
+			}
 			switch {
 			case err == nil:
 				ran = true
@@ -167,6 +174,27 @@ func (p *pass) loop(ctx context.Context) error {
 	}
 }
 
+// maxRest is the longest what a server signals waits (restAfter).
+const maxRest = 30 * time.Second
+
+// restAfter has what the server signals next wait for as long as the look at
+// what it signalled last took. A server says that something changed as often as
+// it likes, and may make each look as long as it likes: this way it never has
+// more than half of a core, or of the one writer everybody shares, for saying
+// so. In an ordinary mailbox a look takes a moment, and so does this; whatever
+// else is due there goes on meanwhile.
+func (p *pass) restAfter(took time.Duration) {
+	if until := time.Now().Add(min(took, maxRest)); until.After(p.restUntil) {
+		p.restUntil = until
+	}
+}
+
+// signalled reports whether the server's signal for the inbox is to be looked
+// at now.
+func (p *pass) signalled() bool {
+	return (p.inboxDirty || p.inboxExpunge) && !time.Now().Before(p.restUntil)
+}
+
 // absorb takes the worker's signals into the pass.
 func (p *pass) absorb() {
 	s := p.w.takeSignals()
@@ -182,16 +210,17 @@ func (p *pass) absorb() {
 // round, so the round ends early and the inbox goes first in the next.
 func (p *pass) inboxJumps() bool {
 	p.absorb()
-	return p.inboxDirty
+	return p.signalled()
 }
 
 func (p *pass) pendingSignals() bool {
 	p.absorb()
-	return p.inboxDirty || p.allDirty || p.nextDiscovery.IsZero()
+	return p.signalled() || p.allDirty || p.nextDiscovery.IsZero()
 }
 
 // applySignals marks folders dirty for what was signalled.
 func (p *pass) applySignals(folders []store.Folder) {
+	inbox := p.signalled()
 	for _, f := range folders {
 		if !syncable(f) {
 			continue
@@ -200,7 +229,7 @@ func (p *pass) applySignals(folders []store.Folder) {
 		if p.allDirty {
 			st.dirty = true
 		}
-		if f.Role == provider.RoleInbox {
+		if f.Role == provider.RoleInbox && inbox {
 			if p.inboxDirty {
 				st.dirty = true
 			}
@@ -211,7 +240,10 @@ func (p *pass) applySignals(folders []store.Folder) {
 	}
 	// Discovery always runs before this, so a signal for an inbox that is
 	// not in the index has nothing to apply to.
-	p.inboxDirty, p.inboxExpunge, p.allDirty = false, false, false
+	p.allDirty = false
+	if inbox {
+		p.inboxDirty, p.inboxExpunge = false, false
+	}
 }
 
 func syncable(f store.Folder) bool {
@@ -346,6 +378,9 @@ func (p *pass) sleep(ctx context.Context, folders []store.Folder) {
 		}
 	}
 	d := next.Sub(p.now())
+	if p.inboxDirty || p.inboxExpunge {
+		d = min(d, time.Until(p.restUntil))
+	}
 	if d <= 0 {
 		return
 	}
