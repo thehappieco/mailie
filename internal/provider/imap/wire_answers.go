@@ -1,9 +1,12 @@
 package imap
 
 import (
+	"encoding/base64"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -310,17 +313,101 @@ func (w *wire) folder() {
 	w.space()
 	w.nstring(8)
 	w.space()
-	w.astring(maxLine)
+	named := w.named()
 	if w.blank() {
 		w.value()
 	}
 	w.end()
+	if !named && w.err == nil {
+		w.out = w.out[:0]
+		w.mu.Lock()
+		w.strange++
+		w.mu.Unlock()
+	}
+}
+
+// named reads the name of a folder, reporting whether go-imap can (utf7.Decode).
+// The library ends the connection over one it cannot, a server that says "R&D"
+// as it is written among them, and with it goes every other folder of the
+// mailbox: so the line is left out instead.
+func (w *wire) named() bool {
+	start := len(w.out)
+	w.astring(maxLine)
+	if w.err != nil || w.over {
+		return true
+	}
+	name := make([]byte, 0, len(w.out)-start)
+	for i := start + 1; i < len(w.out)-1; i++ {
+		if w.out[i] == '\\' {
+			i++
+		}
+		name = append(name, w.out[i])
+	}
+	return readableName(string(name))
+}
+
+// readableName reports whether a folder's name is one in modified UTF-7, or in
+// UTF-8, as go-imap reads both: every & begins a word in base64, which holds no
+// character that needs none, and which no other follows at once, or is the word
+// for itself.
+func readableName(name string) bool {
+	if !utf8.ValidString(name) {
+		return false
+	}
+	encoded := false // what comes right before this was a word in base64
+	for i := 0; i < len(name); i++ {
+		if name[i] < 0x20 || name[i] == 0x7f {
+			return false
+		}
+		if name[i] != '&' {
+			encoded = false
+			continue
+		}
+		word, _, ended := strings.Cut(name[i+1:], "-")
+		if !ended || word != "" && (encoded || !readableWord(word)) {
+			return false
+		}
+		encoded = word != ""
+		i += len(word) + 1
+	}
+	return true
+}
+
+var folderWords = base64.NewEncoding("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,").WithPadding(base64.NoPadding)
+
+// readableWord is the same for a word in base64: UTF-16, in whole characters.
+func readableWord(word string) bool {
+	if strings.ContainsAny(word, "\r\n") { // which base64 passes over
+		return false
+	}
+	b, err := folderWords.DecodeString(word)
+	if err != nil || len(b) == 0 || len(b)%2 != 0 {
+		return false
+	}
+	for ; len(b) > 0; b = b[2:] {
+		r := rune(b[0])<<8 | rune(b[1])
+		if utf16.IsSurrogate(r) {
+			if b = b[2:]; len(b) == 0 || utf16.DecodeRune(r, rune(b[0])<<8|rune(b[1])) == utf8.RuneError {
+				return false
+			}
+		} else if r >= 0x20 && r < 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// leftOut is how many folders of the last LIST have a name go-imap cannot read.
+func (w *wire) leftOut() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.strange
 }
 
 // figures is what STATUS says of one folder (readStatus).
 func (w *wire) figures() {
 	w.space()
-	w.astring(maxLine)
+	named := w.named()
 	w.space()
 	w.list(func() {
 		name := w.atom()
@@ -341,6 +428,9 @@ func (w *wire) figures() {
 		}
 	})
 	w.end()
+	if !named && w.err == nil {
+		w.out = w.out[:0] // its folder was left out too
+	}
 }
 
 // flags is a list of them (internal.ExpectFlagList), the first ones where they

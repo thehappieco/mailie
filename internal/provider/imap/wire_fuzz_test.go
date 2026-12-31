@@ -190,6 +190,7 @@ func FuzzTheWireReadsAsTheLibraryDoes(f *testing.F) {
 	}
 	f.Add(byte(2), "* SEARCH 9 8 7 3 (MODSEQ 4)\r\n* SEARCH\r\n"+ok)
 	f.Add(byte(0), "* 1 FETCH (UID 7 BODYSTRUCTURE (\"MESSAGE\" \"RFC822\" NIL NIL NIL \"7BIT\" -1 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) (\"text\" \"plain\" NIL NIL NIL NIL 3 1) 4 NIL NIL (\"en\" {2}\r\npt) \"x\" (1 (2) \"3\") a))\r\n"+ok)
+	f.Add(byte(1), "* LIST () \"/\" \"R&D\"\r\n* LIST () \"/\" \"a&2D3eAA-&-&AOkA6Q-,\"\r\n* LIST () \"/\" caf\xe9\r\n"+ok)
 	f.Add(byte(0), "* 9 FETCH (FLAGS ( a) UID 8 RFC822.SIZE 3 BODY[] {3}\r\nabc BODY[HEADER.FIELDS (\"References\")]<0> \"a\\\"\" MODSEQ (7) BODY (\"a\" \"b\" (\"c\" \"d\") NIL NIL NIL 3))\r\n"+ok)
 	f.Fuzz(func(t *testing.T, which byte, answer string) {
 		// Longer ones are what the bounds are for, and what a server can do is

@@ -102,10 +102,11 @@ type wire struct {
 
 	opening atomic.Bool
 
-	mu     sync.Mutex
-	asked  []*asked
-	exists uint32
-	found  numbers
+	mu      sync.Mutex
+	asked   []*asked
+	exists  uint32
+	found   numbers
+	strange int // folders of the last LIST that were left out
 
 	// For whoever writes, one at a time (go-imap's encMutex).
 	line    []byte
@@ -299,6 +300,8 @@ func (w *wire) begins(line string) error {
 		w.exists = 0
 	case "SEARCH":
 		w.found = numbers{}
+	case "LIST":
+		w.strange = 0
 	case "FETCH":
 		cmd.body = strings.Contains(line, "[")
 		cmd.headers = strings.Contains(line, "[HEADER.FIELDS")

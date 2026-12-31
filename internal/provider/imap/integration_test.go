@@ -13,7 +13,10 @@
 package imap_test
 
 import (
+	"bufio"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -43,9 +46,12 @@ func dovecotAddr(t *testing.T) string {
 // tests can run in parallel without seeing each other's mail.
 func newDovecotMailbox(t *testing.T) *imapprovider.Mailbox {
 	t.Helper()
-	user := strings.ToLower(strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())) +
-		"-" + strconv.FormatInt(time.Now().UnixNano(), 36) + "@example.com"
+	return dovecotMailboxOf(t, strings.ToLower(strings.NewReplacer("/", "-", " ", "-").Replace(t.Name()))+
+		"-"+strconv.FormatInt(time.Now().UnixNano(), 36)+"@example.com")
+}
 
+func dovecotMailboxOf(t *testing.T, user string) *imapprovider.Mailbox {
+	t.Helper()
 	mb, err := imapprovider.New(provider.Config{
 		Kind:     provider.KindIMAP,
 		IMAPAddr: dovecotAddr(t),
@@ -467,5 +473,48 @@ func TestACopyAndASearchByMessageIDOnARealServer(t *testing.T) {
 	}
 	if none, err := sess.SearchMessageID(t.Context(), "integration-0@example.com"); err != nil || len(none) != 0 {
 		t.Fatalf("a message not in the folder was found: %v, %v", none, err)
+	}
+}
+
+func TestAFolderARealServerNamesAsItWasWrittenDoesNotHideTheOthers(t *testing.T) {
+	// Once a client says it reads UTF-8, Dovecot takes and gives an & as it is,
+	// which in the older form of a name begins a word in base64.
+	user := "ampersand-" + strconv.FormatInt(time.Now().UnixNano(), 36) + "@example.com"
+	conn, err := net.Dial("tcp", dovecotAddr(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	in := bufio.NewReader(conn)
+	for _, command := range []string{
+		"LOGIN " + user + " " + envOr("MAIL_IT_IMAP_PASSWORD", "integration"), "ENABLE UTF8=ACCEPT", `CREATE "R&D"`, `CREATE "Relatórios"`,
+	} {
+		_, _ = io.WriteString(conn, "a "+command+"\r\n")
+		line := ""
+		for err == nil && !strings.HasPrefix(line, "a ") {
+			line, err = in.ReadString('\n')
+		}
+		if !strings.HasPrefix(line, "a OK") {
+			t.Fatalf("%.6s: %q and %v", command, line, err)
+		}
+	}
+	sess, err := dovecotMailboxOf(t, user).Open(t.Context(), provider.RoleSync)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sess.Close() }()
+	for _, withStatus := range []bool{false, true} {
+		folders, err := sess.ListFolders(t.Context(), withStatus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := map[string]bool{}
+		for _, f := range folders {
+			names[f.Name] = true
+		}
+		if !names["INBOX"] || !names["Relatórios"] || names["R&D"] {
+			t.Errorf("the folders are %v", names)
+		}
 	}
 }

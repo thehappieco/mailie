@@ -341,8 +341,8 @@ func (s *session) ListFolders(ctx context.Context, withStatus bool) ([]provider.
 	if err != nil {
 		return nil, s.classify(err)
 	}
-	if unnamed > 0 {
-		s.logger().Warn("folders whose names no command can hold were left out", "folders", unnamed)
+	if unnamed += s.wire.leftOut(); unnamed > 0 {
+		s.logger().Warn("folders whose names no command can hold, or nobody can read, were left out", "folders", unnamed)
 	}
 
 	out := make([]provider.Folder, 0, len(data))
