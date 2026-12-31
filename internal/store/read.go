@@ -564,22 +564,97 @@ func MatchQuery(input string) (string, error) {
 		}
 		return r
 	}, input)
-	var terms []string
+	var words []string
 	for _, word := range strings.Fields(clean) {
-		if strings.IndexFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) < 0 {
-			continue
+		if strings.IndexFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) >= 0 {
+			words = append(words, word)
 		}
-		terms = append(terms, `"`+strings.ReplaceAll(word, `"`, `""`)+`"`)
 	}
-	if len(terms) > MaxMatchTerms {
-		return "", fmt.Errorf("%w: %d words, at most %d", ErrBadMatch, len(terms), MaxMatchTerms)
+	if len(words) > MaxMatchTerms {
+		return "", fmt.Errorf("%w: %d words, at most %d", ErrBadMatch, len(words), MaxMatchTerms)
 	}
-	if len(terms) == 0 {
+	if len(words) == 0 {
 		return "", nil
 	}
-	terms[len(terms)-1] += "*"
-	return "{subject from_text to_text} : (" + strings.Join(terms, " ") + ")", nil
+	last := len(words) - 1
+	start, prefix := stillTyped(words[last])
+	if prefix {
+		words[last] = start
+	}
+	for i, word := range words {
+		words[i] = `"` + strings.ReplaceAll(word, `"`, `""`) + `"`
+	}
+	if prefix {
+		words[last] += "*"
+	}
+	return "{subject from_text to_text} : (" + strings.Join(words, " ") + ")", nil
 }
+
+// minPrefix is how many characters of a word say what else it may be. Fewer
+// begin a good part of all the words there are, in every mailbox, and FTS5
+// gathers each place one of them is in before it answers.
+const minPrefix = 3
+
+// stillTyped says whether the last word of a search is matched by how it
+// begins, and then what of it is: what follows its last letter or digit is left
+// out. Otherwise it is matched whole.
+//
+// What counts is the last token the index makes of it ("ana@example" ends in
+// "example"), since that is what FTS5 takes as the prefix. One shorter than
+// minPrefix is one only outside the alphabets: in Chinese, Japanese or Korean a
+// character or two are a word, and the tokenizer (unicode61) makes one token of
+// everything up to the next space or mark, so that a word is found there only by
+// how its token begins; in Thai or Hindi it ends a token at every vowel sign.
+func stillTyped(word string) (string, bool) {
+	runes := []rune(word)
+	end := len(runes)
+	for end > 0 && !inToken(runes[end-1]) {
+		end--
+	}
+	n := 0
+	for i := end - 1; i >= 0; i-- {
+		switch r := runes[i]; {
+		case unicode.Is(foldedMarks, r):
+		case !inToken(r):
+			return "", false
+		case !unicode.In(r, alphabets...):
+			return string(runes[:end]), true
+		default:
+			if n++; n == minPrefix {
+				return string(runes[:end]), true
+			}
+		}
+	}
+	return "", false
+}
+
+// alphabets are the scripts whose words are written apart, a letter for each
+// sound. Common has the digits.
+var alphabets = []*unicode.RangeTable{
+	unicode.Latin, unicode.Greek, unicode.Cyrillic, unicode.Armenian, unicode.Georgian, unicode.Hebrew,
+	unicode.Arabic, unicode.Common,
+}
+
+// inToken reports whether the index's tokenizer keeps r in a token: letters,
+// numbers and private characters, but for the few that became letters after its
+// tables were made. What it knows and Go does not call a letter is left out, so
+// that a token is never thought longer than it is.
+func inToken(r rune) bool {
+	return (unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r)) && !unicode.Is(lettersSince, r)
+}
+
+// foldedMarks are the accents written after their letter that the tokenizer
+// takes away without ending the token.
+var foldedMarks = &unicode.RangeTable{R16: []unicode.Range16{
+	{Lo: 0x0300, Hi: 0x0304, Stride: 1}, {Lo: 0x0306, Hi: 0x030c, Stride: 1}, {Lo: 0x030f, Hi: 0x0311, Stride: 2},
+	{Lo: 0x031b, Hi: 0x031b, Stride: 1}, {Lo: 0x0323, Hi: 0x0328, Stride: 1}, {Lo: 0x032d, Hi: 0x032e, Stride: 1},
+	{Lo: 0x0330, Hi: 0x0331, Stride: 1},
+}}
+
+// lettersSince are the letters the tokenizer's tables have as marks.
+var lettersSince = &unicode.RangeTable{R16: []unicode.Range16{
+	{Lo: 0x19b0, Hi: 0x19c0, Stride: 1}, {Lo: 0x19c8, Hi: 0x19c9, Stride: 1}, {Lo: 0x1cf2, Hi: 0x1cf3, Stride: 1},
+}}
 
 // escapeLike makes s match itself in a LIKE with ESCAPE '\'.
 func escapeLike(s string) string {

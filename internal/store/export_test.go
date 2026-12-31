@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
 )
 
 // SentRecipientsQuery is what Correspondents reads, for the test of the index
@@ -16,6 +17,12 @@ var SentRecipientsQuery = sentRecipientsQuery
 
 // MostCopies is how many rows are kept as copies of one message.
 const MostCopies = mostCopies
+
+// InToken and FoldedMark are what a search takes a character for.
+var (
+	InToken    = inToken
+	FoldedMark = func(r rune) bool { return unicode.Is(foldedMarks, r) }
+)
 
 // FindsAMessage is what finds a message the index holds under another UID, by
 // the index each is to be read through.

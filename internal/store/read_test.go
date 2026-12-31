@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -130,7 +133,7 @@ func TestTypedSearchTextCannotBeAnFTSOperator(t *testing.T) {
 		want  []string
 	}{
 		{`invoice`, []string{"Invoice"}},
-		{`INV`, []string{"Invoice"}}, // the last word is a prefix
+		{`INV`, []string{"Invoice"}}, // the last word is a prefix from three characters on
 		{`invoice OR lunch`, nil},    // OR is a word to find, not an operator
 		{`NOT`, []string{"NOT"}},
 		{`lunch NOT`, nil},
@@ -158,6 +161,115 @@ func TestTypedSearchTextCannotBeAnFTSOperator(t *testing.T) {
 	}
 	if n := f.int(`SELECT count(*) FROM messages`); n != 4 {
 		t.Fatalf("the index lost rows: %d", n)
+	}
+}
+
+func TestASearchOfOneOrTwoLettersFindsThatWordAndNothingItBegins(t *testing.T) {
+	// So few letters begin words in every mailbox, and all of them would be
+	// gathered. The word is the last one the index makes of what was typed,
+	// which is what would be the prefix, whatever is written around it.
+	f := newIndex(t)
+	f.live(f.gmailFolders()["INBOX"], mail(1, "Plan B"), mail(2, "plan-budget"), mail(3, "Élodie"), mail(4, "R2 results"))
+
+	for _, c := range []struct {
+		typed string
+		want  []string
+	}{
+		{"b", []string{"Plan B"}},
+		{"B...", []string{"Plan B"}},
+		{"bu", nil},
+		{"bud", []string{"plan-budget"}},
+		{"plan b", []string{"Plan B"}},
+		{"plan-b", []string{"Plan B"}},
+		{"plan-bu", nil},
+		{"plan-bud", []string{"plan-budget"}},
+		{"plan-", []string{"plan-budget", "Plan B"}},
+		{"r2", []string{"R2 results"}},
+		{"r", nil},
+		// Accents typed apart from their letters are no characters of their own.
+		{"e\u0301l", nil},
+		{"e\u0301\u0301lo", []string{"Élodie"}},
+		// One the index has as a mark ends its token there, letter or not.
+		{"plan\u19b0bu", nil},
+		// What follows the last letter says nothing of how a word begins.
+		{"bud\U0001fae0", []string{"plan-budget"}},
+	} {
+		if got := f.match(c.typed); !slices.Equal(got, c.want) && len(got)+len(c.want) != 0 {
+			t.Errorf("searching %q found %v, want %v", c.typed, got, c.want)
+		}
+	}
+}
+
+func TestASearchOfOneOrTwoCharactersStillFindsWhatTheyBeginWhereTheyAreAWord(t *testing.T) {
+	// The index makes one word of everything between two spaces, or two vowel
+	// signs: a word of these scripts is found only by how that begins.
+	f := newIndex(t)
+	f.live(f.gmailFolders()["INBOX"], mail(1, "中国人民银行"), mail(2, "東京都からのお知らせ"), mail(3, "ひらがなの件名"),
+		mail(4, "カード明細"), mail(5, "김철수님 집에서"), mail(6, "กินข้าว"), mail(7, "भारत"))
+
+	for typed, want := range map[string]string{
+		"中": "中国人民银行", "中国": "中国人民银行",
+		"東京": "東京都からのお知らせ",
+		"ひ":  "ひらがなの件名", "カー": "カード明細",
+		"김": "김철수님 집에서", "집": "김철수님 집에서",
+		"กิน": "กินข้าว", "भार": "भारत",
+	} {
+		if got := f.match(typed); !slices.Equal(got, []string{want}) {
+			t.Errorf("searching %q found %v, want %q", typed, got, want)
+		}
+	}
+}
+
+func TestASearchCountsNoMoreCharactersOfAWordThanTheIndexKeeps(t *testing.T) {
+	// Which characters end a token is SQLite's to say. Asked here for all of
+	// them but the long runs of ideographs, syllables and private ones, since a
+	// newer SQLite, or a newer Go, may tell them apart otherwise.
+	f := newIndex(t)
+	var text strings.Builder
+	asked := map[rune]bool{}
+	for r := rune(' '); r <= unicode.MaxRune; r++ {
+		switch {
+		case r >= 0x3500 && r < 0x9f00, r >= 0xac10 && r < 0xd700, r >= 0xd800 && r < 0xf800,
+			r >= 0x17100 && r < 0x18a00, r >= 0x20100 && r < 0xe0000, r >= 0xe0200:
+			continue
+		}
+		asked[r] = true
+		fmt.Fprintf(&text, "%05x%cz ", r, r)
+	}
+	f.exec(`CREATE VIRTUAL TABLE every USING fts5(x, tokenize='unicode61 remove_diacritics 2')`)
+	if ddl := f.str(`SELECT sql FROM sqlite_schema WHERE name = 'messages_fts'`); !strings.Contains(ddl, `tokenize='unicode61 remove_diacritics 2'`) {
+		t.Fatalf("the index has another tokenizer than the one asked here: %s", ddl)
+	}
+	f.exec(`CREATE VIRTUAL TABLE every_term USING fts5vocab(every, row)`)
+	f.exec(`INSERT INTO every(x) VALUES (?)`, text.String())
+	rows, err := f.db.Reader().QueryContext(t.Context(), `SELECT term FROM every_term WHERE term <> 'z'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	wrong := 0
+	for rows.Next() {
+		var term string
+		if err := rows.Scan(&term); err != nil {
+			t.Fatal(err)
+		}
+		runes := []rune(term)
+		code, err := strconv.ParseInt(string(runes[:5]), 16, 32)
+		if err != nil {
+			t.Fatalf("a term of no character asked: %q", term)
+		}
+		r := rune(code)
+		delete(asked, r)
+		// The character ends the token; or is taken out of it; or is one of it.
+		ends, folded := len(runes) == 5, len(runes) == 6
+		if inToken, mark := store.InToken(r), store.FoldedMark(r); (inToken && (ends || folded)) || mark != folded {
+			if wrong++; wrong <= 20 {
+				t.Errorf("%U: the index makes %q of it, and a search counts it as in a token %v, as a mark %v", r, term, inToken, mark)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil || len(asked) != 0 {
+		t.Fatalf("%d characters were not answered for: %v", len(asked), err)
 	}
 }
 

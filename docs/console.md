@@ -1866,7 +1866,10 @@ more than is read, or not to be read at all. The message itself is whole at its 
   two pages neither repeats nor skips anything.
 - `q` matches subject, sender and recipients, **never the body**, which the index does not have.
   Each word is quoted, so nothing typed becomes a full-text operator; the last word matches as a
-  prefix, and accents are folded. More than 256 characters or 16 words is `400`.
+  prefix from its third character on, and accents are folded. One or two characters are matched as
+  a word of their own ("b" finds "Plan B", not "Budget"), but for scripts outside the alphabets, as
+  Chinese, Japanese and Korean, where they may be a whole word: there they are a prefix too. More
+  than 256 characters or 16 words is `400`.
 - `since` and `until` take a date (`YYYY-MM-DD`, UTC, a whole day for `until`), an RFC 3339 time or
   unix seconds.
 - A search reads only the database.
