@@ -199,7 +199,7 @@ func (w *wire) section() bool {
 	if w.over {
 		w.tooMuch("the server named a body section at more length than there is")
 	}
-	w.limit = maxAnswer
+	w.limit, w.left = maxAnswer, w.patience
 	if w.null() {
 		return true
 	}

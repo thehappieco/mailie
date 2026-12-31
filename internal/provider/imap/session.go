@@ -39,11 +39,10 @@ import (
 	"github.com/thehappieco/mailie/internal/provider"
 )
 
-// Operation deadlines. go-imap exposes none of its own: it hard-codes thirty
-// seconds for a response and five minutes for a literal, and manages the
-// socket deadlines itself, so wrapping the connection would fight it. The only
-// way to bound an operation is a timer that closes the client, which is what
-// these drive.
+// Operation deadlines. go-imap exposes none of its own: how long the server may
+// be silent in the middle of an answer is the wire's (wire.go), and the only way
+// to bound an operation is a timer that closes the client, which is what these
+// drive.
 const (
 	opTimeout    = 60 * time.Second
 	fetchTimeout = 10 * time.Minute

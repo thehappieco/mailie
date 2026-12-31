@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,9 +59,13 @@ const (
 	// deleted at once is six megabytes at most.
 	maxNoise    = 16 << 20
 	noiseRefill = 16 << 10 // a second
-	// answerTimeout is how long a line has to come once it began, as go-imap
-	// has it for the lines it reads.
+	// answerTimeout is how long a server may say nothing in the middle of an
+	// answer, and patience how long an answer may take in all, or a body section
+	// in one: a long description over a slow line. Only the time this side waited
+	// for the server counts. go-imap has the first for a whole answer, and the
+	// second for a section.
 	answerTimeout = 30 * time.Second
+	patience      = 5 * time.Minute
 )
 
 // wire is the connection as go-imap has it. It reads what the server says as
@@ -105,6 +110,12 @@ type wire struct {
 
 	said int // the most that is read of what is said of one message
 
+	// How long the server is waited for (receive).
+	pause, patience time.Duration
+	left            time.Duration // of patience
+	hurry           bool          // an answer began, and its time counts
+	limited         bool          // the connection has a deadline
+
 	opening atomic.Bool
 
 	mu      sync.Mutex
@@ -136,10 +147,43 @@ type asked struct {
 // newWire puts a wire over conn. refused hears once what the wire itself ended
 // the connection for, before anything fails with it.
 func newWire(conn net.Conn, refused func(error)) *wire {
-	w := &wire{Conn: conn, in: bufio.NewReaderSize(conn, 16<<10), refused: refused, closed: make(chan struct{}), said: maxSection}
+	w := &wire{Conn: conn, refused: refused, closed: make(chan struct{}), said: maxSection, pause: answerTimeout, patience: patience}
+	w.in = bufio.NewReaderSize(receiver{w}, 16<<10)
 	w.opening.Store(true)
 	return w
 }
+
+// receiver is the connection, as its wire reads it.
+type receiver struct{ w *wire }
+
+func (r receiver) Read(p []byte) (int, error) { return r.w.receive(p) }
+
+// receive reads the connection for as long as there is patience for it. Between
+// two answers a server may say nothing for as long as it likes.
+func (w *wire) receive(p []byte) (int, error) {
+	if !w.hurry {
+		if w.limited {
+			w.limited = false
+			//nolint:errcheck // a connection that takes no deadline fails its next read
+			_ = w.Conn.SetReadDeadline(time.Time{})
+		}
+		return w.Conn.Read(p)
+	}
+	if w.left <= 0 {
+		return 0, os.ErrDeadlineExceeded
+	}
+	began := time.Now()
+	w.limited = true
+	//nolint:errcheck // as above
+	_ = w.Conn.SetReadDeadline(began.Add(min(w.pause, w.left)))
+	n, err := w.Conn.Read(p)
+	w.left -= time.Since(began)
+	return n, err
+}
+
+// SetReadDeadline does nothing: go-imap sets one for each answer it reads, by
+// when it began to, and here the server's own time is what counts (receive).
+func (w *wire) SetReadDeadline(time.Time) error { return nil }
 
 // Close closes the connection, and says so to whoever waits for that (closed):
 // go-imap says it only once its reader has stopped, which may be waiting for
@@ -393,10 +437,16 @@ func (w *wire) next() byte {
 }
 
 // broken is a read of the connection itself that failed, in the middle of an
-// answer: said as it is, for classify to read.
+// answer: said as it is, for classify to read. But for the description of a
+// message that comes and comes and has no end in sight, which would be asked for
+// again for good.
 func (w *wire) broken(err error) {
 	if errors.Is(err, io.EOF) {
 		err = io.ErrUnexpectedEOF
+	}
+	if w.left <= 0 && w.about() && (w.fetch.asked.headers || !w.fetch.asked.body) && errors.Is(err, os.ErrDeadlineExceeded) {
+		w.tooMuch("the server took longer to describe a message than any takes")
+		return
 	}
 	w.err = err
 }

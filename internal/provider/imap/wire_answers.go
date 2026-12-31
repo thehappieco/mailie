@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -16,14 +15,17 @@ import (
 // nextLine reads one line, or a FETCH answer as far as its first parenthesis,
 // as Client.readResponse does.
 func (w *wire) nextLine() {
+	// A line may be as long in coming as it likes, but for the greeting, which
+	// has to be there in the time a server may be silent.
+	w.hurry, w.left = !w.greeted, w.patience
+	if !w.greeted {
+		w.left = w.pause
+	}
 	if _, err := w.in.Peek(1); err != nil {
 		w.err = err // between two answers: a server that hangs up here cut none
 		return
 	}
-	// go-imap waits for a line for as long as it takes, and gives the rest of
-	// it this long; it does not know yet that one began.
-	//nolint:errcheck // a connection that takes no deadline fails its next read
-	_ = w.SetReadDeadline(time.Now().Add(answerTimeout))
+	w.hurry = true
 	if !w.opening.Load() {
 		w.read = 0
 	}
@@ -39,11 +41,6 @@ func (w *wire) nextLine() {
 		w.tagged()
 	}
 	w.greeted = true
-	if w.err == nil && len(w.out) == 0 {
-		// Nothing of it for go-imap, which goes on waiting as it was.
-		//nolint:errcheck // as above
-		_ = w.SetReadDeadline(time.Time{})
-	}
 }
 
 // goAhead is a server ready for the rest of a command.
