@@ -175,6 +175,9 @@ func (w *wire) answer(cmd *asked, kind string, most int, read func()) {
 		return
 	}
 	listed, more := int64(0), weighs(w.out)
+	if kind == "STATUS" { // a few numbers beside its folder, however many words say them
+		more = int64(len(w.out)) + eachFolder
+	}
 	w.held.change(w, func(s *share) {
 		s.listed += more
 		listed = s.listed

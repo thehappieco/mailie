@@ -1840,6 +1840,7 @@ func (r *Registry) providerConfig(a Account, creds provider.Credentials) (provid
 		SMTPImplicitTLS:   a.SMTPTLS == "implicit",
 		SMTPHelo:          r.heloName(),
 		Credentials:       creds,
+		Whose:             a.WorkspaceID,
 		SpoolDir:          r.spoolDir,
 		DebugWriter:       r.debug,
 		Log:               r.log.With("account", a.ID),

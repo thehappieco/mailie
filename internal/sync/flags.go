@@ -232,7 +232,9 @@ func (p *pass) inWindow(ctx context.Context, f store.Folder, uids []imap.UID) ([
 	if len(uids) == 0 || window.IsZero() {
 		return uids, nil
 	}
-	found, err := p.s.UIDs(ctx, uidSetOf(uids), window)
+	// Asked for as a range: the server says how many gaps there are, and naming
+	// each would make the command as long as it likes.
+	found, err := p.s.UIDs(ctx, uidRange(uids[0], uids[len(uids)-1]), window)
 	if err != nil {
 		return nil, err
 	}

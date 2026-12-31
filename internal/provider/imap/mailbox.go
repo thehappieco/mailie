@@ -90,6 +90,7 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 		role:     role,
 		profile:  m.profile,
 		spool:    m.cfg.SpoolDir,
+		whose:    m.cfg.Whose,
 		password: !m.cfg.Credentials.UsesOAuth(),
 		events:   events,
 		log:      m.cfg.Log,

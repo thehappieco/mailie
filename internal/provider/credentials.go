@@ -61,6 +61,10 @@ type Config struct {
 
 	Credentials Credentials
 
+	// Whose is the workspace the mailbox is in. What servers make this program
+	// hold is counted for all the mailboxes of one together.
+	Whose string
+
 	// TLSConfig overrides the default, for tests and for a server with a
 	// private certificate authority.
 	TLSConfig *tls.Config

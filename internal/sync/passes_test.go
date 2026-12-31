@@ -343,6 +343,9 @@ func TestMailOlderThanTheWindowAmongItsUIDsIsNeverIndexed(t *testing.T) {
 				h.box.Deliver(folder, mail(folder+"-recent", now.AddDate(0, 0, -10)))
 				for i := range 4 {
 					h.box.Deliver(folder, mail(fmt.Sprintf("%s-old%d", folder, i), now.AddDate(-3, 0, -i)))
+					if i == 1 {
+						h.box.Deliver(folder, mail(folder+"-among-them", now.AddDate(0, 0, -5)))
+					}
 				}
 				h.box.Deliver(folder, mail(folder+"-today", now.Add(-time.Hour)))
 			}
@@ -359,12 +362,25 @@ func TestMailOlderThanTheWindowAmongItsUIDsIsNeverIndexed(t *testing.T) {
 			if n := h.count(`SELECT count(*) FROM messages WHERE internal_date < ?`, cutoff); n != 0 {
 				t.Errorf("%d messages from before the 90-day window were indexed", n)
 			}
-			if n := h.messages(); n != 4 {
-				t.Errorf("%d messages indexed, want the 4 inside the window", n)
+			if n := h.messages(); n != 6 {
+				t.Errorf("%d messages indexed, want the 6 inside the window", n)
+			}
+			// The server chooses how many such gaps there are, and no command
+			// is as long as it likes: they are asked for as one range.
+			asked := 0
+			for _, c := range h.box.Calls() {
+				if c.Method == providertest.MethodUIDs && !c.Since.IsZero() {
+					if asked++; strings.Contains(c.Set, ",") {
+						t.Fatalf("the window was asked for UID by UID: %s", c.Set)
+					}
+				}
+			}
+			if asked < 3 {
+				t.Fatalf("the window was asked for %d times", asked)
 			}
 
 			h.box.Deliver("INBOX", mail("restored", now.AddDate(-2, 0, 0)))
-			h.waitFor("the restored message", 5*time.Second, func() bool { return h.messages() == 5 })
+			h.waitFor("the restored message", 5*time.Second, func() bool { return h.messages() == 7 })
 		})
 	}
 }

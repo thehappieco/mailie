@@ -74,6 +74,9 @@ type session struct {
 	role    provider.Role
 	profile provider.Profile
 	spool   string
+	// whose is the workspace the mailbox is in, that what this connection holds
+	// is counted with (held).
+	whose string
 	// password is a connection signed in with a password, whose errors keep
 	// no word of the server's (classify).
 	password bool
@@ -269,7 +272,7 @@ func (s *session) do(fn func() error) error {
 
 // connect gives the session its connection, with a wire between it and go-imap.
 func (s *session) connect(conn net.Conn, options *imapclient.Options) {
-	s.wire = newWire(conn, s.refused)
+	s.wire = newWire(conn, s.whose, s.refused)
 	s.client = imapclient.New(s.wire, options)
 }
 

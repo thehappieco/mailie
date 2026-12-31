@@ -1,6 +1,7 @@
 package imap
 
 import (
+	"net"
 	"sync"
 
 	"github.com/thehappieco/mailie/internal/provider"
@@ -26,6 +27,8 @@ const (
 	// go-imap has made what it makes of it: the most any answer was found to
 	// take, for a structure of many small parts.
 	eachWord = 80
+	// eachFolder is what the figures of a folder take beside its name.
+	eachFolder = 200
 	// eachNumber is what a message found by a SEARCH takes, in the two lists the
 	// engine keeps of a folder at the most, and eachSpan a range of them as it
 	// came.
@@ -34,9 +37,11 @@ const (
 )
 
 // held is what all the connections of this program hold of what their servers
-// said, and which of them holds how much. Past most the connection that holds
-// the most is ended, and not the one that happened to ask for more: a mailbox at
-// a server that says what any does pays nothing for another's.
+// said, and which of them holds how much. Past most a connection is ended, and
+// not the one that happened to ask for more: of the workspace whose mailboxes
+// hold the most together, the one that holds the most. So whoever links many
+// mailboxes that hold little each, or one that holds much, pays for them, and
+// nobody else does.
 type held struct {
 	most int64
 
@@ -93,9 +98,14 @@ func (h *held) change(w *wire, how func(*share)) {
 	h.all += s.sum()
 	var over []*wire
 	for h.all > h.most {
-		most := w
+		whose := map[string]int64{}
 		for other, s := range h.by {
-			if h.by[most] == nil || s.sum() > h.by[most].sum() {
+			whose[other.whose] += s.sum()
+		}
+		var most *wire
+		for other, s := range h.by {
+			if most == nil || whose[other.whose] > whose[most.whose] ||
+				other.whose == most.whose && s.sum() > h.by[most].sum() {
 				most = other
 			}
 		}
@@ -109,10 +119,16 @@ func (h *held) change(w *wire, how func(*share)) {
 }
 
 // outweighed ends this connection, whoever's turn it is on: go-imap's reader
-// fails with the connection, and every command with what was said here.
+// fails with the connection, and every command with what was said here. The
+// socket goes first: closed over TLS, it waits five seconds for a server that
+// reads nothing, and this is somebody else's turn.
 func (w *wire) outweighed() {
 	w.refused(wrap(provider.ErrConnClosed, errRefused,
 		"the mail servers together said more than this program holds, and this one the most"))
+	if over, ok := w.Conn.(interface{ NetConn() net.Conn }); ok {
+		//nolint:errcheck // what ended the connection is what gets reported
+		_ = over.NetConn().Close()
+	}
 	//nolint:errcheck // what ended the connection is what gets reported
 	_ = w.Close()
 }

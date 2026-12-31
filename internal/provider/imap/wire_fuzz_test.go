@@ -152,7 +152,7 @@ func readThrough(which byte, answer string, wired bool) (got any, err, refused e
 	var over net.Conn = conn
 	heard := make(chan error, 1)
 	if wired {
-		w = newWire(conn, func(err error) { heard <- err })
+		w = newWire(conn, "", func(err error) { heard <- err })
 		over = w
 	}
 	type result struct {

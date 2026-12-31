@@ -114,8 +114,9 @@ type wire struct {
 
 	said int // the most that is read of what is said of one message
 
-	held    *held // what this connection holds, among all of them
-	stopped bool  // go-imap reads on only once somebody took what it had (fetchEnds)
+	held    *held  // what this connection holds, among all of them
+	whose   string // the workspace it is counted with
+	stopped bool   // go-imap reads on only once somebody took what it had (fetchEnds)
 
 	// How long the server is waited for (receive).
 	pause, patience time.Duration
@@ -151,10 +152,11 @@ type asked struct {
 	moved         int // see fetchReply
 }
 
-// newWire puts a wire over conn. refused hears once what the wire itself ended
-// the connection for, before anything fails with it.
-func newWire(conn net.Conn, refused func(error)) *wire {
-	w := &wire{Conn: conn, refused: refused, closed: make(chan struct{}), said: maxSection, pause: answerTimeout, patience: patience, held: byAll}
+// newWire puts a wire over conn, a connection of whose mailbox. refused hears
+// once what the wire itself ended the connection for, before anything fails with
+// it.
+func newWire(conn net.Conn, whose string, refused func(error)) *wire {
+	w := &wire{Conn: conn, whose: whose, refused: refused, closed: make(chan struct{}), said: maxSection, pause: answerTimeout, patience: patience, held: byAll}
 	w.held.joins(w)
 	w.in = bufio.NewReaderSize(receiver{w}, 16<<10)
 	w.opening.Store(true)
@@ -319,7 +321,10 @@ func (w *wire) sending(p []byte) error {
 			return nil
 		}
 		line := string(append(w.line, p[:end]...))
-		p, w.line = p[end:], w.line[:0]
+		if p = p[end:]; cap(w.line) > maxLine {
+			w.line = nil // one long command is not kept for the ones after it
+		}
+		w.line = w.line[:0]
 		first := !w.goes
 		w.skip, w.goes = announces(line)
 		if first {

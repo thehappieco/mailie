@@ -56,10 +56,10 @@ type worker struct {
 	// wait the account was in when the last one stopped.
 	resumes bool
 
-	// Retry bookkeeping, owned by the sync loop. triedAt is when the
-	// connection after the last failure was to begin.
+	// Retry bookkeeping, owned by the sync loop. began is when the last
+	// connection did.
 	failures    int
-	triedAt     time.Time
+	began       time.Time
 	lastOKWrite time.Time
 	recordedBad bool
 }
@@ -185,6 +185,7 @@ func (w *worker) run(ctx context.Context) {
 	log := w.m.log.With("account", w.id)
 	w.resume(ctx)
 	for ctx.Err() == nil {
+		w.began = w.m.opts.Now()
 		err := w.connected(ctx)
 		if ctx.Err() != nil {
 			return
@@ -249,7 +250,12 @@ func (w *worker) resume(ctx context.Context) {
 	if acct.NextRetryAt.IsZero() || left <= 0 {
 		return
 	}
-	w.failures, w.triedAt, w.recordedBad = acct.ConsecutiveFailures, acct.NextRetryAt, true
+	w.failures, w.recordedBad = acct.ConsecutiveFailures, true
+	if left > w.m.opts.BackoffMax {
+		// Every login that worked ended the count on the row, and not the waits
+		// of a server that ends the connection right after it.
+		w.failures = max(w.failures, stubbornFailures)
+	}
 	w.backOff(ctx, left)
 }
 
@@ -291,15 +297,18 @@ func (w *worker) wait(ctx context.Context, d time.Duration) {
 
 // retryDelay is how long to wait after a failed connection, by what failed.
 func (w *worker) retryDelay(err error) time.Duration {
-	now := w.m.opts.Now()
-	// Counted from when it was tried, or the longest waits would end the count
-	// that made them so long.
-	if now.Sub(w.triedAt) > w.m.opts.BackoffReset {
+	// What counts is how long the connection lasted, and not the time since the
+	// last failure, or the longest waits would end the count that made them so
+	// long. One that lasted forgives all of them once it lasted BackoffReset, and
+	// before that one for each paysBack, of the ones that still made a difference.
+	switch lasted := w.m.opts.Now().Sub(w.began); {
+	case lasted > w.m.opts.BackoffReset:
 		w.failures = 0
+	case lasted >= paysBack:
+		w.failures = max(0, min(w.failures, stubbornFailures)-int(lasted/paysBack))
 	}
 	delay := w.delayAfter(err, w.failures)
 	w.failures++
-	w.triedAt = now.Add(delay)
 	return delay
 }
 
@@ -328,9 +337,15 @@ func (w *worker) delayAfter(err error, n int) time.Duration {
 	return exponential(o.BackoffBase, o.BackoffMax, n)
 }
 
-// stubbornFailures is how many failures in a row, none of them ten minutes
-// apart, move the retries to the long interval.
-const stubbornFailures = 10
+const (
+	// stubbornFailures is how many failures in a row, with no connection between
+	// them that lasted, move the retries to the long interval.
+	stubbornFailures = 10
+	// paysBack is how much of a connection makes up for one failure. A server
+	// that serves for minutes and then ends the connection is met again within
+	// seconds; one that ends it at once is not.
+	paysBack = 2 * time.Minute
+)
 
 // exponential is base·2ⁿ capped at limit, with ±20 % jitter so a server
 // restart does not bring every account back in the same second.

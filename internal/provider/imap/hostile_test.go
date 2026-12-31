@@ -19,6 +19,7 @@ type hostile struct {
 	greeting string
 	caps     string
 	exists   uint32
+	whose    string // the workspace its mailbox is in
 	say      func(c net.Conn, tag, command string) bool
 }
 
@@ -93,6 +94,7 @@ func (h hostile) open(t *testing.T, role provider.Role) *session {
 	mb, err := New(provider.Config{
 		Kind: provider.KindIMAP, IMAPAddr: h.listen(t), SpoolDir: t.TempDir(), AllowInsecureAuth: true,
 		Credentials: provider.Credentials{User: "ana@mail.example", Password: "a password"},
+		Whose:       h.whose,
 	})
 	if err != nil {
 		t.Fatal(err)

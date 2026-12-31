@@ -49,7 +49,7 @@ func piped(t *testing.T, set func(*wire), say func(c net.Conn, tag string)) *ses
 		_, _ = io.Copy(io.Discard, far)
 	}()
 	sess := &session{role: provider.RoleSync, events: make(chan provider.IdleEvent, idleEventBuffer)}
-	sess.wire = newWire(near, sess.refused)
+	sess.wire = newWire(near, sess.whose, sess.refused)
 	set(sess.wire)
 	sess.client = imapclient.New(sess.wire, nil)
 	t.Cleanup(func() { _ = sess.client.Close(); _ = far.Close() })
@@ -227,7 +227,7 @@ func TestAnAnswerNobodyAskedForIsReadNoFurtherThanAnyIsLong(t *testing.T) {
 	// In the middle of one, with nearly all of it read.
 	conn := newReplies()
 	conn.left = strings.NewReader("FLAGS (" + strings.Repeat("a ", 4<<10))
-	w := newWire(conn, func(error) {})
+	w := newWire(conn, "", func(error) {})
 	w.opening.Store(false)
 	w.fetch, w.read = &fetchReply{}, maxAnswer-1<<10
 	_, err := io.ReadAll(w)
@@ -453,7 +453,7 @@ func TestWhatAStrangerWroteInAHeaderIsCutAndCostsNothingBesideIt(t *testing.T) {
 		described(3, plainEnvelope, plainStructure, references)
 
 	// What the library gets of each.
-	w := newWire(newReplies(answer), func(error) {})
+	w := newWire(newReplies(answer), "", func(error) {})
 	if _, err := io.WriteString(w, "T1 UID FETCH 1:3 (ENVELOPE BODY.PEEK[HEADER.FIELDS (REFERENCES)])\r\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func TestWhatIsSaidOfAMessageIsHandedOnOnce(t *testing.T) {
 		strings.Repeat(" ENVELOPE "+envelope+" BODYSTRUCTURE "+other+" BODY "+other, 30) + ")\r\n" +
 		described(2, envelope, other, references)
 
-	w := newWire(newReplies(said), func(error) {})
+	w := newWire(newReplies(said), "", func(error) {})
 	if _, err := io.WriteString(w, "T1 UID FETCH 1:2 (ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES)])\r\n"); err != nil {
 		t.Fatal(err)
 	}

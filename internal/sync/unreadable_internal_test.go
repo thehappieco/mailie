@@ -229,6 +229,7 @@ func TestAMailboxFullOfMessagesThatCannotBeReadIsAskedForNowAndThen(t *testing.T
 	for start := now; now.Sub(start) < 24*time.Hour; {
 		hours[int(now.Sub(start).Hours())]++
 		n := u.batch(at, w.m.opts.BatchSize, len(left), func(i int) imap.UID { return left[i] })
+		w.began = now
 		if free, _ := u.failed(at, left[:n]); free {
 			now = now.Add(w.m.opts.BackoffBase)
 		} else {
@@ -243,23 +244,41 @@ func TestAMailboxFullOfMessagesThatCannotBeReadIsAskedForNowAndThen(t *testing.T
 }
 
 func TestAServerThatEndsEveryConnectionIsTriedLessAndLess(t *testing.T) {
-	// Each lasts for some minutes, and the longest wait is longer than what
-	// ends a count of failures: it is no pause without one.
+	// The longest wait is longer than what ends a count of failures: it is no
+	// connection that held. One that served for minutes before it ended is.
 	now := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
 	w := &worker{m: &Manager{opts: Options{Now: func() time.Time { return now }}.withDefaults()}}
+	connection := func(lasted time.Duration) (wait time.Duration) {
+		w.began = now
+		now = now.Add(lasted)
+		wait = w.retryDelay(provider.ErrConnClosed)
+		now = now.Add(wait)
+		return wait
+	}
+	soon := 2 * w.m.opts.BackoffBase
 	var waits []time.Duration
 	for range 40 {
-		waits = append(waits, w.retryDelay(provider.ErrConnClosed))
-		now = now.Add(waits[len(waits)-1] + 3*time.Minute)
+		waits = append(waits, connection(time.Minute))
 	}
 	for i, wait := range waits[stubbornFailures:] {
 		if wait != w.m.opts.LongBackoff {
 			t.Fatalf("after %d failures it waits %s: %v", stubbornFailures+i, wait, waits)
 		}
 	}
-	// One that held for longer than that starts over.
-	now = now.Add(w.m.opts.BackoffReset)
-	if wait := w.retryDelay(provider.ErrConnClosed); wait > 2*w.m.opts.BackoffBase {
+	if wait := connection(w.m.opts.BackoffReset + time.Second); wait > soon {
 		t.Errorf("after a connection that held it waits %s", wait)
+	}
+
+	// Hours of refusals, and then a server that ends each connection after some
+	// minutes: within a few of them it is met again at once.
+	for range 40 {
+		connection(0)
+	}
+	waits = nil
+	for range 40 {
+		waits = append(waits, connection(5*time.Minute))
+	}
+	if slices.Max(waits[25:]) > soon {
+		t.Errorf("a server that serves for five minutes is met again after %v", waits)
 	}
 }

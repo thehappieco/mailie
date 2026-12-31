@@ -2,8 +2,10 @@ package imap
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
+	"net/http/httptest"
 	"runtime"
 	"slices"
 	"strings"
@@ -261,5 +263,92 @@ func TestWhatAFolderIsSaidToBeIsKeptOnlyAsFarAsThereAreWordsForIt(t *testing.T) 
 	}
 	if !folders[0].HasAttr(imap.MailboxAttrSent) || kept > maxAttributes {
 		t.Errorf("%d bytes were kept of %q", kept, folders[0].Attrs[:7])
+	}
+}
+
+func TestWhoeverHoldsLittleInManyMailboxesPaysForThemAndNobodyElseDoes(t *testing.T) {
+	// One mailbox with a large folder, and many of somebody else's that hold less
+	// each and more together.
+	together(t, 3<<20)
+	finds := func(whose string, n int) *session {
+		server := everyOther(n)
+		server.whose = whose
+		sess := server.open(t, provider.RoleSync)
+		if uids, err := sess.UIDs(t.Context(), uidsUpTo(0), time.Time{}); err != nil || len(uids) != n {
+			t.Fatalf("%d messages were found, and %v", len(uids), err)
+		}
+		return sess
+	}
+	honest := finds("wsp_ana", 60_000)
+	var many []*session
+	for range 12 {
+		many = append(many, finds("wsp_other", 20_000))
+	}
+	if err := honest.Noop(t.Context()); err != nil {
+		t.Errorf("the large mailbox of somebody else was ended: %v", err)
+	}
+	ended := 0
+	for _, sess := range many {
+		if sess.Noop(t.Context()) != nil {
+			ended++
+		}
+	}
+	if ended == 0 || ended == len(many) {
+		t.Errorf("%d of %d mailboxes that hold too much together were ended", ended, len(many))
+	}
+}
+
+func TestTheFiguresOfAFolderCountForLittleMoreThanTheyTake(t *testing.T) {
+	// A mailbox of ten thousand folders keeps its listing for as long as it
+	// syncs, and there may be many such mailboxes.
+	h := together(t, 64<<20)
+	var folders strings.Builder
+	for i := range 10_000 {
+		fmt.Fprintf(&folders, "* LIST (\\HasNoChildren) \"/\" \"Projects/Folder %05d\"\r\n"+
+			"* STATUS \"Projects/Folder %05d\" (MESSAGES 0 UIDNEXT 1 UIDVALIDITY 7 UNSEEN 0 HIGHESTMODSEQ 1)\r\n", i, i)
+	}
+	sess := hostileWith("LIST-STATUS CONDSTORE", says(0, "LIST", folders.String())).open(t, provider.RoleSync)
+	before := heapNow()
+	listed, err := sess.ListFolders(t.Context(), true)
+	if err != nil || len(listed) != 10_000 {
+		t.Fatalf("%d folders were listed, and %v", len(listed), err)
+	}
+	took := heapNow() - before
+	if all, _ := h.now(); all < took || all > 8<<20 {
+		t.Errorf("ten thousand folders take %d KB and are counted as %d KB", took>>10, all>>10)
+	}
+	runtime.KeepAlive(listed)
+}
+
+func TestOneLongCommandIsNotKeptForTheOnesAfterIt(t *testing.T) {
+	sess := says(100, "UID SEARCH", "* SEARCH 1\r\n").open(t, provider.RoleSync)
+	var many imap.UIDSet
+	for uid := range imap.UID(100_000) {
+		many.AddNum(2*uid + 1)
+	}
+	if _, err := sess.UIDs(t.Context(), many, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := cap(sess.wire.line); n > maxLine {
+		t.Errorf("%d bytes of a command are kept", n)
+	}
+}
+
+func TestEndingAConnectionThatTakesNothingKeepsNobodyWaiting(t *testing.T) {
+	// Over TLS, whose close waits for the other side to take its last words.
+	server := httptest.NewTLSServer(nil)
+	defer server.Close()
+	near, far := net.Pipe()
+	t.Cleanup(func() { _ = far.Close() })
+	go func() { _ = tls.Server(far, server.TLS).Handshake() }()     // and reads no more
+	conn := tls.Client(near, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // the test's own server
+	if err := conn.HandshakeContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w := newWire(conn, "", func(error) {})
+	began := time.Now()
+	w.outweighed()
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("it took %s", took)
 	}
 }
