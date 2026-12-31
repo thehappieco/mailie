@@ -570,6 +570,61 @@ func TestAGenuineDuplicateIsNotReclaimed(t *testing.T) {
 	}
 }
 
+func TestAMessageHasOnlySoManyCopiesHoweverManyShareItsMessageID(t *testing.T) {
+	// Every row of a group is read for each that comes or goes, with the one
+	// writer held. The ones past the bound are messages of their own, listed and
+	// announced as such and found again by a resync like any other.
+	const messages = 2*store.MostCopies + 30
+	f := newIndex(t)
+	receipts := f.gmailFolders()["Receipts"]
+	alike := func(first imap.UID) []provider.Summary {
+		sums := many(first, messages, "m")
+		for i := range sums {
+			sums[i].Envelope.MessageID = "one@mail.example.com"
+		}
+		return sums
+	}
+	largest := func() int64 {
+		return f.int(`SELECT max(n) FROM (SELECT count(*) AS n FROM messages GROUP BY account_id, group_key)`)
+	}
+	res := f.live(receipts, alike(1)...)
+	if n := largest(); res.Inserted != messages || n != store.MostCopies {
+		t.Errorf("%d messages came in, %d of them as copies of one, want %d and %d", res.Inserted, n, messages, store.MostCopies)
+	}
+	listed := int64(messages - store.MostCopies + 1)
+	if n := f.int(`SELECT count(*) FROM messages WHERE dup_of IS NULL`); n != listed {
+		t.Errorf("%d messages are listed, want %d: one for its copies, and each of the rest", n, listed)
+	}
+	var fresh int64
+	for _, typ := range types(res.Events) {
+		if typ == string(events.TypeMessageNew) {
+			fresh++
+		}
+	}
+	if fresh != listed {
+		t.Errorf("%d messages announced as new, want %d", fresh, listed)
+	}
+
+	f.write(func(ctx context.Context, tx *sql.Tx) error {
+		_, err := f.db.BeginResync(ctx, tx, f.account, receipts, provider.FolderStatus{UIDValidity: 8}, store.ResyncFromLive)
+		return err
+	})
+	res = f.apply(store.SummaryBatch{FolderID: receipts, UIDValidity: 8, Mode: store.ApplyResync, Summaries: alike(1001)})
+	if n := largest(); res.Claimed != messages || n != store.MostCopies {
+		t.Errorf("the resync found %d messages again, %d of them copies of one, want %d and %d", res.Claimed, n, messages, store.MostCopies)
+	}
+
+	// The one that stands for its copies goes, and another stands for them.
+	left := make([]imap.UID, 0, messages)
+	for uid := imap.UID(1002); uid <= 1000+messages; uid++ {
+		left = append(left, uid)
+	}
+	f.compare(store.UIDDiff{FolderID: receipts, UIDValidity: 8, Floor: 1, ServerUIDs: left})
+	if n := f.int(`SELECT count(*) FROM messages WHERE dup_of IS NULL AND vanished_at = 0`); n != listed {
+		t.Errorf("%d messages are listed with the first one gone, want %d still", n, listed)
+	}
+}
+
 func TestAUIDValidityChangeKeepsIdsAndEmitsNothingForKnownMessages(t *testing.T) {
 	f := newIndex(t)
 	ids := f.gmailFolders()

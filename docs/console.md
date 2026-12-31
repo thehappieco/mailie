@@ -1843,7 +1843,9 @@ Message        = MessageSummary + {cc, bcc, reply_to: [Address], message_id, in_
 
 `id` is the local row id, never the `Message-ID` header. Dates are unix seconds; `date` is the
 `Date` header and `internal_date`, when the server received the message, orders the list. `copies`
-counts the other live rows of the same message in the account (Gmail's other labels).
+counts the other live rows of the same message in the account (Gmail's other labels). A hundred
+rows at most are taken for one message; one more under its `Message-ID` is a message of its own,
+listed and announced as new.
 
 The index keeps a bounded part of what a message says of itself, more than any ordinary one has: a
 subject of 2,000 characters, 2,000 people in each address header and 256 KB of text in all of them

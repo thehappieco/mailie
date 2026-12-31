@@ -935,6 +935,11 @@ such as the hosted service's `make cloud-run`). Details, and registering the OAu
   written to a temporary file while the session is held, and only then handed over.
 - **Sent copy:** never `APPEND` for Gmail and Microsoft (they file it themselves); only for generic
   IMAP with `save_sent_copy=1`.
+- **A write takes a few hundred rows at most** where a server decides how many there are
+  (`store.RowsAtOnce`): there is one writer. A resync and a folder that goes are written so, each
+  gone on from where a stop left it; a renumbered folder takes its new UIDVALIDITY with the last row
+  marked stale, never before, since a row is acted on by its UID under its folder's. A message has
+  100 rows at most as its copies (`mostCopies`); one more is a message of its own.
 - **RFC ids without brackets in the database.** The `<>` are added in one place, the go-mail
   builder. `msg_id` is the local FK, `message_id` is the header: never mix them.
 - **One tool, one annotation class.** `trash_message` is separate from `move_message`; read tools

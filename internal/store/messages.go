@@ -556,9 +556,14 @@ func (s *Store) ApplySummaries(ctx context.Context, tx *sql.Tx, b SummaryBatch) 
 			res.Skipped++
 			continue
 		}
-		groupLive, groupVanished, inboxLive, err := groupCopies(ctx, tx, b.AccountID, m.groupKey)
+		groupKey := m.groupKey
+		groupLive, groupVanished, inboxLive, err := groupCopies(ctx, tx, b.AccountID, groupKey)
 		if err != nil {
 			return ApplyResult{}, err
+		}
+		if groupLive+groupVanished >= mostCopies {
+			m.groupKey = fmt.Sprintf("%s#%d:%d:%d", groupKey, folder.ID, b.UIDValidity, uint32(m.uid))
+			groupLive, groupVanished, inboxLive = 0, 0, 0
 		}
 		id, err := rows.insertRow(ctx, b.AccountID, folder.ID, b.UIDValidity, m, now)
 		if err != nil {
@@ -599,7 +604,7 @@ func (s *Store) ApplySummaries(ctx context.Context, tx *sql.Tx, b SummaryBatch) 
 			// copy: the message moved here from it.
 			isNew = groupLive == 0 && groupVanished == 0 && arrivedSince(m.internalDate, folder.LastSyncedAt)
 		}
-		if isNew && s.moves.groupMoved(b.AccountID, m.groupKey, s.now()) {
+		if isNew && s.moves.groupMoved(b.AccountID, groupKey, s.now()) {
 			// A message a person just moved, found in its new folder before
 			// the index followed it — or without a new UID to follow it by.
 			isNew, firstInbox = false, false
@@ -827,14 +832,20 @@ func paramValue(params map[string]string, key string) string {
 	return ""
 }
 
+// mostCopies is how many rows are kept as copies of one message, which is more
+// folders than anybody files one in. Each that comes or goes reads all of them,
+// with the one writer held. One more is a message of its own: it is indexed,
+// listed and announced as if its Message-ID were another.
+const mostCopies = 100
+
 // groupCopies counts the rows of a group in the account: those live, those
 // tombstoned (gone from their folder at the last diff, not yet deleted), and
-// the live ones in an inbox.
+// the live ones in an inbox. It counts mostCopies of them at most.
 func groupCopies(ctx context.Context, tx *sql.Tx, accountID, groupKey string) (live, vanished, inbox int, err error) {
 	err = tx.QueryRowContext(ctx, `SELECT coalesce(sum(m.vanished_at = 0), 0), coalesce(sum(m.vanished_at <> 0), 0),
 			coalesce(sum(m.vanished_at = 0 AND f.role = 'inbox'), 0)
-		FROM messages m JOIN folders f ON f.id = m.folder_id
-		WHERE m.account_id = ? AND m.group_key = ?`, accountID, groupKey).Scan(&live, &vanished, &inbox)
+		FROM (SELECT vanished_at, folder_id FROM messages WHERE account_id = ? AND group_key = ? LIMIT ?) m
+		JOIN folders f ON f.id = m.folder_id`, accountID, groupKey, mostCopies).Scan(&live, &vanished, &inbox)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("store: count a message's copies: %w", err)
 	}

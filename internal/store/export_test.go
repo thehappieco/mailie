@@ -14,6 +14,9 @@ import (
 // that serves it.
 var SentRecipientsQuery = sentRecipientsQuery
 
+// MostCopies is how many rows are kept as copies of one message.
+const MostCopies = mostCopies
+
 // FindsAMessage is what finds a message the index holds under another UID, by
 // the index each is to be read through.
 var FindsAMessage = map[string]string{
