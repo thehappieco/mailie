@@ -447,10 +447,13 @@ the long form of this file.
   off, too many connections, throttling or a failure that will pass. Every connection goes through
   the wire (`imap/wire.go`, `wire_answers.go`, `wire_fetch.go`), our own bounded reader in front of
   go-imap, whose bounds are constants beside their reasons: it cuts or leaves out what a stranger
-  wrote in a `FETCH` answer (a structure past a bound comes as none, the message kept), and for
+  wrote in a `FETCH` answer (a structure past a bound, or one that cannot be read, comes as none, the
+  message kept; what is said of a message inside another never goes any further), leaves out a folder
+  whose name go-imap cannot decode (`readableName`), and for
   anything else past a bound ends the connection (`ErrConnClosed`), said once in the log with the
   account and the bound. An item that never ends is `ErrUnreadable`, for the engine's hunt by halves.
-  The raw trace is taken in front of it. Submission is metered beneath TLS and ends with its caller
+  It alone times what a server says (`receive`), by the time waited for it. Encoded words go through
+  one decoder per charset and connection (`words.go`). The raw trace is taken in front of it. Submission is metered beneath TLS and ends with its caller
   until the body begins (`ErrOutcomeUnknown` past it); `SendResult` carries no server's reply. What
   is kept of a message has
   its figures in `kept.go`, applied in `imap/summary.go` and `imap/references.go` before anything

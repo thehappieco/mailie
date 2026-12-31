@@ -1846,11 +1846,13 @@ Message        = MessageSummary + {cc, bcc, reply_to: [Address], message_id, in_
 counts the other live rows of the same message in the account (Gmail's other labels).
 
 The index keeps a bounded part of what a message says of itself, more than any ordinary one has: a
-subject of 2,000 characters, 2,000 people and 256 KB of text in all its address headers together,
-1,000 parts, the body and the attachments first, and 500 `references`, the first and the last 250.
+subject of 2,000 characters, 2,000 people in each address header and 256 KB of text in all of them
+together, 1,000 parts, the body and the attachments first, and 500 `references`, the first and the
+last 250. Nothing in the answer says that something was cut: exactly 1,000 `parts` may be all there
+are, or the first of more.
 A list gives the first 100 of `from` and of `to`; the message read alone gives everybody kept, which
 is what a reply to all is made from. `parts: []` with no `body` is a message whose structure was
-more than is read. The message itself is whole at its mail server.
+more than is read, or not to be read at all. The message itself is whole at its mail server.
 
 **Search** (`GET /v1/messages`): `account`, `folder` (an id from the index's folder list), `q`,
 `from`, `unseen`, `flagged`, `has_attachments` (`true`/`false`), `since`, `until`, `cursor` and

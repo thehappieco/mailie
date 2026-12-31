@@ -153,8 +153,11 @@ repository ignores that directory (`.gitignore`, `go.mod`'s `ignore`, the `Makef
   of our own in front of go-imap (`wire.go`, `wire_answers.go`, `wire_fetch.go`,
   `internal/provider/imap`), which follows the grammar and hands the library only what is within
   bounds, each a constant beside its reason, past what the largest honest mailbox or message has.
-  What a stranger wrote in a message is cut or left out, and the connection stays; anything else past
-  a bound ends the connection. A set of numbers from a server is counted before it is ever expanded,
+  What a stranger wrote in a message is cut or left out, and the connection stays: a structure nobody
+  can read as much as one past a bound, and one folder whose name is none, never the folders beside
+  it. Anything else past a bound ends the connection. What counts of a server's time is the time it
+  was waited for: thirty seconds of silence in the middle of an answer, or five minutes for one in
+  all. A set of numbers from a server is counted before it is ever expanded,
   a `FETCH` is walked and never collected, and an `EXPUNGE` that names no message is never sent. A
   new version of go-imap runs `FuzzTheWireReadsAsTheLibraryDoes` before anything else.
 - **A listing is compared outside the write.** What a server says of a whole folder, its flags or
