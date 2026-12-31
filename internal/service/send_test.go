@@ -254,7 +254,11 @@ func TestAnInstanceKeyCannotSendFromAPersonsMailbox(t *testing.T) {
 }
 
 func TestSendingTheSameIdempotencyKeyTwiceSubmitsOnce(t *testing.T) {
-	b := anaSends(t)
+	// On a clock that stands still: a send without a key is known by its minute,
+	// and its retry below must not fall into the next one.
+	m := newMailFixtureWith(t, fixtureOptions{now: providertest.NewClock(time.Now()).Now})
+	b := m.sendingBox(t, m.person(t, "ana@example.com", auth.RoleMember), "ana@mail.example",
+		providertest.FakeOptions{Caps: providertest.GmailCaps()})
 	c := b.compose("bea@example.org")
 	first, err := b.send(t, b.owner, "5b1f2e3d-0000-4000-8000-000000000001", c)
 	if err != nil || first.State != service.SendStateSent || first.Replayed {
