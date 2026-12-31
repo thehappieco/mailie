@@ -22,8 +22,9 @@ import (
 // what one connection may cost the daemon.
 const (
 	// maxAnswer is the most bytes of one answer, but for the body sections it
-	// brings: every word of a message whose headers are ten megabytes, given
-	// back twice, or three million numbers on one line.
+	// brings: three million numbers on one line. Of a message it is the most that
+	// go-imap gets, and what is read of its description and left out may be more
+	// (maxSection): a mail with many others in it takes several times its size.
 	maxAnswer = 32 << 20
 	// maxSection is the longest body section: five times the largest message
 	// this server downloads for anybody.
@@ -102,6 +103,8 @@ type wire struct {
 	open    int  // its parentheses that are not closed yet
 	lenient bool // what cannot be read of it is left out (structure)
 
+	said int // the most that is read of what is said of one message
+
 	opening atomic.Bool
 
 	mu      sync.Mutex
@@ -133,7 +136,7 @@ type asked struct {
 // newWire puts a wire over conn. refused hears once what the wire itself ended
 // the connection for, before anything fails with it.
 func newWire(conn net.Conn, refused func(error)) *wire {
-	w := &wire{Conn: conn, in: bufio.NewReaderSize(conn, 16<<10), refused: refused, closed: make(chan struct{})}
+	w := &wire{Conn: conn, in: bufio.NewReaderSize(conn, 16<<10), refused: refused, closed: make(chan struct{}), said: maxSection}
 	w.opening.Store(true)
 	return w
 }
@@ -210,11 +213,14 @@ func (w *wire) lost() {
 // unread is what an answer that cannot be read is: one about a message, where
 // it is part of what a FETCH asked for, and a connection to end anywhere else.
 func (w *wire) unread() error {
-	if w.fetch != nil && w.fetch.asked != nil {
+	if w.about() {
 		return provider.ErrUnreadable
 	}
 	return provider.ErrConnClosed
 }
+
+// about reports whether what is read now is about a message somebody asked for.
+func (w *wire) about() bool { return w.fetch != nil && w.fetch.asked != nil }
 
 // unasked counts this answer, as far as it was read, as one nobody asked for.
 func (w *wire) unasked() { w.charge(int64(w.read - w.began)) }
@@ -374,7 +380,7 @@ func (w *wire) next() byte {
 			w.refuse(provider.ErrConnClosed, "the server said more before the login than any server does")
 			return 0
 		}
-	} else if w.read > maxAnswer {
+	} else if w.read > maxAnswer && (w.read > w.said || !w.about()) {
 		w.tooMuch("the server sent an answer longer than any there is")
 		return 0
 	}

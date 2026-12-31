@@ -101,7 +101,9 @@ func (w *wire) fetchNext() {
 	case w.err != nil:
 	case kept && !w.over:
 		f.kept++
-		f.bytes += len(w.out)
+		if f.bytes += len(w.out); f.bytes > maxAnswer {
+			w.tooMuch("the server says more of a message than there is")
+		}
 	default:
 		w.out = w.out[:0]
 	}

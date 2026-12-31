@@ -32,6 +32,30 @@ func hostileWith(capability string, h hostile) hostile {
 	return h
 }
 
+// piped is a session over a wire that is set as a test wants it, with a server
+// that says what it has to when it was asked for something, and nothing after.
+func piped(t *testing.T, set func(*wire), say func(c net.Conn, tag string)) *session {
+	t.Helper()
+	near, far := net.Pipe()
+	go func() {
+		_, _ = io.WriteString(far, "* OK [CAPABILITY IMAP4rev1] scripted\r\n")
+		asked := make([]byte, 1024)
+		n, err := far.Read(asked)
+		if err != nil {
+			return
+		}
+		tag, _, _ := strings.Cut(string(asked[:n]), " ")
+		say(far, tag)
+		_, _ = io.Copy(io.Discard, far)
+	}()
+	sess := &session{role: provider.RoleSync, events: make(chan provider.IdleEvent, idleEventBuffer)}
+	sess.wire = newWire(near, sess.refused)
+	set(sess.wire)
+	sess.client = imapclient.New(sess.wire, nil)
+	t.Cleanup(func() { _ = sess.client.Close(); _ = far.Close() })
+	return sess
+}
+
 // says is a server that answers every command that begins with command with
 // answer, and with its own line after it that the command is done.
 func says(exists uint32, command, answer string) hostile {
@@ -491,10 +515,9 @@ func TestAMessageDescribedWithoutEndCannotBeReadAndCostsLittleMemory(t *testing.
 				return mem.HeapAlloc
 			}
 			var most atomic.Uint64
-			sess := hostile{exists: 1, say: func(conn net.Conn, _, command string) bool {
-				if !strings.HasPrefix(command, "UID FETCH") {
-					return false
-				}
+			// A bound nearer than the real one: reading as far as that takes long,
+			// and nothing is different there.
+			sess := piped(t, func(w *wire) { w.said = maxAnswer + maxAnswer/8 }, func(conn net.Conn, _ string) {
 				_, err := io.WriteString(conn, "* 1 FETCH ("+c.begins)
 				for i, more := 0, []byte(c.goesOn); err == nil; i++ {
 					if i%100 == 99 {
@@ -502,8 +525,7 @@ func TestAMessageDescribedWithoutEndCannotBeReadAndCostsLittleMemory(t *testing.
 					}
 					_, err = conn.Write(more)
 				}
-				return true
-			}}.open(t, provider.RoleSync)
+			})
 			before := held()
 			err := sess.FetchSummaries(t.Context(), uidsUpTo(1), 0, func(provider.Summary) error { return nil })
 			if !errors.Is(err, provider.ErrUnreadable) {

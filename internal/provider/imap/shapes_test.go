@@ -1,9 +1,12 @@
 package imap
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/thehappieco/mailie/internal/provider"
 )
 
 func TestAMessageWhoseStructureCannotBeReadIsReadWithoutIt(t *testing.T) {
@@ -75,5 +78,36 @@ func TestAParameterWithoutANameIsLeftOutAndTheOthersKeepTheirs(t *testing.T) {
 		if len(got[2].Parts) != 1 || got[2].Parts[0].Params["charset"] != want {
 			t.Errorf("%s: the parts are %+v, want the charset %q", params, got[2].Parts, want)
 		}
+	}
+}
+
+func TestADescriptionLongerThanAnyIsReadWhereMostOfItIsLeftOut(t *testing.T) {
+	// A large mail with many others in it may take its server several times its
+	// size to describe. Nearly none of that is kept, and the mail beside it is
+	// read.
+	if testing.Short() {
+		t.Skip("60 MB")
+	}
+	inner := `("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 30 (NIL NIL ((` + `"` + strings.Repeat("n", 60<<10) + `" NIL "a" "b")) NIL NIL NIL NIL NIL NIL NIL) ` + plainStructure + ` 4)`
+	structure := "(" + strings.Repeat(inner, 1000) + ` "MIXED")`
+	if len(structure) < 2*maxAnswer-(8<<20) {
+		t.Fatalf("it takes %d bytes", len(structure))
+	}
+	got := readAll(t, described(1, plainEnvelope, plainStructure, references)+
+		described(2, plainEnvelope, structure, references)+
+		described(3, plainEnvelope, plainStructure, references))
+	if len(got) != 3 || len(got[2].Parts) != provider.MaxParts || len(got[3].Parts) != 1 {
+		t.Errorf("%d messages were read, the long one with %d parts", len(got), len(got[2].Parts))
+	}
+}
+
+func TestAnAnswerOfWhichMoreIsKeptThanThereIsEndsTheConnection(t *testing.T) {
+	// What go-imap gets of one message has the bound the whole answer had.
+	envelope := strings.Replace(plainEnvelope, "Fatura", strings.Repeat("s", 30<<10), 1)
+	said := "* 2 FETCH (UID 2" + strings.Repeat(" ENVELOPE "+envelope+" BODYSTRUCTURE "+"("+strings.Repeat(plainStructure, 11_000)+` "MIXED")`, 90) + ")\r\n"
+	sess := says(100, "UID FETCH", said).open(t, provider.RoleSync)
+	err := sess.FetchSummaries(t.Context(), uidsUpTo(100), 0, func(provider.Summary) error { return nil })
+	if !errors.Is(err, provider.ErrUnreadable) {
+		t.Errorf("the FETCH answered %v", err)
 	}
 }
