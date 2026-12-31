@@ -187,6 +187,11 @@ func (s *Service) changeFlags(ctx context.Context, p Principal, a account.Accoun
 	if err != nil {
 		return err
 	}
+	for _, t := range targets {
+		if err := sameNumbering(a, t.row, folders[t.row.FolderID]); err != nil {
+			return err
+		}
+	}
 	groups := groupByFolder(targets)
 	ctx, cancel := ctxWithDeadline(ctx, actionTimeout)
 	defer cancel()
@@ -544,6 +549,16 @@ func (s *Service) actionFolders(ctx context.Context, a account.Account) (map[int
 	return out, nil
 }
 
+// sameNumbering refuses an action on a row whose folder took another
+// UIDVALIDITY between the reading of the one and of the other. The folder is
+// selected under the one it has now, where the row's UID is another message's.
+func sameNumbering(a account.Account, row store.MessageRow, folder store.Folder) error {
+	if row.UIDValidity != folder.UIDValidity {
+		return busy(a, store.ErrUIDValidityMismatch)
+	}
+	return nil
+}
+
 // moveDestination resolves what a move names: the archive, the inbox, or a
 // folder of the account by id that is synced, can hold messages and is not
 // one of the folders a message is not moved into (sent, drafts, and the
@@ -694,6 +709,9 @@ func (s *Service) moveTo(ctx context.Context, p Principal, a account.Account, fo
 				kind = groupBack
 			}
 			from := folders[t.row.FolderID]
+			if err := sameNumbering(a, t.row, from); err != nil {
+				return ActionResult{}, err
+			}
 			g := group(groupID{t.row.FolderID, kind}, from, from.UIDValidity)
 			g.rows = append(g.rows, t.row)
 		}

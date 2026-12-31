@@ -762,6 +762,63 @@ func TestAStaleMessageIsBusyAndAVanishedOneIsGone(t *testing.T) {
 	wantCode(t, "a message that does not exist", err, service.CodeNotFound)
 }
 
+func TestAnActionChangesNothingWhenItsFolderIsRenumberedAfterTheMessageWasRead(t *testing.T) {
+	// A team's action asks for freshness between reading the message and
+	// reading its folder, and the index follows a new numbering meanwhile: the
+	// message's UID is another message's by then.
+	for name, act := range map[string]func(w *freshWorld, ids []int64) error{
+		"flags": func(w *freshWorld, ids []int64) error {
+			_, err := w.svc.SetFlags(t.Context(), w.ana, service.SetFlagsRequest{IDs: ids, Flagged: yes()})
+			return err
+		},
+		"move": func(w *freshWorld, ids []int64) error {
+			_, err := w.svc.MoveMessages(t.Context(), w.ana, service.MoveRequest{IDs: ids, To: "archive"})
+			return err
+		},
+		"trash": func(w *freshWorld, ids []int64) error {
+			_, err := w.svc.TrashMessages(t.Context(), w.ana, service.TrashRequest{IDs: ids})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newFreshWorld(t)
+			id, box := w.ownedBoxIn(t, w.ana, dirTeamID, "desk@team.example.com", providertest.FakeOptions{Caps: providertest.GmailCaps()})
+			box.CreateFolder("Archive", imap.MailboxAttrArchive)
+			box.CreateFolder("Trash", imap.MailboxAttrTrash)
+			box.CreateFolder("Work")
+			box.Deliver("INBOX", message("other", "In a folder that keeps its numbering"))
+			box.Expunge("Work", box.Deliver("Work", message("gone", "Gone")))
+			box.Deliver("Work", message("a", "Lunch on Friday"))
+			box.Deliver("Work", message("b", "Quarterly numbers"))
+			w.index(t, id, box)
+			b := &actionBox{m: w.mailFixture, owner: w.ana, id: id, box: box}
+			b.allow(t)
+			other, a, work := b.row(t, "INBOX", "other"), b.row(t, "Work", "a"), b.folder(t, "Work")
+			uid := b.serverUID("Work", "a")
+			w.hook.answerWith(func(ctx context.Context, _ service.FreshAct) error {
+				box.ChangeUIDValidity("Work")
+				st, _ := box.Folder("Work")
+				return w.db.Write(ctx, func(tx *sql.Tx) error {
+					_, err := w.db.BeginResync(ctx, tx, id, work, provider.FolderStatus{
+						UIDValidity: st.UIDValidity, UIDNext: st.UIDNext, NumMessages: uint32(len(st.UIDs)),
+					}, store.ResyncFromLive)
+					return err
+				})
+			})
+
+			wantCode(t, "a message whose folder was renumbered", act(w, []int64{other, a}), service.CodeConflict)
+			if now := b.serverUID("Work", "b"); now != uid {
+				t.Fatalf("the other message has UID %d, and the one named had %d: the test proves nothing", now, uid)
+			}
+			for _, method := range []providertest.Method{providertest.MethodStoreFlags, providertest.MethodMove, providertest.MethodCopy} {
+				if n := b.serverCalls(method); n != 0 {
+					t.Errorf("the server was sent %d of %v", n, method)
+				}
+			}
+		})
+	}
+}
+
 func TestEveryActionGoesThroughTheInteractiveRunner(t *testing.T) {
 	b := genericBox(t)
 	ctx := t.Context()
