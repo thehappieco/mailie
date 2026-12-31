@@ -26,6 +26,12 @@ func uidsUpTo(stop imap.UID) imap.UIDSet {
 	return imap.UIDSet{{Start: 1, Stop: stop}}
 }
 
+// hostileWith is h on a server that says it has another capability too.
+func hostileWith(capability string, h hostile) hostile {
+	h.caps = capability
+	return h
+}
+
 // says is a server that answers every command that begins with command with
 // answer, and with its own line after it that the command is done.
 func says(exists uint32, command, answer string) hostile {
@@ -598,6 +604,23 @@ func TestAListingOfFoldersEndsAtMoreThanAnyMailboxHas(t *testing.T) {
 	sess := says(0, "LIST", list(maxFolders)).open(t, provider.RoleSync)
 	if folders, err := sess.ListFolders(t.Context(), false); err != nil || len(folders) != maxFolders {
 		t.Errorf("%d folders and %v", len(folders), err)
+	}
+	// As many are listed where the server gives the figures of each beside it,
+	// and no more figures than that.
+	var both strings.Builder
+	for i := range maxFolders {
+		fmt.Fprintf(&both, "* LIST () \"/\" \"Folder %d\"\r\n* STATUS \"Folder %d\" (MESSAGES %d UIDNEXT 9)\r\n", i, i, i)
+	}
+	sess = hostileWith("LIST-STATUS", says(0, "LIST", both.String())).open(t, provider.RoleSync)
+	if folders, err := sess.ListFolders(t.Context(), true); err != nil || len(folders) != maxFolders || folders[7].Status == nil || folders[7].Status.NumMessages != 7 {
+		t.Errorf("%d folders and %v with their figures", len(folders), err)
+	}
+	both.WriteString("* STATUS INBOX (MESSAGES 1)\r\n")
+	sess = hostileWith("LIST-STATUS", says(0, "LIST", both.String())).open(t, provider.RoleSync)
+	if folders, err := sess.ListFolders(t.Context(), true); err == nil {
+		t.Errorf("%d folders were listed with the figures of more than there are", len(folders))
+	} else {
+		refusedAnswer(t, sess, err)
 	}
 	// Refused, and never cut: a folder left out of a listing is one that was
 	// deleted.

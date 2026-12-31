@@ -122,6 +122,7 @@ type asked struct {
 	// body is a FETCH of a body section, and headers one of some headers alone.
 	body, headers bool
 	answers       int
+	figures       int // answers with the figures of a folder
 	lastUID       uint32
 	moved         int // see fetchReply
 }

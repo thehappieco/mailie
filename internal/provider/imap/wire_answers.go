@@ -140,13 +140,13 @@ func (w *wire) untagged() {
 		w.end()
 		w.unasked()
 	case "LIST":
-		w.answer(w.waiting("LIST"), maxFolders, w.folder)
+		w.answer(w.waiting("LIST"), kind, maxFolders, w.folder)
 	case "STATUS":
-		w.answer(w.waiting("STATUS", "LIST"), 2*maxFolders, w.figures)
+		w.answer(w.waiting("STATUS", "LIST"), kind, maxFolders, w.figures)
 	case "SEARCH":
-		w.answer(w.waiting("SEARCH"), maxFolders, w.search)
+		w.answer(w.waiting("SEARCH"), kind, maxFolders, w.search)
 	case "ESEARCH":
-		w.answer(w.waiting("SEARCH"), 1, w.esearch)
+		w.answer(w.waiting("SEARCH"), kind, 1, w.esearch)
 	case "RECENT", "ID", "NAMESPACE", "QUOTA", "QUOTAROOT", "METADATA", "MYRIGHTS", "ACL", "SORT", "THREAD":
 		w.rest()
 	default:
@@ -154,14 +154,18 @@ func (w *wire) untagged() {
 	}
 }
 
-// answer reads a line a command asked for, of which there are at most most, or
-// leaves out one that no command did.
-func (w *wire) answer(cmd *asked, most int, read func()) {
+// answer reads a line a command asked for, of which there are at most most of a
+// kind, or leaves out one that no command did.
+func (w *wire) answer(cmd *asked, kind string, most int, read func()) {
 	if cmd == nil {
 		w.rest()
 		return
 	}
-	if cmd.answers++; cmd.answers > most {
+	n := &cmd.answers
+	if kind == "STATUS" { // one for each folder, beside it, where a LIST asks for both
+		n = &cmd.figures
+	}
+	if *n++; *n > most {
 		w.refuse(provider.ErrConnClosed, "the server listed more than any mailbox holds")
 		return
 	}
