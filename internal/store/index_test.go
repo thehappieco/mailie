@@ -608,7 +608,7 @@ func TestAUIDValidityChangeKeepsIdsAndEmitsNothingForKnownMessages(t *testing.T)
 
 	var done []string
 	f.write(func(ctx context.Context, tx *sql.Tx) error {
-		evs, err := f.db.FinishResync(ctx, tx, f.account, inbox, f.now)
+		evs, _, err := f.db.FinishResync(ctx, tx, f.account, inbox, f.now)
 		done = types(evs)
 		return err
 	})
@@ -620,6 +620,225 @@ func TestAUIDValidityChangeKeepsIdsAndEmitsNothingForKnownMessages(t *testing.T)
 	}
 	if n := f.int(`SELECT count(*) FROM messages WHERE stale = 1`); n != 0 {
 		t.Fatal("stale rows survived the resync")
+	}
+}
+
+// many are n summaries under the UIDs from first on, a minute apart, the oldest
+// first.
+func many(first imap.UID, n int, key string) []provider.Summary {
+	out := make([]provider.Summary, 0, n)
+	for i := range n {
+		sum := mail(first+imap.UID(i), fmt.Sprintf("%s%d", key, i))
+		sum.InternalDate = t0.Add(time.Duration(i-n) * time.Minute)
+		out = append(out, sum)
+	}
+	return out
+}
+
+func TestAFolderTakesItsNewUIDValidityWithTheLastOfItsRowsMarked(t *testing.T) {
+	// Until then a row not marked has a UID of the old one, which under the new
+	// one is another message: whoever flags, moves or deletes by it selects the
+	// folder under the UIDVALIDITY it has here, and the server must refuse that.
+	const messages = 2*store.RowsAtOnce + 20
+	f := newIndex(t)
+	ids := f.gmailFolders()
+	inbox, archive := ids["INBOX"], ids["Receipts"]
+	f.live(inbox, many(1, messages, "m")...)
+	// Each has a copy elsewhere, which stands in for it meanwhile.
+	f.live(archive, many(1, messages, "m")...)
+
+	var (
+		start store.ResyncStart
+		steps int
+	)
+	step := func(fn func(ctx context.Context, tx *sql.Tx) (store.ResyncStart, error)) {
+		t.Helper()
+		marked := f.int(`SELECT count(*) FROM messages WHERE stale = 1`)
+		f.write(func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			start, err = fn(ctx, tx)
+			return err
+		})
+		steps++
+		if n := f.int(`SELECT count(*) FROM messages WHERE stale = 1`) - marked; n > store.RowsAtOnce {
+			t.Fatalf("one transaction marked %d rows, want %d at most", n, store.RowsAtOnce)
+		}
+		if n := f.int(`SELECT count(*) FROM messages m JOIN folders f ON f.id = m.folder_id
+			WHERE m.stale = 0 AND m.uidvalidity <> f.uidvalidity`); n != 0 {
+			t.Fatalf("after %d transactions %d rows are not marked, under a UIDVALIDITY that is not theirs", steps, n)
+		}
+		if n := f.int(`SELECT count(*) FROM messages WHERE dup_of IS NULL AND stale = 1`); n != 0 {
+			t.Fatalf("after %d transactions %d messages are listed by a row that is stale, with a copy that is not", steps, n)
+		}
+	}
+	step(func(ctx context.Context, tx *sql.Tx) (store.ResyncStart, error) {
+		return f.db.BeginResync(ctx, tx, f.account, inbox, provider.FolderStatus{UIDValidity: 8}, store.ResyncFromLive)
+	})
+	if state := f.str(`SELECT sync_state FROM folders WHERE id = ?`, inbox); !start.Left || state != store.FolderStateResync {
+		t.Fatalf("a folder of %d rows began its resync as %+v, in state %q", messages, start, state)
+	}
+	for start.Left {
+		step(func(ctx context.Context, tx *sql.Tx) (store.ResyncStart, error) {
+			return f.db.ContinueResync(ctx, tx, start)
+		})
+	}
+	if n := f.int(`SELECT count(*) FROM messages WHERE folder_id = ? AND stale = 1`, inbox); n != messages {
+		t.Errorf("%d rows are marked, want %d", n, messages)
+	}
+	if v := f.int(`SELECT uidvalidity FROM folders WHERE id = ?`, inbox); v != 8 {
+		t.Errorf("the folder has UIDVALIDITY %d once every row is marked, want 8", v)
+	}
+	if want := t0.Add(-messages * time.Minute); !start.Oldest.Equal(want) {
+		t.Errorf("the oldest row is of %s, want %s", start.Oldest, want)
+	}
+}
+
+func TestAResumedResyncIsSearchedFromTheOldestRowItFoundAlready(t *testing.T) {
+	// What the first attempt claimed is the folder's, and is compared from then
+	// on like the rest: a search that began above it would leave it out for good.
+	f := newIndex(t)
+	inbox := f.gmailFolders()["INBOX"]
+	sums := many(1, 3, "m")
+	f.live(inbox, sums...)
+	begin := func() (start store.ResyncStart) {
+		f.write(func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			start, err = f.db.BeginResync(ctx, tx, f.account, inbox, provider.FolderStatus{UIDValidity: 8}, store.ResyncFromLive)
+			return err
+		})
+		return start
+	}
+	begin()
+	oldest := sums[0]
+	oldest.UID = 11
+	f.apply(store.SummaryBatch{FolderID: inbox, UIDValidity: 8, Mode: store.ApplyResync, Summaries: []provider.Summary{oldest}})
+	if start := begin(); !start.Oldest.Equal(oldest.InternalDate) {
+		t.Errorf("the resync resumes from %s, want from %s, the oldest row the folder has", start.Oldest, oldest.InternalDate)
+	}
+}
+
+func TestAFoldersRowsGoAFewAtATimeAndItsPositionWithTheLast(t *testing.T) {
+	// A folder that is gone, or that is not synced any more, has as many rows as
+	// its server gave it, and there is one writer. While some are left it keeps
+	// the UIDVALIDITY their UIDs are of, and is known for one to finish.
+	const messages = 2*store.RowsAtOnce + 20
+	gmail := provider.ProfileFor(provider.KindGmail)
+	inbox, receipts := folder("INBOX"), folder("Receipts")
+	closed := receipts
+	closed.Selectable = false
+	for _, tc := range []struct {
+		name string
+		now  []provider.Folder
+	}{
+		{"gone for the second time", []provider.Folder{inbox}},
+		{"no longer synced", []provider.Folder{inbox, closed}},
+		{"back halfway through", []provider.Folder{inbox, receipts}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIndex(t)
+			id := int64(0)
+			for _, fo := range f.discover(gmail, nil, inbox, receipts).Folders {
+				f.setUIDValidity(fo.ID, 7)
+				if fo.Name == "Receipts" {
+					id = fo.ID
+				}
+			}
+			live := store.FolderStateLive
+			f.write(func(ctx context.Context, tx *sql.Tx) error {
+				return store.UpdateFolderSync(ctx, tx, id, store.FolderSync{SyncState: &live})
+			})
+			f.live(id, many(1, messages, "m")...)
+			going := func(now []provider.Folder) []store.Folder {
+				t.Helper()
+				out, err := f.db.FoldersToEmpty(t.Context(), store.FolderDiscovery{AccountID: f.account, Folders: now, Profile: gmail})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			if out := going([]provider.Folder{inbox, receipts}); len(out) != 0 {
+				t.Fatalf("a folder that is there is to be emptied: %+v", out)
+			}
+			if out := going([]provider.Folder{inbox}); len(out) != 0 {
+				t.Fatalf("a folder missing once is to be emptied: %+v", out)
+			}
+			// Missing once, which is what the listings before this one said.
+			f.discover(gmail, nil, inbox)
+
+			begun := tc.now
+			if tc.name == "back halfway through" {
+				begun = []provider.Folder{inbox}
+			}
+			var announced int
+			empty := func(fo store.Folder) (left bool) {
+				t.Helper()
+				had := f.int(`SELECT count(*) FROM messages`)
+				f.write(func(ctx context.Context, tx *sql.Tx) error {
+					evs, more, err := f.db.EmptyFolder(ctx, tx, fo, f.now)
+					left = more
+					announced += len(evs)
+					return err
+				})
+				has := f.int(`SELECT count(*) FROM messages`)
+				if had-has > store.RowsAtOnce {
+					t.Fatalf("one transaction deleted %d rows, want %d at most", had-has, store.RowsAtOnce)
+				}
+				if v := f.int(`SELECT uidvalidity FROM folders WHERE id = ?`, id); (has > 0) != (v == 7) || left != (has > 0) {
+					t.Fatalf("with %d rows left the folder has UIDVALIDITY %d, and says more are: %v", has, v, left)
+				}
+				return left
+			}
+			out := going(begun)
+			if len(out) != 1 || out[0].ID != id {
+				t.Fatalf("folders to empty: %+v, want Receipts", out)
+			}
+			empty(out[0])
+			// Cut short there, it is found again whatever the listing says now.
+			if out = going(tc.now); len(out) != 1 || out[0].ID != id {
+				t.Fatalf("folders to empty after the first rows went: %+v, want Receipts", out)
+			}
+			for empty(out[0]) {
+			}
+			if announced != messages {
+				t.Errorf("%d messages announced as gone, want %d", announced, messages)
+			}
+			if out = going([]provider.Folder{inbox, receipts}); len(out) != 0 {
+				t.Errorf("an empty folder is to be emptied: %+v", out)
+			}
+			if state := f.str(`SELECT sync_state FROM folders WHERE id = ?`, id); state != store.FolderStateNew {
+				t.Errorf("the folder is %q once it is empty, want new", state)
+			}
+		})
+	}
+}
+
+func TestAResyncsLastRowsGoInTheTransactionThatEndsIt(t *testing.T) {
+	// So that one cut short before it still has rows to be found by.
+	const messages = 2*store.RowsAtOnce + 20
+	f := newIndex(t)
+	inbox := f.gmailFolders()["INBOX"]
+	f.live(inbox, many(1, messages, "m")...)
+	f.exec(`UPDATE messages SET stale = 1, uidvalidity = 6`)
+	f.exec(`UPDATE folders SET sync_state = 'resync', resync_from = 'live' WHERE id = ?`, inbox)
+	var announced []string
+	for left := true; left; {
+		had := f.int(`SELECT count(*) FROM messages`)
+		f.write(func(ctx context.Context, tx *sql.Tx) error {
+			evs, more, err := f.db.FinishResync(ctx, tx, f.account, inbox, f.now)
+			left = more
+			announced = append(announced, types(evs)...)
+			return err
+		})
+		has, state := f.int(`SELECT count(*) FROM messages`), f.str(`SELECT sync_state FROM folders WHERE id = ?`, inbox)
+		if had-has > store.RowsAtOnce {
+			t.Fatalf("one transaction deleted %d rows, want %d at most", had-has, store.RowsAtOnce)
+		}
+		if left != (has > 0) || left != (state == store.FolderStateResync) {
+			t.Fatalf("with %d rows left the folder is %q, and says more are: %v", has, state, left)
+		}
+	}
+	if n := len(announced); n != messages+1 || announced[n-1] != "folder.changed" || slices.Contains(announced[:n-1], "folder.changed") {
+		t.Errorf("%d announcements, want %d deletions and then the folder's change", n, messages)
 	}
 }
 
@@ -952,7 +1171,7 @@ func TestAResumedResyncEndsTheWayItsFirstAttemptWouldHave(t *testing.T) {
 			var evs []events.Event
 			f.write(func(ctx context.Context, tx *sql.Tx) error {
 				var err error
-				evs, err = f.db.FinishResync(ctx, tx, f.account, inbox, f.now)
+				evs, _, err = f.db.FinishResync(ctx, tx, f.account, inbox, f.now)
 				return err
 			})
 			last := evs[len(evs)-1]

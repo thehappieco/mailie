@@ -453,12 +453,16 @@ func (p *pass) discover(ctx context.Context) error {
 		return err
 	}
 	now := p.now()
+	found := store.FolderDiscovery{
+		AccountID: p.acct.ID, Folders: listed, Profile: p.profile, Overrides: p.acct.FolderOverrides, Now: now,
+	}
+	if err := p.empty(ctx, found); err != nil {
+		return err
+	}
 	var res store.DiscoveryResult
 	err = p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
 		var err error
-		res, err = p.m.store.SyncFolders(ctx, tx, store.FolderDiscovery{
-			AccountID: p.acct.ID, Folders: listed, Profile: p.profile, Overrides: p.acct.FolderOverrides, Now: now,
-		})
+		res, err = p.m.store.SyncFolders(ctx, tx, found)
 		return res.Events, err
 	})
 	if err != nil {
@@ -483,6 +487,29 @@ func (p *pass) discover(ctx context.Context) error {
 		}
 	}
 	p.listedAt, p.nextDiscovery = now, now.Add(p.m.opts.DiscoveryInterval)
+	return nil
+}
+
+// empty takes the rows of the folders a listing drops out of the index, a few of
+// them at a time, before the listing is written: a server says that a folder is
+// gone in one line, however many messages it had.
+func (p *pass) empty(ctx context.Context, found store.FolderDiscovery) error {
+	going, err := p.m.store.FoldersToEmpty(ctx, found)
+	if err != nil {
+		return err
+	}
+	for _, f := range going {
+		for left := true; left; {
+			err := p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
+				evs, more, err := p.m.store.EmptyFolder(ctx, tx, f, found.Now)
+				left = more
+				return evs, err
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

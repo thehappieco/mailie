@@ -113,9 +113,8 @@ const (
 	// and comparedBytes about the most memory they take.
 	comparedAtOnce = 1000
 	comparedBytes  = 1 << 20
-	// writtenAtOnce is the most rows one transaction changes: some forty
-	// milliseconds of the one writer, less than a batch of new mail takes.
-	writtenAtOnce = 250
+	// writtenAtOnce is the most rows one transaction changes.
+	writtenAtOnce = store.RowsAtOnce
 )
 
 // readFlags asks the server for the flags of a range, compares them with the
@@ -342,6 +341,13 @@ func (p *pass) resync(ctx context.Context, f store.Folder, sel provider.FolderSt
 		}
 		return nil, nil
 	})
+	for err == nil && start.Left {
+		err = p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
+			var err error
+			start, err = p.m.store.ContinueResync(ctx, tx, start)
+			return nil, err
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -391,17 +397,21 @@ func (p *pass) resync(ctx context.Context, f store.Folder, sel provider.FolderSt
 		floor, mark = uids[0], max(mark, uids[n-1])
 	}
 	zero := imap.UID(0)
-	err = p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
-		if err := store.UpdateFolderSync(ctx, tx, f.ID, store.FolderSync{
-			BackfillFloor: &floor, BackfillCursor: &zero, MaxSeenUID: &mark, UIDNext: &sel.UIDNext,
-			ServerCount: &sel.NumMessages, HighestModSeq: &sel.HighestModSeq,
-		}); err != nil {
-			return nil, err
+	for left := true; left; {
+		err = p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
+			if err := store.UpdateFolderSync(ctx, tx, f.ID, store.FolderSync{
+				BackfillFloor: &floor, BackfillCursor: &zero, MaxSeenUID: &mark, UIDNext: &sel.UIDNext,
+				ServerCount: &sel.NumMessages, HighestModSeq: &sel.HighestModSeq,
+			}); err != nil {
+				return nil, err
+			}
+			evs, more, err := p.m.store.FinishResync(ctx, tx, p.acct.ID, f.ID, now)
+			left = more
+			return evs, err
+		})
+		if err != nil {
+			return err
 		}
-		return p.m.store.FinishResync(ctx, tx, p.acct.ID, f.ID, now)
-	})
-	if err != nil {
-		return err
 	}
 	st.backfilling = false
 	st.nextPass = now.Add(p.interval(f))

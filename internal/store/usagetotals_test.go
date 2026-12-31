@@ -341,7 +341,7 @@ func TestTheKeptTotalsEqualTheUsageRuleAfterEveryWrite(t *testing.T) {
 		Summaries: []provider.Summary{mail(50, "s1"), mail(51, "s2", imap.FlagSeen), late}})
 	hold("a resync batch")
 	f.write(func(ctx context.Context, tx *sql.Tx) error {
-		_, err := f.db.FinishResync(ctx, tx, f.account, sent, f.now)
+		_, _, err := f.db.FinishResync(ctx, tx, f.account, sent, f.now)
 		return err
 	})
 	hold("a resync finished")

@@ -228,8 +228,9 @@ type resolvedFolder struct {
 // must not throw a folder's index away. Deleting a folder announces each of
 // its messages as deleted, or as a copy removed when another folder still
 // holds it. A folder that was synced and no longer is loses its rows the same
-// way at once, and keeps its row. Call this only with a LIST that completed
-// without error.
+// way at once, and keeps its row. Those rows are gone already where the caller
+// took them out first, some at a time (FoldersToEmpty). Call this only with a
+// LIST that completed without error.
 func (s *Store) SyncFolders(ctx context.Context, tx *sql.Tx, d FolderDiscovery) (DiscoveryResult, error) {
 	if err := s.RequireSyncEligibleTx(ctx, tx, d.AccountID); err != nil {
 		return DiscoveryResult{}, err
@@ -315,7 +316,7 @@ func (s *Store) SyncFolders(ctx context.Context, tx *sql.Tx, d FolderDiscovery) 
 		if err != nil {
 			return DiscoveryResult{}, fmt.Errorf("store: record folder: %w", err)
 		}
-		if had && prev.Synced && prev.Selectable && (!synced || !r.Selectable) {
+		if had && stopsSyncing(prev, synced, r.Selectable) {
 			f := prev
 			f.Role = r.role
 			gone, err := s.unsyncFolderTx(ctx, rows, f, now)
@@ -453,6 +454,86 @@ func displayName(name string, delim rune) string {
 	return name
 }
 
+// stopsSyncing reports whether a folder that was synced no longer is.
+func stopsSyncing(prev Folder, synced, selectable bool) bool {
+	return prev.Synced && prev.Selectable && (!synced || !selectable)
+}
+
+// FoldersToEmpty lists the folders whose rows go with a discovery: the ones it
+// deletes, the ones it no longer syncs, and any that an earlier one was cut short
+// in the middle of (EmptyFolder), whatever is said of it now: some of its rows are
+// gone already, and it starts over. Each has the role it is announced under.
+//
+// A folder has as many rows as its server gave it, and SyncFolders is one
+// transaction: empty them first.
+func (s *Store) FoldersToEmpty(ctx context.Context, d FolderDiscovery) ([]Folder, error) {
+	existing, err := foldersOn(ctx, s.r, d.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[string]resolvedFolder, len(d.Folders))
+	for _, r := range resolveUnique(d.Folders, d.Profile, d.Overrides) {
+		listed[r.Name] = r
+	}
+	var out []Folder
+	for _, f := range existing {
+		r, there := listed[f.Name]
+		going := !there && !f.MissingSince.IsZero()
+		if there {
+			going = stopsSyncing(f, d.Profile.SyncsFolder(r.Folder, r.role), r.Selectable)
+			f.Role = r.role
+		}
+		if !going && f.SyncState == FolderStateNew && f.UIDValidity != 0 {
+			// Left so by an emptying cut short, or by a resync that found nothing
+			// to keep, which has no rows.
+			if err := s.r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE folder_id = ?)`, f.ID).
+				Scan(&going); err != nil {
+				return nil, fmt.Errorf("store: look for a folder's rows: %w", err)
+			}
+		}
+		if going {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// EmptyFolder takes RowsAtOnce rows of a folder out of the index at most,
+// announcing each as SyncFolders does, and reports whether the folder has more.
+//
+// The folder is new from the first of them, and has no position once the last is
+// gone. In between it keeps its UIDVALIDITY, which is what tells that a UID of a
+// row still here is not another message by now, and by which FoldersToEmpty finds
+// it again.
+func (s *Store) EmptyFolder(ctx context.Context, tx *sql.Tx, f Folder, now time.Time) (evs []events.Event, left bool, err error) {
+	if err := s.RequireSyncEligibleTx(ctx, tx, f.AccountID); err != nil {
+		return nil, false, err
+	}
+	if _, err := folderOn(ctx, tx, f.AccountID, f.ID); err != nil {
+		return nil, false, err
+	}
+	rows, err := loadRows(ctx, tx, `SELECT `+rowColumns+` FROM messages WHERE folder_id = ? LIMIT ?`, f.ID, RowsAtOnce+1)
+	if err != nil {
+		return nil, false, err
+	}
+	w := newRowWriter(tx)
+	defer w.close()
+	if left = len(rows) > RowsAtOnce; left {
+		state := FolderStateNew
+		if err := UpdateFolderSync(ctx, tx, f.ID, FolderSync{SyncState: &state}); err != nil {
+			return nil, false, err
+		}
+		evs, err = s.deleteRowsTx(ctx, w, f.AccountID, rows[:RowsAtOnce], map[int64]Folder{f.ID: f}, now)
+	} else {
+		evs, err = s.forgetFolderTx(ctx, w, f, rows, now)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	evs, err = journal(ctx, s, tx, evs)
+	return evs, left, err
+}
+
 // deleteFolderTx removes a folder and its rows, announcing each message as
 // deleted or, when another folder still holds it, as a copy removed.
 func (s *Store) deleteFolderTx(ctx context.Context, w *rowWriter, f Folder, now time.Time) ([]events.Event, error) {
@@ -486,6 +567,11 @@ func (s *Store) unsyncFolderTx(ctx context.Context, w *rowWriter, f Folder, now 
 	if err != nil {
 		return nil, err
 	}
+	return s.forgetFolderTx(ctx, w, f, rows, now)
+}
+
+// forgetFolderTx deletes the last rows of a folder and resets its sync position.
+func (s *Store) forgetFolderTx(ctx context.Context, w *rowWriter, f Folder, rows []row, now time.Time) ([]events.Event, error) {
 	evs, err := s.deleteRowsTx(ctx, w, f.AccountID, rows, map[int64]Folder{f.ID: f}, now)
 	if err != nil {
 		return nil, err

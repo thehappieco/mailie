@@ -9,6 +9,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/thehappieco/mailie/internal/events"
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/provider/providertest"
 	syncengine "github.com/thehappieco/mailie/internal/sync"
@@ -96,6 +97,103 @@ func TestALongListingIsWrittenAFewRowsAtATime(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestARenumberedFolderIsWrittenAFewRowsAtATimeAndResumed(t *testing.T) {
+	// A renumbering is one line of a server's too, and has every row of the
+	// folder marked, and the ones that are gone deleted. The last is refused here:
+	// what was written before it stays, and once it is allowed the next pass goes
+	// on to the same end, with the messages still there under their own ids.
+	const messages, kept = 2*mostRows + 20, 20
+	for _, tc := range []struct {
+		name, refused string
+		// written counts what was, of the most it could have been.
+		written string
+		most    int
+	}{
+		{
+			name: "marking its rows",
+			refused: fmt.Sprintf(`BEFORE UPDATE OF stale ON messages
+				WHEN NEW.stale = 1 AND (SELECT count(*) FROM messages WHERE stale = 1) = %d`, messages-1),
+			written: `SELECT count(*) FROM messages WHERE stale = 1`, most: messages,
+		},
+		{
+			name:    "deleting the ones that are gone",
+			refused: fmt.Sprintf(`BEFORE DELETE ON messages WHEN (SELECT count(*) FROM messages) = %d`, kept+1),
+			written: fmt.Sprintf(`SELECT %d - count(*) FROM messages`, messages), most: messages - kept,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, setup{caps: providertest.GmailCaps()})
+			uids := folderOf(h, messages)
+			before, err := h.idsByMessageID(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.exec(fmt.Sprintf(`CREATE TRIGGER refused %s BEGIN SELECT RAISE(ABORT, 'refused'); END`, tc.refused))
+			h.box.Expunge("Receipts", uids[:messages-kept]...)
+			h.box.ChangeUIDValidity("Receipts")
+			h.triggered()
+			h.waitFor("the refused write", time.Minute, h.failed)
+			if n := h.count(tc.written); n < tc.most-mostRows || n >= tc.most {
+				t.Errorf("%d rows were written before the one that was refused, want at least %d", n, tc.most-mostRows)
+			}
+			if n := h.count(`SELECT count(*) FROM messages m JOIN folders f ON f.id = m.folder_id
+				WHERE m.stale = 0 AND m.uidvalidity <> f.uidvalidity`); n != 0 {
+				t.Errorf("%d rows are not marked, under a UIDVALIDITY that is not theirs", n)
+			}
+
+			h.exec(`DROP TRIGGER refused`)
+			h.triggered()
+			h.waitFor("the resync to end", time.Minute, func() bool {
+				return h.count(`SELECT count(*) FROM folders WHERE name = 'Receipts' AND sync_state = 'live' AND resync_from = ''`) == 1
+			})
+			after, err := h.idsByMessageID(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(after) != kept {
+				t.Fatalf("%d messages after the resync, want the %d still there", len(after), kept)
+			}
+			for key, id := range after {
+				if before[key] != id {
+					t.Errorf("%s: row %d became %d", key, before[key], id)
+				}
+			}
+			if n := len(h.journaled(events.TypeMessageDeleted)); n != messages-kept {
+				t.Errorf("%d messages announced as deleted, want %d", n, messages-kept)
+			}
+		})
+	}
+}
+
+func TestAFolderBackHalfwayThroughItsRemovalIsReadFromTheStart(t *testing.T) {
+	// A folder is taken out of the index a few rows at a time, and may be listed
+	// again before the last of them went: its position still says that it holds
+	// every message, and nobody would ask for the ones that are gone.
+	const messages = 2*mostRows + 20
+	h := newHarness(t, setup{caps: providertest.GmailCaps(), opts: syncengine.Options{DiscoveryInterval: 100 * time.Millisecond}})
+	folderOf(h, messages)
+	h.exec(`CREATE TRIGGER refused BEFORE DELETE ON messages
+		WHEN (SELECT count(*) FROM messages WHERE folder_id = OLD.folder_id) = 1
+		BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	h.box.RenameFolder("Receipts", "Elsewhere")
+	h.waitFor("some of its rows to go", time.Minute, func() bool {
+		return h.count(`SELECT count(*) FROM messages m JOIN folders f ON f.id = m.folder_id WHERE f.name = 'Receipts'`) <= mostRows
+	})
+	if n := h.count(`SELECT count(*) FROM messages m JOIN folders f ON f.id = m.folder_id WHERE f.name = 'Receipts'`); n == 0 {
+		t.Fatal("the last row went, though the database refuses it")
+	}
+	h.box.RenameFolder("Elsewhere", "Receipts")
+	h.exec(`DROP TRIGGER refused`)
+	h.waitFor("every message again", time.Minute, func() bool { return h.in("Receipts") == messages })
+}
+
+// in counts the messages of a folder the index holds now, whether or not it
+// knows the folder.
+func (h *harness) in(folder string) int {
+	return h.count(`SELECT count(*) FROM messages m JOIN folders f ON f.id = m.folder_id
+		WHERE f.name = ? AND m.vanished_at = 0 AND m.stale = 0`, folder)
 }
 
 // longListing is a mailbox whose server goes on listing flags for longer than

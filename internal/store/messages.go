@@ -30,6 +30,12 @@ import (
 // journals the events it decides on in that same transaction. The caller
 // publishes them once the transaction has committed.
 
+// RowsAtOnce is how many rows of a folder one transaction marks, deletes or
+// rewrites where a server decides how many there are: there is one writer, and
+// everybody else's writes wait for as long as a transaction takes, some forty
+// milliseconds for this many flags and a few times that for as many deletions.
+const RowsAtOnce = 250
+
 // ErrUIDValidityMismatch is a batch computed under a UIDVALIDITY the folder no
 // longer has: the folder was resynced (or never recorded one) in between, and
 // applying it would attach rows to UIDs that now mean other messages.
@@ -1387,20 +1393,39 @@ func (s *Store) ApplyUIDDiff(ctx context.Context, tx *sql.Tx, c UIDChange) (Diff
 
 // ResyncStart is where a resync begins.
 type ResyncStart struct {
-	// Oldest is the oldest INTERNALDATE among the stale rows, zero when there
+	// Oldest is the oldest INTERNALDATE the folder's rows have, zero when there
 	// are none. Search from there, not from the initial window, or everything
-	// older than the window would be deleted at the end.
+	// older than the window would be deleted at the end. A resync resumed after
+	// an interruption counts the rows the first attempt found again too: what
+	// the folder is compared with from then on begins with them.
 	Oldest time.Time
 	// From is what the folder was when this resync first began:
 	// ResyncFromLive or ResyncFromInitial. A resync resumed after an
 	// interruption keeps what the first attempt recorded.
 	From string
+	// Left is that not every row is marked yet: ContinueResync marks the next
+	// ones. Until it is false the folder keeps the UIDVALIDITY it had.
+	Left bool
+
+	accountID   string
+	folderID    int64
+	uidvalidity uint32
+	// after is the last row looked at, in the order they are taken in.
+	after struct{ uidvalidity, uid uint32 }
 }
 
 // BeginResync starts resynchronising a folder whose UIDVALIDITY changed,
-// without deleting anything: every row is marked stale and stays visible, the
+// without deleting anything: every row is marked stale and keeps its id, the
 // folder takes the new UIDVALIDITY with its UID marks cleared, and ApplyResync
 // batches then claim stale rows by content.
+//
+// It marks RowsAtOnce rows at most, and ContinueResync the next ones, each in a
+// transaction of its own, while the start they return says that any are left. The
+// folder takes the new UIDVALIDITY with the last of them: a row not marked yet has
+// a UID of the old one, and whoever acts on it selects the folder under the
+// UIDVALIDITY recorded here, which the server then refuses. Under the new one that
+// UID would be another message. A resync cut short between two of them is begun
+// again, by the state it left the folder in or by its stale rows.
 //
 // from is what the folder is now, ResyncFromLive or ResyncFromInitial. It is
 // recorded only when no resync is in progress: resuming one that a dropped
@@ -1421,59 +1446,115 @@ func (s *Store) BeginResync(ctx context.Context, tx *sql.Tx, accountID string, f
 	if from != ResyncFromInitial {
 		from = ResyncFromLive
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE messages SET stale = 1 WHERE folder_id = ? AND uidvalidity <> ?`,
-		folderID, st.UIDValidity); err != nil {
-		return ResyncStart{}, fmt.Errorf("store: mark rows stale: %w", err)
-	}
-	if err := unstalePrimaries(ctx, tx, accountID, folderID); err != nil {
-		return ResyncStart{}, err
-	}
-	var oldest sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT min(internal_date) FROM messages WHERE folder_id = ? AND stale = 1`,
-		folderID).Scan(&oldest); err != nil {
-		return ResyncStart{}, fmt.Errorf("store: find the oldest stale row: %w", err)
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE folders SET uidvalidity = ?, uidnext = ?, highest_modseq = ?, server_count = ?,
+	_, err = tx.ExecContext(ctx, `UPDATE folders SET uidnext = ?, highest_modseq = ?, server_count = ?,
 		max_seen_uid = 0, backfill_floor = 0, backfill_cursor = 0, sync_state = 'resync', resync_from = ? WHERE id = ?`,
-		st.UIDValidity, uint32(st.UIDNext), clampInt64(st.HighestModSeq), st.NumMessages, from, folderID)
+		uint32(st.UIDNext), clampInt64(st.HighestModSeq), st.NumMessages, from, folderID)
 	if err != nil {
 		return ResyncStart{}, fmt.Errorf("store: begin resync: %w", err)
 	}
-	out := ResyncStart{From: from}
-	if oldest.Valid {
-		out.Oldest = time.Unix(oldest.Int64, 0).UTC()
-	}
-	return out, nil
+	return markStale(ctx, tx, ResyncStart{From: from, accountID: accountID, folderID: folderID, uidvalidity: st.UIDValidity})
 }
 
-// unstalePrimaries hands the primary of every group this folder's resync
-// has just made stale to a copy elsewhere that is live and not stale: a
-// Gmail message in the INBOX and All Mail must stay in the listing of
-// everything, as its All Mail copy, while the INBOX is read again. A claim
-// settles the group once more, and the row the resync finds becomes the
-// primary again.
-func unstalePrimaries(ctx context.Context, tx *sql.Tx, accountID string, folderID int64) error {
-	keys, err := stalePrimaryGroups(ctx, tx, folderID)
-	if err != nil {
-		return err
+// ContinueResync marks the next rows of a folder whose resync began with more of
+// them than one transaction takes (ResyncStart.Left).
+func (s *Store) ContinueResync(ctx context.Context, tx *sql.Tx, start ResyncStart) (ResyncStart, error) {
+	if err := s.RequireSyncEligibleTx(ctx, tx, start.accountID); err != nil {
+		return ResyncStart{}, err
 	}
-	rows := newRowWriter(tx)
-	defer rows.close()
-	for _, key := range keys {
-		if _, _, err := rows.settleGroup(ctx, accountID, key); err != nil {
-			return err
+	if _, err := folderOn(ctx, tx, start.accountID, start.folderID); err != nil {
+		return ResyncStart{}, err
+	}
+	return markStale(ctx, tx, start)
+}
+
+// markStale looks at the next RowsAtOnce rows of a resyncing folder, marks the
+// ones from before the change stale, and with the last of them gives the folder
+// its new UIDVALIDITY.
+//
+// The primary of a group that becomes stale so is handed, in the same
+// transaction, to a copy elsewhere that is live and not stale: a Gmail message in
+// the INBOX and All Mail must stay in the listing of everything, as its All Mail
+// copy, while the INBOX is read again. A claim settles the group once more, and
+// the row the resync finds becomes the primary again.
+func markStale(ctx context.Context, tx *sql.Tx, start ResyncStart) (ResyncStart, error) {
+	ids, err := start.next(ctx, tx)
+	if err != nil {
+		return ResyncStart{}, err
+	}
+	if len(ids) > 0 {
+		list, err := json.Marshal(ids)
+		if err != nil {
+			return ResyncStart{}, fmt.Errorf("store: mark rows stale: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET stale = 1 WHERE id IN (SELECT value FROM json_each(?))`,
+			string(list)); err != nil {
+			return ResyncStart{}, fmt.Errorf("store: mark rows stale: %w", err)
+		}
+		keys, err := stalePrimaryGroups(ctx, tx, string(list))
+		if err != nil {
+			return ResyncStart{}, err
+		}
+		rows := newRowWriter(tx)
+		defer rows.close()
+		for _, key := range keys {
+			if _, _, err := rows.settleGroup(ctx, start.accountID, key); err != nil {
+				return ResyncStart{}, err
+			}
 		}
 	}
-	return nil
+	if !start.Left {
+		if _, err := tx.ExecContext(ctx, `UPDATE folders SET uidvalidity = ? WHERE id = ?`,
+			start.uidvalidity, start.folderID); err != nil {
+			return ResyncStart{}, fmt.Errorf("store: begin resync: %w", err)
+		}
+	}
+	return start, nil
 }
 
-// stalePrimaryGroups lists the groups whose primary is a stale row of the
-// folder while another copy is live and not stale.
-func stalePrimaryGroups(ctx context.Context, tx *sql.Tx, folderID int64) ([]string, error) {
+// next looks at the next rows of the folder, and returns the ones to mark.
+func (r *ResyncStart) next(ctx context.Context, tx *sql.Tx) ([]int64, error) {
+	rs, err := tx.QueryContext(ctx, `SELECT id, uidvalidity, uid, internal_date, stale FROM messages
+		WHERE folder_id = ? AND (uidvalidity, uid) > (?, ?) ORDER BY uidvalidity, uid LIMIT ?`,
+		r.folderID, r.after.uidvalidity, r.after.uid, RowsAtOnce)
+	if err != nil {
+		return nil, fmt.Errorf("store: find rows to mark stale: %w", err)
+	}
+	//nolint:errcheck // read to the end below
+	defer func() { _ = rs.Close() }()
+	var (
+		ids    []int64
+		looked int
+	)
+	for rs.Next() {
+		var (
+			id, date int64
+			stale    bool
+		)
+		if err := rs.Scan(&id, &r.after.uidvalidity, &r.after.uid, &date, &stale); err != nil {
+			return nil, fmt.Errorf("store: find rows to mark stale: %w", err)
+		}
+		looked++
+		if r.after.uidvalidity != r.uidvalidity && !stale {
+			ids = append(ids, id)
+		}
+		if at := time.Unix(date, 0).UTC(); r.Oldest.IsZero() || at.Before(r.Oldest) {
+			r.Oldest = at
+		}
+	}
+	if err := rs.Err(); err != nil {
+		return nil, fmt.Errorf("store: find rows to mark stale: %w", err)
+	}
+	r.Left = looked == RowsAtOnce
+	return ids, nil
+}
+
+// stalePrimaryGroups lists the groups whose primary is one of these rows, which
+// are stale, while another copy is live and not stale. ids is a JSON list.
+func stalePrimaryGroups(ctx context.Context, tx *sql.Tx, ids string) ([]string, error) {
 	rs, err := tx.QueryContext(ctx, `SELECT DISTINCT m.group_key FROM messages m
-		WHERE m.folder_id = ? AND m.stale = 1 AND m.dup_of IS NULL
+		WHERE m.id IN (SELECT value FROM json_each(?)) AND m.dup_of IS NULL
 		  AND EXISTS (SELECT 1 FROM messages o WHERE o.account_id = m.account_id AND o.group_key = m.group_key
-		              AND o.id <> m.id AND o.stale = 0 AND o.vanished_at = 0)`, folderID)
+		              AND o.id <> m.id AND o.stale = 0 AND o.vanished_at = 0)`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("store: find stale primaries: %w", err)
 	}
@@ -1499,50 +1580,64 @@ func stalePrimaryGroups(ctx context.Context, tx *sql.Tx, folderID int64) ([]stri
 // began before the folder's initial sync had finished (BeginResync recorded
 // it), because this resync is what finished it. A consumer waiting for a
 // folder's initial_done must get one.
-func (s *Store) FinishResync(ctx context.Context, tx *sql.Tx, accountID string, folderID int64, now time.Time) ([]events.Event, error) {
+//
+// It deletes RowsAtOnce rows at most, and reports whether any are left: it is
+// asked again then, in another transaction, and the resync goes on until the
+// last of them go, in the one that ends it. So a resync cut short meanwhile
+// always has some to be found by (HasStaleRows).
+func (s *Store) FinishResync(ctx context.Context, tx *sql.Tx, accountID string, folderID int64, now time.Time) (evs []events.Event, left bool, err error) {
 	if err := s.RequireSyncEligibleTx(ctx, tx, accountID); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	folder, err := folderOn(ctx, tx, accountID, folderID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if now.IsZero() {
 		now = s.now()
 	}
-	stale, err := loadRows(ctx, tx, `SELECT `+rowColumns+` FROM messages WHERE folder_id = ? AND stale = 1`, folderID)
+	stale, err := loadRows(ctx, tx, `SELECT `+rowColumns+` FROM messages WHERE folder_id = ? AND stale = 1 LIMIT ?`,
+		folderID, RowsAtOnce+1)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if left = len(stale) > RowsAtOnce; left {
+		stale = stale[:RowsAtOnce]
 	}
 	rows := newRowWriter(tx)
 	defer rows.close()
-	evs, err := s.deleteRowsTx(ctx, rows, accountID, stale, map[int64]Folder{folder.ID: folder}, now)
+	evs, err = s.deleteRowsTx(ctx, rows, accountID, stale, map[int64]Folder{folder.ID: folder}, now)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if left {
+		evs, err = journal(ctx, s, tx, evs)
+		return evs, left, err
 	}
 	live, none := FolderStateLive, ""
 	if err := UpdateFolderSync(ctx, tx, folderID, FolderSync{SyncState: &live, LastSyncedAt: &now, ResyncFrom: &none}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	change := FolderResyncDone
 	if folder.ResyncFrom == ResyncFromInitial {
 		change = FolderInitialDone
 		if err := completeInitialCount(ctx, tx, folderID); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT local_count FROM folders WHERE id = ?`, folderID).Scan(&count); err != nil {
-		return nil, fmt.Errorf("store: finish resync: %w", err)
+		return nil, false, fmt.Errorf("store: finish resync: %w", err)
 	}
 	ev, err := events.New(events.TypeFolderChanged, accountID, now, FolderChanged{
 		AccountID: accountID, FolderID: folder.ID, Name: folder.Name, Role: string(folder.Role),
 		Change: change, Count: count,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return journal(ctx, s, tx, append(evs, ev))
+	evs, err = journal(ctx, s, tx, append(evs, ev))
+	return evs, false, err
 }
 
 // HasStaleRows reports whether a folder still holds rows a UIDVALIDITY

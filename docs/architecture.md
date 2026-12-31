@@ -162,8 +162,11 @@ repository ignores that directory (`.gitignore`, `go.mod`'s `ignore`, the `Makef
   new version of go-imap runs `FuzzTheWireReadsAsTheLibraryDoes` before anything else.
 - **A listing is compared outside the write.** What a server says of a whole folder, its flags or
   its UIDs, is compared with the index on the reader pool as it comes, held by nobody, and what
-  differs is written a few hundred rows at a time: there is one writer for everybody. What it signals
-  is looked at again no sooner than the last look took.
+  differs is written a few hundred rows at a time: there is one writer for everybody. The rows of a
+  folder that was renumbered, or that is gone, are marked and deleted the same way, and a stop in
+  the middle is gone on from. Until its last row is marked, a renumbered folder keeps the
+  UIDVALIDITY it had, under which the server refuses a UID that is another message by now. What a
+  server signals is looked at again no sooner than the last look took.
 - **A panic ends one connection, never the daemon.** Every goroutine that handles one mailbox
   recovers through `obs.Panicked`, which says the panic's type and stack and never its text.
 - **What a stopped mailbox has open ends** within ten seconds, a download under way included, unless

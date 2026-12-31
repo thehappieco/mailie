@@ -119,7 +119,7 @@ func TestAnIndexBatchPreparesEachOfItsWritesOnceWhateverItsSize(t *testing.T) {
 	f.apply(store.SummaryBatch{FolderID: sent, UIDValidity: 8, Mode: store.ApplyResync, Summaries: claimed})
 	step("a resync batch claiming several rows")
 	f.write(func(ctx context.Context, tx *sql.Tx) error {
-		_, err := f.db.FinishResync(ctx, tx, f.account, sent, f.now)
+		_, _, err := f.db.FinishResync(ctx, tx, f.account, sent, f.now)
 		return err
 	})
 	step("a resync finished deleting several rows")

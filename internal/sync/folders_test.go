@@ -74,12 +74,16 @@ func TestAFolderThatStopsBeingSyncedLosesItsRows(t *testing.T) {
 	if err := h.engine.Trigger(context.Background(), h.account); err != nil {
 		t.Fatal(err)
 	}
-	h.waitFor("the folder's rows to go", 3*time.Second, func() bool {
-		return h.count(`SELECT count(*) FROM messages WHERE folder_id = ?`, receipts) == 0
+	// The rows go first, in transactions of their own, and the listing after them.
+	h.waitFor("the folder to be synced no more", 3*time.Second, func() bool {
+		return h.count(`SELECT count(*) FROM folders WHERE id = ? AND synced = 0`, receipts) == 1
 	})
-	if n := h.count(`SELECT count(*) FROM folders WHERE id = ? AND synced = 0 AND uidvalidity = 0
+	if n := h.count(`SELECT count(*) FROM messages WHERE folder_id = ?`, receipts); n != 0 {
+		t.Errorf("%d rows kept of a folder that is not synced", n)
+	}
+	if n := h.count(`SELECT count(*) FROM folders WHERE id = ? AND uidvalidity = 0
 		AND max_seen_uid = 0 AND sync_state = 'new'`, receipts); n != 1 {
-		t.Error("the folder's row is gone, still synced, or keeps its old sync position")
+		t.Error("the folder's row is gone, or keeps its old sync position")
 	}
 	deleted := h.journaled(events.TypeMessageDeleted)
 	if len(deleted) != 1 {
