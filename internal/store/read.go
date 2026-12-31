@@ -211,9 +211,31 @@ func firstOf[T any](raw string, most int) []T {
 	return out
 }
 
+// matching is held by the one search that is reading the full-text index, in
+// the whole process. What a word begins is gathered from every mailbox's
+// messages before the first row is answered, in memory SQLite takes outside
+// the Go heap, where GOMEMLIMIT does not see it: how much is what senders
+// wrote, and it is not to be multiplied by how many people search at once. An
+// ordinary search takes milliseconds, so its turn comes at once.
+var matching = make(chan struct{}, 1)
+
+// takeMatching waits for the full-text index for as long as ctx lives, and
+// returns what gives it back.
+func takeMatching(ctx context.Context) (giveBack func(), err error) {
+	select {
+	case matching <- struct{}{}:
+		return func() { <-matching }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // SearchMessages lists the rows matching q, newest first by INTERNALDATE and
 // then by id, which is the order a Cursor continues. Rows that are gone from
 // their folder (vanished) or waiting for a resync (stale) are never listed.
+//
+// One with text (q.Match) waits its turn at the full-text index, holding no
+// connection meanwhile, so that what waits keeps no other read waiting.
 //
 // Each row has what a listing shows of a message: its subject, the first
 // MaxListedAddresses of From and of To, its dates and its flags. Its ids and
@@ -270,6 +292,13 @@ func (s *Store) SearchMessages(ctx context.Context, q MessageQuery) ([]MessageRo
 	query := `SELECT ` + listedRowColumns + ` FROM messages m JOIN folders f ON f.id = m.folder_id
 		WHERE ` + strings.Join(where, " AND ") + `
 		ORDER BY m.internal_date DESC, m.id DESC LIMIT ?`
+	if q.Match != "" {
+		giveBack, err := takeMatching(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("store: search messages: %w", err)
+		}
+		defer giveBack() // after the rows are closed, whatever ends this
+	}
 	rows, err := s.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: search messages: %w", err)

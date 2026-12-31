@@ -146,3 +146,63 @@ func (c watchedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	//nolint:staticcheck // the driver's own fallback, for a connection without BeginTx
 	return c.Conn.Begin()
 }
+
+// WatchMatches puts in place of s's readers as many on the same database, with
+// the same pragmas, which call during each time one of them is about to read
+// the full-text index, on the goroutine of whoever searches: for as long as it
+// takes, that search is under way.
+func WatchMatches(t testing.TB, s *Store, during func()) {
+	t.Helper()
+	r := sql.OpenDB(matchConnector{driver: s.r.Driver(), name: dsn(s.path, false), during: during})
+	r.SetMaxOpenConns(defaultReadConns)
+	r.SetMaxIdleConns(defaultReadConns)
+	r.SetConnMaxLifetime(0)
+	if err := r.PingContext(context.Background()); err != nil {
+		t.Fatalf("store: connect the watched readers: %v", err)
+	}
+	if err := s.r.Close(); err != nil {
+		t.Fatalf("store: close the readers: %v", err)
+	}
+	s.r = r
+}
+
+type matchConnector struct {
+	driver driver.Driver
+	name   string
+	during func()
+}
+
+func (c matchConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.driver.Open(c.name)
+	if err != nil {
+		return nil, err
+	}
+	return matchConn{Conn: conn, during: c.during}, nil
+}
+
+func (c matchConnector) Driver() driver.Driver { return c.driver }
+
+// matchConn is the driver's connection with only Prepare: database/sql runs
+// every query through one.
+type matchConn struct {
+	driver.Conn
+	during func()
+}
+
+func (c matchConn) Prepare(query string) (driver.Stmt, error) {
+	stmt, err := c.Conn.Prepare(query)
+	if err != nil || !strings.Contains(query, "messages_fts MATCH") {
+		return stmt, err
+	}
+	return matchStmt{Stmt: stmt, during: c.during}, nil
+}
+
+type matchStmt struct {
+	driver.Stmt
+	during func()
+}
+
+func (s matchStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	s.during()
+	return s.Stmt.(driver.StmtQueryContext).QueryContext(ctx, args)
+}
