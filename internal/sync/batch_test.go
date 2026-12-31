@@ -164,3 +164,26 @@ func TestAnOrdinaryFolderIsReadInWholeBatches(t *testing.T) {
 		t.Errorf("the server was asked for %v messages, want %v", sizes(a.asked), want)
 	}
 }
+
+func TestAFolderOfHeavyMessagesIsNotDescribedOverAndOver(t *testing.T) {
+	// How many go together is found out once, and not again by every slice of the
+	// first sync, each by having all there is described to keep five.
+	const messages = 60
+	h := newHarness(t, setup{caps: providertest.GmailCaps(), opts: syncengine.Options{BatchSize: 200, BackfillSlice: 1}})
+	h.box.CreateFolder("Receipts")
+	for i := range messages {
+		h.box.Deliver("Receipts", heavyMail(fmt.Sprintf("m%d", i), time.Now().Add(-time.Duration(messages-i)*time.Hour)))
+	}
+	a := badAnswers(t, h)
+	h.start()
+	h.waitFor("every message", time.Minute, func() bool { return h.count(`SELECT count(*) FROM messages`) == messages })
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	described := 0
+	for _, n := range sizes(a.asked) {
+		described += n
+	}
+	if described > 3*messages {
+		t.Errorf("%d messages were described for %d: %v", described, messages, sizes(a.asked))
+	}
+}

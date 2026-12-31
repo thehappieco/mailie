@@ -76,7 +76,11 @@ func (p *pass) startInitial(ctx context.Context, f store.Folder, sel provider.Fo
 // cursor, and announces none of it: this is mail the person already has.
 // Once the window is exhausted the folder goes live with one
 // folder.changed{initial_done}. It reports whether the window is done.
-func (p *pass) backfill(ctx context.Context, f store.Folder) (bool, error) {
+//
+// How many messages go together is found once and kept in st: a folder of heavy
+// ones takes hundreds of slices, and each would begin by having two hundred of
+// them described to keep the first few.
+func (p *pass) backfill(ctx context.Context, f store.Folder, st *folderSched) (bool, error) {
 	o := p.m.opts
 	now := p.now()
 	remaining := []imap.UID{}
@@ -90,14 +94,16 @@ func (p *pass) backfill(ctx context.Context, f store.Folder) (bool, error) {
 	at := p.placeOf(f)
 	// Newest first.
 	sort.Slice(remaining, func(i, j int) bool { return remaining[i] > remaining[j] })
-	size := o.BatchSize
+	if st.batch == 0 {
+		st.batch = o.BatchSize
+	}
 	for b := 0; b < o.BackfillSlice && len(remaining) > 0; b++ {
-		n := p.m.unreadable.batch(at, size, len(remaining), func(i int) imap.UID { return remaining[i] })
+		n := p.m.unreadable.batch(at, st.batch, len(remaining), func(i int) imap.UID { return remaining[i] })
 		got, err := p.fetch(ctx, at, remaining[:n])
 		if err != nil {
 			return false, err
 		}
-		size = o.nextSize(size, n, got.done)
+		st.batch = o.nextSize(st.batch, n, got.done)
 		lowest := remaining[got.done-1]
 		remaining = remaining[got.done:]
 		err = p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {

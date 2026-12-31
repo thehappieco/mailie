@@ -67,6 +67,9 @@ type folderSched struct {
 	nextFlagSweep time.Time
 	// backfilling: the initial sync has batches left.
 	backfilling bool
+	// batch is how many messages the initial sync asks for together next, 0
+	// before its first slice on this connection.
+	batch int
 }
 
 func newPass(w *worker, s provider.Session, acct account.Account, mb provider.Mailbox, tier string) *pass {
@@ -647,7 +650,7 @@ func (p *pass) folderPass(ctx context.Context, f store.Folder, st *folderSched) 
 
 	now := p.now()
 	if phase == store.FolderStateInitial {
-		done, err := p.backfill(ctx, f)
+		done, err := p.backfill(ctx, f, st)
 		if err != nil {
 			return err
 		}
