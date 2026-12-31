@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -353,7 +354,11 @@ func loadRows(ctx context.Context, q querier, query string, args ...any) ([]row,
 }
 
 func loadRow(ctx context.Context, q querier, query string, args ...any) (row, bool, error) {
-	r, err := scanRow(q.QueryRowContext(ctx, query, args...))
+	return rowFrom(q.QueryRowContext(ctx, query, args...))
+}
+
+func rowFrom(found *sql.Row) (row, bool, error) {
+	r, err := scanRow(found)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return row{}, false, nil
@@ -701,6 +706,7 @@ const (
 	copyRowSQL      = `UPDATE messages SET dup_of = ? WHERE id = ?`
 	moveRowSQL      = `UPDATE messages SET folder_id = ?, uidvalidity = ?, uid = ?, modseq = 0,
 			vanished_at = 0, stale = 0, updated_at = ? WHERE id = ?`
+	rowOfUIDSQL = `SELECT ` + rowColumns + ` FROM messages WHERE folder_id = ? AND uidvalidity = ? AND uid = ?`
 )
 
 // prepared is query prepared in the writer's transaction, the first time
@@ -726,6 +732,16 @@ func (w *rowWriter) exec(ctx context.Context, query string, args ...any) (sql.Re
 		return nil, err
 	}
 	return stmt.ExecContext(ctx, args...)
+}
+
+// load is loadRow with query, prepared once.
+func (w *rowWriter) load(ctx context.Context, query string, args ...any) (row, bool, error) {
+	//nolint:sqlclosecheck // the writer's: closed by its close
+	stmt, err := w.prepared(ctx, query)
+	if err != nil {
+		return row{}, false, fmt.Errorf("store: read message: %w", err)
+	}
+	return rowFrom(stmt.QueryRowContext(ctx, args...))
 }
 
 // close closes what it prepared; the transaction's end would too.
@@ -987,7 +1003,11 @@ func (s *Store) ReclaimCandidates(ctx context.Context, folderID int64, uidvalidi
 	return out, nil
 }
 
-// FlagBatch is a FETCH (UID FLAGS [MODSEQ]) answer for one folder.
+// FlagBatch is a FETCH (UID FLAGS [MODSEQ]) answer for one folder, or some of
+// one. An answer may be about every message of a folder, so whoever writes a long
+// one compares it first (CompareFlags), and writes what is left of it a few
+// messages at a time: a batch is one transaction, and everybody else's writes
+// wait for it.
 type FlagBatch struct {
 	AccountID   string
 	FolderID    int64
@@ -1011,6 +1031,72 @@ type FlagResult struct {
 	// new messages, for the caller to fetch as summaries.
 	Unknown []imap.UID
 	Events  []events.Event
+}
+
+// CompareFlags reads what of a batch the index does not hold, with nobody
+// waiting for it: the updates that say something a row does not, one for each
+// message, and the UIDs there is no row for. Most of what a server lists is
+// neither, and ApplyFlags judges the rest again as it writes it.
+func (s *Store) CompareFlags(ctx context.Context, b FlagBatch) (differ []provider.FlagUpdate, unknown []imap.UID, err error) {
+	uids := make([]imap.UID, 0, len(b.Updates))
+	for _, u := range b.Updates {
+		uids = append(uids, u.UID)
+	}
+	held, err := loadRows(ctx, s.r, rowsOfUIDsSQL, b.FolderID, b.UIDValidity, uidList(uids))
+	if err != nil {
+		return nil, nil, err
+	}
+	rows := make(map[imap.UID]*row, len(held))
+	for i := range held {
+		rows[held[i].uid] = &held[i]
+	}
+	at := make(map[imap.UID]int, len(b.Updates))
+	for _, u := range b.Updates {
+		if u.UID == 0 || s.moves.isGone(b.FolderID, b.UIDValidity, u.UID, s.now()) {
+			continue // as ApplyFlags does
+		}
+		r := rows[u.UID]
+		if r == nil {
+			unknown = append(unknown, u.UID)
+			continue
+		}
+		m := meta{flags: NormalizeFlags(u.Flags), modseq: clampInt64(u.ModSeq)}
+		if staleModSeq(m.modseq, r.modseq) || !saysMore(*r, m) {
+			continue
+		}
+		// What a server says of one message twice is written once, as it said
+		// it last.
+		if i, twice := at[u.UID]; twice {
+			differ[i] = u
+		} else {
+			at[u.UID] = len(differ)
+			differ = append(differ, u)
+		}
+		r.flags, r.vanishedAt = m.flags, 0
+		if m.modseq != 0 {
+			r.modseq = m.modseq
+		}
+	}
+	return differ, unknown, nil
+}
+
+// saysMore reports whether an answer about a row says anything the row does not
+// hold.
+func saysMore(r row, m meta) bool {
+	return !equalStrings(r.flags, m.flags) || r.vanishedAt != 0 || (m.modseq != 0 && m.modseq != r.modseq)
+}
+
+// rowsOfUIDsSQL reads the rows of one folder that a list of UIDs names.
+const rowsOfUIDsSQL = `SELECT ` + rowColumns + ` FROM messages
+	WHERE folder_id = ? AND uidvalidity = ? AND uid IN (SELECT value FROM json_each(?))`
+
+// uidList is uids as json_each reads them.
+func uidList(uids []imap.UID) string {
+	list := make([]byte, 0, 2+8*len(uids))
+	for _, uid := range uids {
+		list = append(strconv.AppendUint(list, uint64(uid), 10), ',')
+	}
+	return "[" + strings.TrimSuffix(string(list), ",") + "]"
 }
 
 // ApplyFlags writes flag updates, announcing each row whose flags changed.
@@ -1040,8 +1126,7 @@ func (s *Store) ApplyFlags(ctx context.Context, tx *sql.Tx, b FlagBatch) (FlagRe
 			// A UID a person moved away since this was read: known, and gone.
 			continue
 		}
-		r, found, err := loadRow(ctx, tx, `SELECT `+rowColumns+` FROM messages
-			WHERE folder_id = ? AND uidvalidity = ? AND uid = ?`, folder.ID, b.UIDValidity, uint32(u.UID))
+		r, found, err := rows.load(ctx, rowOfUIDSQL, folder.ID, b.UIDValidity, uint32(u.UID))
 		if err != nil {
 			return FlagResult{}, err
 		}
@@ -1054,10 +1139,10 @@ func (s *Store) ApplyFlags(ctx context.Context, tx *sql.Tx, b FlagBatch) (FlagRe
 			// Read before a person's action set these flags.
 			continue
 		}
-		changed := !equalStrings(r.flags, m.flags)
-		if !changed && r.vanishedAt == 0 && (m.modseq == 0 || m.modseq == r.modseq) {
+		if !saysMore(r, m) {
 			continue
 		}
+		changed := !equalStrings(r.flags, m.flags)
 		if _, err := rows.refreshRow(ctx, r, m, now, nil); err != nil {
 			return FlagResult{}, err
 		}
@@ -1110,9 +1195,8 @@ func flagsPayload(accountID string, id, folderID int64, flags []string) MessageF
 	}
 }
 
-// UIDDiff is one UID SEARCH of a folder, compared with the index.
+// UIDDiff is one UID SEARCH of a folder, to compare with the index.
 type UIDDiff struct {
-	AccountID   string
 	FolderID    int64
 	UIDValidity uint32
 	// Floor is the folder's backfill floor: rows and server UIDs below it
@@ -1121,109 +1205,163 @@ type UIDDiff struct {
 	// Upto, when non-zero, leaves rows above it alone: they were indexed
 	// after the search was taken and cannot be judged by it.
 	Upto imap.UID
-	// ServerUIDs is what the search returned.
+	// ServerUIDs is what the search returned, in ascending order, each once.
 	ServerUIDs []imap.UID
-	Now        time.Time
 }
 
-// DiffResult is what a diff did.
-type DiffResult struct {
+// UIDDifference is where the index and a search of the server disagree.
+type UIDDifference struct {
 	// Missing are UIDs the server has above the floor that the index holds
 	// in no form. Those above the folder's max_seen_uid arrived after sync
 	// started: fetch them as new mail. The others are gaps — mostly a
 	// message whose INTERNALDATE fell outside the initial window — to fetch
 	// quietly, and only if they are inside the window after all.
-	Missing    []imap.UID
+	Missing []imap.UID
+	// Absent are the UIDs of rows the server lists no more, and Back the ones
+	// of rows a diff missed before and the server lists again.
+	Absent, Back []imap.UID
+}
+
+// CompareUIDs compares the server's UIDs with the index, both ways, and writes
+// nothing: a folder of any size is compared with nobody waiting for it, and what
+// differs is written after, a few rows at a time (ApplyUIDDiff).
+func (s *Store) CompareUIDs(ctx context.Context, d UIDDiff) (UIDDifference, error) {
+	rs, err := s.r.QueryContext(ctx, `SELECT uid, vanished_at FROM messages
+		WHERE folder_id = ? AND uidvalidity = ? AND uid >= ? AND stale = 0 ORDER BY uid`,
+		d.FolderID, d.UIDValidity, uint32(d.Floor))
+	if err != nil {
+		return UIDDifference{}, fmt.Errorf("store: compare uids: %w", err)
+	}
+	//nolint:errcheck // read to the end below
+	defer func() { _ = rs.Close() }()
+	var out UIDDifference
+	left := d.ServerUIDs // the ones no row has been compared with yet
+	// upto takes the server's UIDs below uid, which no row holds, and reports
+	// whether uid comes next.
+	upto := func(uid imap.UID) bool {
+		for len(left) > 0 && left[0] < uid {
+			if left[0] >= d.Floor && left[0] != 0 {
+				out.Missing = append(out.Missing, left[0])
+			}
+			left = left[1:]
+		}
+		return len(left) > 0 && left[0] == uid
+	}
+	for rs.Next() {
+		var (
+			uid      uint32
+			vanished int64
+		)
+		if err := rs.Scan(&uid, &vanished); err != nil {
+			return UIDDifference{}, fmt.Errorf("store: compare uids: %w", err)
+		}
+		present := upto(imap.UID(uid))
+		if present {
+			left = left[1:]
+		}
+		switch {
+		case d.Upto != 0 && imap.UID(uid) > d.Upto:
+			// Not examined, but held: a server UID among them is not missing.
+		case present && vanished != 0:
+			out.Back = append(out.Back, imap.UID(uid))
+		case !present:
+			out.Absent = append(out.Absent, imap.UID(uid))
+		}
+	}
+	if err := rs.Err(); err != nil {
+		return UIDDifference{}, fmt.Errorf("store: compare uids: %w", err)
+	}
+	upto(math.MaxUint32)
+	if len(left) > 0 {
+		out.Missing = append(out.Missing, left[0]) // the highest UID there can be
+	}
+	return out, nil
+}
+
+// UIDChange is what a comparison found of some rows of a folder, to write.
+type UIDChange struct {
+	AccountID   string
+	FolderID    int64
+	UIDValidity uint32
+	// Absent and Back are UIDDifference's, or some of them: a change is one
+	// transaction, and everybody else's writes wait for it.
+	Absent, Back []imap.UID
+	// Compared is that this is the last of a comparison, which is recorded as
+	// the folder's.
+	Compared bool
+	Now      time.Time
+}
+
+// DiffResult is what a change did.
+type DiffResult struct {
 	Tombstoned int // absent for the first time: hidden, kept
 	Deleted    int // absent for the second consecutive time: gone
 	Revived    int // absent last time, present now
 	Events     []events.Event
 }
 
-// ApplyUIDDiff compares the server's UIDs with the index, both ways.
+// ApplyUIDDiff writes what a comparison found (CompareUIDs), judging each row as
+// it is by now.
 //
 // A row the server no longer lists is tombstoned the first time (vanished_at:
 // hidden from listings, kept) and deleted only when the next diff finds it
 // absent again. A search that failed halfway, or a UID the server reassigned,
-// therefore never destroys a row on one reading. A tombstoned row the server
-// lists again is revived: absences must be consecutive. Deleting announces
-// message.deleted, or a copy removed when another folder still holds the
-// message; nothing is announced for a tombstone.
-func (s *Store) ApplyUIDDiff(ctx context.Context, tx *sql.Tx, d UIDDiff) (DiffResult, error) {
-	if err := s.RequireSyncEligibleTx(ctx, tx, d.AccountID); err != nil {
+// therefore never destroys a row on one reading, and no comparison may name a
+// row twice. A tombstoned row the server lists again is revived: absences must
+// be consecutive. Deleting announces message.deleted, or a copy removed when
+// another folder still holds the message; nothing is announced for a tombstone.
+func (s *Store) ApplyUIDDiff(ctx context.Context, tx *sql.Tx, c UIDChange) (DiffResult, error) {
+	if err := s.RequireSyncEligibleTx(ctx, tx, c.AccountID); err != nil {
 		return DiffResult{}, err
 	}
-	folder, err := indexFolder(ctx, tx, d.AccountID, d.FolderID, d.UIDValidity)
+	folder, err := indexFolder(ctx, tx, c.AccountID, c.FolderID, c.UIDValidity)
 	if err != nil {
 		return DiffResult{}, err
 	}
-	now := d.Now
+	now := c.Now
 	if now.IsZero() {
 		now = s.now()
-	}
-	server := make(map[imap.UID]bool, len(d.ServerUIDs))
-	for _, uid := range d.ServerUIDs {
-		if uid >= d.Floor && uid != 0 {
-			server[uid] = true
-		}
-	}
-	upto := uint32(d.Upto)
-	if upto == 0 {
-		upto = ^uint32(0)
-	}
-	local, err := loadRows(ctx, tx, `SELECT `+rowColumns+` FROM messages
-		WHERE folder_id = ? AND uidvalidity = ? AND uid >= ? AND uid <= ? AND stale = 0 ORDER BY uid`,
-		folder.ID, d.UIDValidity, uint32(d.Floor), upto)
-	if err != nil {
-		return DiffResult{}, err
 	}
 	var (
 		res    DiffResult
 		gone   []row
-		held   = make(map[imap.UID]bool, len(local))
 		settle = map[string]bool{}
 		rows   = newRowWriter(tx)
 	)
 	defer rows.close()
-	for _, r := range local {
-		held[r.uid] = true
-		switch present := server[r.uid]; {
-		case present && r.vanishedAt != 0:
-			if _, err := rows.exec(ctx, reviveRowSQL, now.Unix(), r.id); err != nil {
-				return DiffResult{}, fmt.Errorf("store: revive message: %w", err)
-			}
-			settle[r.groupKey] = true
-			res.Revived++
-		case !present && r.vanishedAt == 0:
-			if _, err := rows.exec(ctx, tombstoneRowSQL, now.Unix(), now.Unix(), r.id); err != nil {
-				return DiffResult{}, fmt.Errorf("store: tombstone message: %w", err)
-			}
-			settle[r.groupKey] = true
-			res.Tombstoned++
-		case !present:
-			gone = append(gone, r)
+	for _, side := range []struct {
+		uids    []imap.UID
+		present bool
+	}{{c.Absent, false}, {c.Back, true}} {
+		if len(side.uids) == 0 {
+			continue
 		}
-	}
-	// Rows above Upto were not examined, but they are held: a server UID
-	// among them is not missing.
-	if d.Upto != 0 {
-		above, err := loadRows(ctx, tx, `SELECT `+rowColumns+` FROM messages
-			WHERE folder_id = ? AND uidvalidity = ? AND uid > ? AND stale = 0`, folder.ID, d.UIDValidity, upto)
+		named, err := loadRows(ctx, tx, rowsOfUIDsSQL+` AND stale = 0 ORDER BY uid`, folder.ID, c.UIDValidity, uidList(side.uids))
 		if err != nil {
 			return DiffResult{}, err
 		}
-		for _, r := range above {
-			held[r.uid] = true
+		for _, r := range named {
+			switch {
+			case side.present && r.vanishedAt != 0:
+				if _, err := rows.exec(ctx, reviveRowSQL, now.Unix(), r.id); err != nil {
+					return DiffResult{}, fmt.Errorf("store: revive message: %w", err)
+				}
+				settle[r.groupKey] = true
+				res.Revived++
+			case side.present:
+			case r.vanishedAt == 0:
+				if _, err := rows.exec(ctx, tombstoneRowSQL, now.Unix(), now.Unix(), r.id); err != nil {
+					return DiffResult{}, fmt.Errorf("store: tombstone message: %w", err)
+				}
+				settle[r.groupKey] = true
+				res.Tombstoned++
+			default:
+				gone = append(gone, r)
+			}
 		}
 	}
-	for uid := range server {
-		if !held[uid] {
-			res.Missing = append(res.Missing, uid)
-		}
-	}
-	sort.Slice(res.Missing, func(i, j int) bool { return res.Missing[i] < res.Missing[j] })
 
-	evs, err := s.deleteRowsTx(ctx, rows, d.AccountID, gone, map[int64]Folder{folder.ID: folder}, now)
+	evs, err := s.deleteRowsTx(ctx, rows, c.AccountID, gone, map[int64]Folder{folder.ID: folder}, now)
 	if err != nil {
 		return DiffResult{}, err
 	}
@@ -1232,12 +1370,14 @@ func (s *Store) ApplyUIDDiff(ctx context.Context, tx *sql.Tx, d UIDDiff) (DiffRe
 		delete(settle, r.groupKey) // deleteRowsTx settled it
 	}
 	for key := range settle {
-		if _, _, err := rows.settleGroup(ctx, d.AccountID, key); err != nil {
+		if _, _, err := rows.settleGroup(ctx, c.AccountID, key); err != nil {
 			return DiffResult{}, err
 		}
 	}
-	if err := UpdateFolderSync(ctx, tx, folder.ID, FolderSync{LastFullUIDScanAt: &now}); err != nil {
-		return DiffResult{}, err
+	if c.Compared {
+		if err := UpdateFolderSync(ctx, tx, folder.ID, FolderSync{LastFullUIDScanAt: &now}); err != nil {
+			return DiffResult{}, err
+		}
 	}
 	if res.Events, err = journal(ctx, s, tx, evs); err != nil {
 		return DiffResult{}, err

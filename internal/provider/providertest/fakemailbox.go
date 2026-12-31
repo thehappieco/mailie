@@ -1372,6 +1372,21 @@ func parseAddresses(list []string) []imap.Address {
 	return out
 }
 
+// EachFlags is recorded as a FetchFlags: one command, told apart by who holds
+// its answer.
+func (s *fakeSession) EachFlags(ctx context.Context, set imap.UIDSet, changedSince uint64, fn func(provider.FlagUpdate) error) error {
+	ups, err := s.FetchFlags(ctx, set, changedSince)
+	if err != nil {
+		return err
+	}
+	for _, u := range ups {
+		if err := fn(u); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *fakeSession) FetchFlags(ctx context.Context, set imap.UIDSet, changedSince uint64) ([]provider.FlagUpdate, error) {
 	end, err := s.begin(ctx, Call{Method: MethodFetchFlags, Set: set.String(), ChangedSince: changedSince})
 	if err != nil {

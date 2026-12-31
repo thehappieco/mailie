@@ -166,17 +166,34 @@ func (f *indexFixture) live(folderID int64, sums ...provider.Summary) store.Appl
 	return f.apply(store.SummaryBatch{FolderID: folderID, Mode: store.ApplyLive, Summaries: sums})
 }
 
-func (f *indexFixture) diff(folderID int64, floor imap.UID, server ...imap.UID) store.DiffResult {
+// diffed is what a comparison of a folder found, and what writing it did.
+type diffed struct {
+	store.UIDDifference
+	store.DiffResult
+}
+
+func (f *indexFixture) diff(folderID int64, floor imap.UID, server ...imap.UID) diffed {
 	f.t.Helper()
-	var res store.DiffResult
+	return f.compare(store.UIDDiff{FolderID: folderID, UIDValidity: 7, Floor: floor, ServerUIDs: server})
+}
+
+// compare compares a folder, and writes what differs.
+func (f *indexFixture) compare(d store.UIDDiff) diffed {
+	f.t.Helper()
+	found, err := f.db.CompareUIDs(f.t.Context(), d)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out := diffed{UIDDifference: found}
 	f.write(func(ctx context.Context, tx *sql.Tx) error {
 		var err error
-		res, err = f.db.ApplyUIDDiff(ctx, tx, store.UIDDiff{
-			AccountID: f.account, FolderID: folderID, UIDValidity: 7, Floor: floor, ServerUIDs: server, Now: f.now,
+		out.DiffResult, err = f.db.ApplyUIDDiff(ctx, tx, store.UIDChange{
+			AccountID: f.account, FolderID: d.FolderID, UIDValidity: d.UIDValidity,
+			Absent: found.Absent, Back: found.Back, Compared: true, Now: f.now,
 		})
 		return err
 	})
-	return res
+	return out
 }
 
 func (f *indexFixture) flags(folderID int64, modseq uint64, updates ...provider.FlagUpdate) store.FlagResult {

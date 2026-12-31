@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -485,17 +486,11 @@ func TestTheDiffFindsServerUIDsTheIndexLacks(t *testing.T) {
 
 	// With a ceiling, rows above it are not judged by an older search.
 	f.live(inbox, mail(20, "late"))
-	var res2 store.DiffResult
-	f.write(func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		res2, err = f.db.ApplyUIDDiff(ctx, tx, store.UIDDiff{
-			AccountID: f.account, FolderID: inbox, UIDValidity: 7, Floor: 10, Upto: 13,
-			ServerUIDs: []imap.UID{10, 12}, Now: f.now,
-		})
-		return err
+	res = f.compare(store.UIDDiff{
+		FolderID: inbox, UIDValidity: 7, Floor: 10, Upto: 13, ServerUIDs: []imap.UID{10, 12, 14, 20},
 	})
-	if res2.Tombstoned != 0 {
-		t.Fatalf("a row indexed after the search was tombstoned: %+v", res2)
+	if res.Tombstoned != 0 || !slices.Equal(res.Missing, []imap.UID{14}) {
+		t.Fatalf("a row indexed after the search was judged by it, or taken for one there is none of: %+v", res)
 	}
 }
 

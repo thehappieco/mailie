@@ -264,6 +264,7 @@ func FuzzASessionComesBackWhateverItsServerSays(f *testing.F) {
 		_, _ = sess.UIDs(ctx, set, time.Time{})
 		_ = sess.FetchSummaries(ctx, set, 0, func(provider.Summary) error { return nil })
 		_, _ = sess.FetchFlags(ctx, set, 0)
+		_ = sess.EachFlags(ctx, set, 0, func(provider.FlagUpdate) error { return nil })
 		_, _ = sess.moveNative(ctx, set, "Archive")
 		if part, err := sess.FetchRaw(ctx, 8, 1<<20); err == nil {
 			_ = part.Body.Close()

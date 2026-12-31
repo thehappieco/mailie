@@ -62,9 +62,10 @@ const (
 	// maxHeader is the longest header block that is read whole: Dovecot, which
 	// says every word of the longest there may be, has one of ten megabytes.
 	maxHeader = 16 << 20
-	// maxFlagsKept is about the most memory the flags of one answer take: what
-	// changed on more than a million messages at once.
-	maxFlagsKept = 128 << 20
+	// maxFlagsKept is about the most memory the flags of one answer take where
+	// it is held whole, which is for the few messages an action names: each of a
+	// hundred with a hundred flags of its own.
+	maxFlagsKept = 4 << 20
 )
 
 // session is one authenticated connection.
@@ -532,15 +533,25 @@ func (s *session) FetchSummaries(ctx context.Context, set imap.UIDSet, changedSi
 		ChangedSince:  changedSince,
 	}
 
+	return handEach(ctx, s, set, options, func(msg *imapclient.FetchMessageData) provider.Summary {
+		return summaryFrom(collect(msg))
+	}, fn)
+}
+
+// handEach runs a FETCH, and hands fn what read makes of each message as it
+// comes.
+func handEach[T any](ctx context.Context, s *session, set imap.UIDSet, options *imap.FetchOptions,
+	read func(*imapclient.FetchMessageData) T, fn func(T) error,
+) error {
 	// fn is the caller's, who may be gone when the command is left behind (do).
 	var mu sync.Mutex
 	over := false
 	var callbackErr error
-	hand := func(sum provider.Summary) {
+	hand := func(v T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !over && callbackErr == nil {
-			callbackErr = fn(sum)
+			callbackErr = fn(v)
 		}
 	}
 	err := s.run(ctx, fetchTimeout, func() error {
@@ -549,7 +560,7 @@ func (s *session) FetchSummaries(ctx context.Context, set imap.UIDSet, changedSi
 		// leaves the connection out of step with the server and every later
 		// command answers the wrong question.
 		for msg := cmd.Next(); msg != nil; msg = cmd.Next() {
-			hand(summaryFrom(collect(msg)))
+			hand(read(msg))
 		}
 		return cmd.Close()
 	})
@@ -562,16 +573,31 @@ func (s *session) FetchSummaries(ctx context.Context, set imap.UIDSet, changedSi
 	return callbackErr
 }
 
-func (s *session) FetchFlags(ctx context.Context, set imap.UIDSet, changedSince uint64) ([]provider.FlagUpdate, error) {
+// flagOptions is what a FETCH of flags asks for.
+func (s *session) flagOptions(changedSince uint64) (*imap.FetchOptions, error) {
 	if changedSince > 0 && !s.caps.CondStore {
 		return nil, fmt.Errorf("%w: CONDSTORE is required for CHANGEDSINCE", provider.ErrUnsupported)
 	}
-	options := &imap.FetchOptions{
+	return &imap.FetchOptions{
 		UID: true, Flags: true, ModSeq: s.caps.CondStore, ChangedSince: changedSince,
-	}
+	}, nil
+}
 
+func (s *session) EachFlags(ctx context.Context, set imap.UIDSet, changedSince uint64, fn func(provider.FlagUpdate) error) error {
+	options, err := s.flagOptions(changedSince)
+	if err != nil {
+		return err
+	}
+	return handEach(ctx, s, set, options, flagUpdate, fn)
+}
+
+func (s *session) FetchFlags(ctx context.Context, set imap.UIDSet, changedSince uint64) ([]provider.FlagUpdate, error) {
+	options, err := s.flagOptions(changedSince)
+	if err != nil {
+		return nil, err
+	}
 	var out []provider.FlagUpdate
-	err := s.run(ctx, fetchTimeout, func() (err error) {
+	err = s.run(ctx, fetchTimeout, func() (err error) {
 		out, err = flagUpdates(s.client.Fetch(set, options))
 		return err
 	})
@@ -581,28 +607,34 @@ func (s *session) FetchFlags(ctx context.Context, set imap.UIDSet, changedSince 
 	return out, nil
 }
 
-// flagUpdates reads a FETCH response, normalising the flags. Nothing else of it
-// is kept.
+// flagUpdate reads what a FETCH answer says of one message's flags, normalised.
+// Nothing else of it is kept.
 //
 // Every path that reads flags goes through here. Normalising in one place and
 // not another would mean the same flag compared differently depending on which
 // command happened to read it, which shows up as a message whose read state
 // flaps on every pass.
+func flagUpdate(msg *imapclient.FetchMessageData) provider.FlagUpdate {
+	var up provider.FlagUpdate
+	for item := msg.Next(); item != nil; item = msg.Next() {
+		switch item := item.(type) {
+		case imapclient.FetchItemDataUID:
+			up.UID = item.UID
+		case imapclient.FetchItemDataModSeq:
+			up.ModSeq = item.ModSeq
+		case imapclient.FetchItemDataFlags:
+			up.Flags = normalizeFlags(item.Flags)
+		}
+	}
+	return up
+}
+
+// flagUpdates reads the flags of a few messages, as many as are kept.
 func flagUpdates(cmd *imapclient.FetchCommand) ([]provider.FlagUpdate, error) {
 	out := []provider.FlagUpdate{}
 	kept := 0
 	for msg := cmd.Next(); msg != nil; msg = cmd.Next() {
-		var up provider.FlagUpdate
-		for item := msg.Next(); item != nil; item = msg.Next() {
-			switch item := item.(type) {
-			case imapclient.FetchItemDataUID:
-				up.UID = item.UID
-			case imapclient.FetchItemDataModSeq:
-				up.ModSeq = item.ModSeq
-			case imapclient.FetchItemDataFlags:
-				up.Flags = normalizeFlags(item.Flags)
-			}
-		}
+		up := flagUpdate(msg)
 		if kept += 64; kept > maxFlagsKept {
 			out = nil
 			continue

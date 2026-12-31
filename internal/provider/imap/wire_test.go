@@ -540,6 +540,53 @@ func TestAnAnswerIsReadNoFurtherThanSomebodyTakesIt(t *testing.T) {
 	}
 }
 
+func TestTheFlagsOfAWholeFolderAreHandedOverAsTheyComeAndNeverHeld(t *testing.T) {
+	// Three hundred thousand messages, each with flags of its own: whoever asked
+	// has the first of them long before the last was said, as the index compares
+	// them, and nothing is kept of those handed over.
+	const messages = 300_000
+	var all strings.Builder
+	for uid := range messages {
+		fmt.Fprintf(&all, "* %d FETCH (UID %d FLAGS (\\Seen Flag%d))\r\n", uid+1, uid+1, uid)
+	}
+	sess := says(messages, "UID FETCH", all.String()).open(t, provider.RoleSync)
+	all.Reset()
+	var before, during runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	n := 0
+	err := sess.EachFlags(t.Context(), uidsUpTo(messages), 0, func(u provider.FlagUpdate) error {
+		if n++; u.UID != imap.UID(n) || !slices.Equal(u.Flags, []imap.Flag{"\\seen", imap.Flag(fmt.Sprintf("flag%d", n-1))}) {
+			t.Fatalf("update %d is %+v", n, u)
+		}
+		if n == messages-100 {
+			runtime.GC()
+			runtime.ReadMemStats(&during)
+		}
+		return nil
+	})
+	if err != nil || n != messages {
+		t.Fatalf("%d updates and %v", n, err)
+	}
+	if held := int64(during.HeapAlloc) - int64(before.HeapAlloc); held > 4<<20 {
+		t.Errorf("%d MB were held of them", held>>20)
+	}
+
+	// Whoever has had enough is asked no more, and the connection is in step.
+	enough := errors.New("enough")
+	n = 0
+	err = sess.EachFlags(t.Context(), uidsUpTo(messages), 0, func(provider.FlagUpdate) error {
+		n++
+		return enough
+	})
+	if !errors.Is(err, enough) || n != 1 {
+		t.Errorf("%d updates and %v", n, err)
+	}
+	if err := sess.Noop(t.Context()); err != nil {
+		t.Errorf("the next command: %v", err)
+	}
+}
+
 func TestAListingOfFoldersEndsAtMoreThanAnyMailboxHas(t *testing.T) {
 	list := func(n int) string {
 		var out strings.Builder

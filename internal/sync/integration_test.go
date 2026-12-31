@@ -126,7 +126,7 @@ type recordingSession struct {
 	box *recordingMailbox
 }
 
-func (s *recordingSession) FetchFlags(ctx context.Context, set imap.UIDSet, changedSince uint64) ([]provider.FlagUpdate, error) {
+func (s *recordingSession) EachFlags(ctx context.Context, set imap.UIDSet, changedSince uint64, fn func(provider.FlagUpdate) error) error {
 	folder := ""
 	if sel := s.Selected(); sel != nil {
 		folder = sel.Name
@@ -134,7 +134,7 @@ func (s *recordingSession) FetchFlags(ctx context.Context, set imap.UIDSet, chan
 	s.box.mu.Lock()
 	s.box.fetches = append(s.box.fetches, flagFetch{folder: folder, changedSince: changedSince})
 	s.box.mu.Unlock()
-	return s.Session.FetchFlags(ctx, set, changedSince)
+	return s.Session.EachFlags(ctx, set, changedSince, fn)
 }
 
 // realEngine is the engine over a fresh database, syncing one mailbox.

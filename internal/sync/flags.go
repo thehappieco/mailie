@@ -42,14 +42,16 @@ func (p *pass) condstoreFlags(ctx context.Context, f store.Folder, sel provider.
 	if f.HighestModSeq != 0 && sel.HighestModSeq <= f.HighestModSeq {
 		return nil
 	}
-	lo := indexedFloor(f)
-	mark := p.m.store.ActionMark()
-	ups, err := p.s.FetchFlags(ctx, uidRange(lo, 0), f.HighestModSeq)
+	unknown, err := p.readFlags(ctx, f, indexedFloor(f), 0, f.HighestModSeq, func(imap.UID) {})
 	if err != nil {
 		return err
 	}
-	ups = flagsWithin(ups, lo, 0)
-	return p.applyFlags(ctx, f, ups, sel.HighestModSeq, mark)
+	if _, err := p.writeFlags(ctx, store.FlagBatch{
+		AccountID: p.acct.ID, FolderID: f.ID, UIDValidity: f.UIDValidity, HighestModSeq: sel.HighestModSeq, Now: p.now(),
+	}); err != nil {
+		return err
+	}
+	return p.fetchUnknown(ctx, f, unknown)
 }
 
 // pollFlags reads flags in windows of indexed UIDs, newest first: the newest
@@ -76,23 +78,18 @@ func (p *pass) pollFlags(ctx context.Context, f store.Folder, st *folderSched) e
 		if start == 0 {
 			hi = 0 // the newest window is open-ended: whatever arrived is in it too
 		}
-		mark := p.m.store.ActionMark()
-		ups, err := p.s.FetchFlags(ctx, uidRange(bottom, hi), 0)
+		absent := make(map[imap.UID]bool, len(window))
+		for _, uid := range window {
+			absent[uid] = true
+		}
+		unknown, err := p.readFlags(ctx, f, bottom, hi, 0, func(uid imap.UID) { delete(absent, uid) })
 		if err != nil {
 			return err
 		}
-		ups = flagsWithin(ups, bottom, hi)
-		present := make(map[imap.UID]bool, len(ups))
-		for _, u := range ups {
-			present[u.UID] = true
+		if len(absent) > 0 {
+			st.expunge = true
 		}
-		for _, uid := range window {
-			if !present[uid] {
-				st.expunge = true
-				break
-			}
-		}
-		if err := p.applyFlags(ctx, f, ups, 0, mark); err != nil {
+		if err := p.fetchUnknown(ctx, f, unknown); err != nil {
 			return err
 		}
 	}
@@ -105,28 +102,89 @@ func (p *pass) pollFlags(ctx context.Context, f store.Folder, st *folderSched) e
 	return nil
 }
 
-// applyFlags writes a flag answer and fetches whatever it named that the
-// index does not hold: above the high-water mark that is new mail, below it
-// a gap the window missed. mark is store.ActionMark as it was before the
-// answer was fetched.
-func (p *pass) applyFlags(ctx context.Context, f store.Folder, ups []provider.FlagUpdate, modseq, mark uint64) error {
-	if len(ups) == 0 && modseq == 0 {
+// How a listing of a folder is taken in, which is as long as its server makes
+// it: a server says of three million messages that their flags changed in the
+// time it takes to send that, and as often as it is asked. So no more of it is
+// held than is compared with the index at once, which waits for nobody's writes,
+// and what is left to write goes in a few rows at a time, between which
+// everybody else's writes have their turn.
+const (
+	// comparedAtOnce is how many messages' flags are held and compared at once,
+	// and comparedBytes about the most memory they take.
+	comparedAtOnce = 1000
+	comparedBytes  = 1 << 20
+	// writtenAtOnce is the most rows one transaction changes: some forty
+	// milliseconds of the one writer, less than a batch of new mail takes.
+	writtenAtOnce = 250
+)
+
+// readFlags asks the server for the flags of a range, compares them with the
+// index as they come, and writes the ones that changed. seen hears of every
+// message there is an answer for. It returns the UIDs the index does not hold:
+// above the high-water mark that is new mail, below it a gap the window missed.
+func (p *pass) readFlags(ctx context.Context, f store.Folder, lo, hi imap.UID, changedSince uint64, seen func(imap.UID)) ([]imap.UID, error) {
+	b := store.FlagBatch{
+		AccountID: p.acct.ID, FolderID: f.ID, UIDValidity: f.UIDValidity,
+		// Before the server is asked: what a person's action sets after this is
+		// newer than any of the answer.
+		ActionMark: p.m.store.ActionMark(),
+	}
+	var (
+		unknown []imap.UID
+		held    []provider.FlagUpdate
+		bytes   int
+	)
+	take := func() error {
+		if len(held) == 0 {
+			return nil
+		}
+		b.Updates = held
+		differ, none, err := p.m.store.CompareFlags(ctx, b)
+		if err != nil {
+			return err
+		}
+		unknown = append(unknown, none...)
+		for some := range slices.Chunk(differ, writtenAtOnce) {
+			b.Updates, b.Now = some, p.now()
+			gone, err := p.writeFlags(ctx, b)
+			if err != nil {
+				return err
+			}
+			unknown = append(unknown, gone...)
+		}
+		held, bytes = held[:0], 0
 		return nil
 	}
-	now := p.now()
+	err := p.s.EachFlags(ctx, uidRange(lo, hi), changedSince, func(u provider.FlagUpdate) error {
+		if u.UID < lo || hi != 0 && u.UID > hi {
+			return nil
+		}
+		seen(u.UID)
+		held = append(held, u)
+		for _, flag := range u.Flags {
+			bytes += 16 + len(flag)
+		}
+		if len(held) < comparedAtOnce && bytes < comparedBytes {
+			return nil
+		}
+		return take()
+	})
+	if err == nil {
+		err = take()
+	}
+	return unknown, err
+}
+
+// writeFlags writes a few rows' flags, and returns the UIDs whose rows are gone
+// since they were compared.
+func (p *pass) writeFlags(ctx context.Context, b store.FlagBatch) ([]imap.UID, error) {
 	var res store.FlagResult
 	err := p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
 		var err error
-		res, err = p.m.store.ApplyFlags(ctx, tx, store.FlagBatch{
-			AccountID: p.acct.ID, FolderID: f.ID, UIDValidity: f.UIDValidity, Updates: ups, HighestModSeq: modseq,
-			ActionMark: mark, Now: now,
-		})
+		res, err = p.m.store.ApplyFlags(ctx, tx, b)
 		return res.Events, err
 	})
-	if err != nil {
-		return err
-	}
-	return p.fetchUnknown(ctx, f, res.Unknown)
+	return res.Unknown, err
 }
 
 // fetchUnknown fetches UIDs the server has and the index lacks.
@@ -140,7 +198,7 @@ func (p *pass) applyFlags(ctx context.Context, f store.Folder, ups []provider.Fl
 // the person agreed to have indexed from before: the server is asked which
 // are, with the same SINCE the initial sync used.
 func (p *pass) fetchUnknown(ctx context.Context, f store.Folder, uids []imap.UID) error {
-	if uids = p.m.unreadable.readable(p.placeOf(f), uids); len(uids) == 0 {
+	if uids = p.m.unreadable.readable(p.placeOf(f), sortedUnique(uids)); len(uids) == 0 {
 		return nil
 	}
 	// The mark may have moved since f was read.
@@ -166,10 +224,10 @@ func (p *pass) fetchUnknown(ctx context.Context, f store.Folder, uids []imap.UID
 	return p.fetchAndApply(ctx, cur, gaps, store.ApplyQuiet)
 }
 
-// inWindow keeps the UIDs whose messages are inside the folder's initial
-// window, by asking the server. A gap outside it is found again by every
-// diff and every flag fetch that covers it, and costs this one short search
-// each time.
+// inWindow keeps the UIDs, which are ascending, whose messages are inside the
+// folder's initial window, by asking the server. A gap outside it is found again
+// by every diff and every flag fetch that covers it, and costs this one short
+// search each time.
 func (p *pass) inWindow(ctx context.Context, f store.Folder, uids []imap.UID) ([]imap.UID, error) {
 	window := p.windowOf(f)
 	if len(uids) == 0 || window.IsZero() {
@@ -179,27 +237,10 @@ func (p *pass) inWindow(ctx context.Context, f store.Folder, uids []imap.UID) ([
 	if err != nil {
 		return nil, err
 	}
-	asked := make(map[imap.UID]bool, len(uids))
-	for _, u := range uids {
-		asked[u] = true
-	}
-	var out []imap.UID
-	for _, u := range sortedUnique(found) {
-		if asked[u] {
-			out = append(out, u)
-		}
-	}
-	return out, nil
-}
-
-func flagsWithin(ups []provider.FlagUpdate, lo, hi imap.UID) []provider.FlagUpdate {
-	out := ups[:0:0]
-	for _, u := range ups {
-		if u.UID >= lo && (hi == 0 || u.UID <= hi) {
-			out = append(out, u)
-		}
-	}
-	return out
+	return slices.DeleteFunc(sortedUnique(found), func(u imap.UID) bool {
+		_, asked := slices.BinarySearch(uids, u)
+		return !asked
+	}), nil
 }
 
 // diff compares every UID the server has above the floor with the index,
@@ -214,33 +255,58 @@ func (p *pass) diff(ctx context.Context, f store.Folder, st *folderSched) error 
 	if err != nil {
 		return err
 	}
-	server := within(sortedUnique(found), floor, 0)
-	now := p.now()
-	var res store.DiffResult
-	err = p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
-		var err error
-		res, err = p.m.store.ApplyUIDDiff(ctx, tx, store.UIDDiff{
-			AccountID: p.acct.ID, FolderID: f.ID, UIDValidity: f.UIDValidity, Floor: floor, Upto: mark,
-			ServerUIDs: server, Now: now,
-		})
-		return res.Events, err
+	differ, err := p.m.store.CompareUIDs(ctx, store.UIDDiff{
+		FolderID: f.ID, UIDValidity: f.UIDValidity, Floor: floor, Upto: mark,
+		ServerUIDs: within(sortedUnique(found), floor, 0),
 	})
 	if err != nil {
 		return err
 	}
-	st.expunge = false
-	if res.Tombstoned > 0 {
+	now := p.now()
+	tombstoned, err := p.writeDiff(ctx, f, differ, now)
+	if tombstoned {
+		// Whether or not the rest was written: a diff that starts over must
+		// not take these for missing a second time already.
 		st.confirmAt = now.Add(p.m.opts.ConfirmDiffDelay)
 		st.nextDiff = st.confirmAt
-	} else {
+	}
+	if err != nil {
+		return err
+	}
+	st.expunge = false
+	if !tombstoned {
 		st.confirmAt = time.Time{}
 		st.nextDiff = now.Add(p.diffInterval(f))
 	}
-	if err := p.fetchUnknown(ctx, f, res.Missing); err != nil {
+	if err := p.fetchUnknown(ctx, f, differ.Missing); err != nil {
 		return err
 	}
 	p.m.unreadable.compared(p.acct.ID, f.ID)
 	return nil
+}
+
+// writeDiff writes what a comparison found of the rows of a folder, a few of
+// them at a time (writtenAtOnce), and reports whether it hid any.
+func (p *pass) writeDiff(ctx context.Context, f store.Folder, differ store.UIDDifference, now time.Time) (tombstoned bool, err error) {
+	write := func(c store.UIDChange) error {
+		c.AccountID, c.FolderID, c.UIDValidity, c.Now = p.acct.ID, f.ID, f.UIDValidity, now
+		return p.m.commit(ctx, p.acct.ID, func(tx *sql.Tx) ([]events.Event, error) {
+			res, err := p.m.store.ApplyUIDDiff(ctx, tx, c)
+			tombstoned = tombstoned || res.Tombstoned > 0
+			return res.Events, err
+		})
+	}
+	for some := range slices.Chunk(differ.Absent, writtenAtOnce) {
+		if err := write(store.UIDChange{Absent: some}); err != nil {
+			return tombstoned, err
+		}
+	}
+	for some := range slices.Chunk(differ.Back, writtenAtOnce) {
+		if err := write(store.UIDChange{Back: some}); err != nil {
+			return tombstoned, err
+		}
+	}
+	return tombstoned, write(store.UIDChange{Compared: true})
 }
 
 // resync follows a folder whose UIDVALIDITY changed — Exchange does this

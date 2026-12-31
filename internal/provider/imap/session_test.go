@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -400,6 +401,13 @@ func TestFlagsAreLowercasedSoAServersCasingDoesNotLookLikeAChange(t *testing.T) 
 	updates, err := sess.FetchFlags(t.Context(), all(), 0)
 	if err != nil {
 		t.Fatalf("FetchFlags: %v", err)
+	}
+	var each []provider.FlagUpdate
+	if err := sess.EachFlags(t.Context(), all(), 0, func(u provider.FlagUpdate) error {
+		each = append(each, u)
+		return nil
+	}); err != nil || !reflect.DeepEqual(each, updates) || len(each) == 0 {
+		t.Errorf("one by one the updates are %+v and %v, together %+v", each, err, updates)
 	}
 	for _, u := range updates {
 		for _, f := range u.Flags {

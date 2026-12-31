@@ -157,6 +157,10 @@ repository ignores that directory (`.gitignore`, `go.mod`'s `ignore`, the `Makef
   a bound ends the connection. A set of numbers from a server is counted before it is ever expanded,
   a `FETCH` is walked and never collected, and an `EXPUNGE` that names no message is never sent. A
   new version of go-imap runs `FuzzTheWireReadsAsTheLibraryDoes` before anything else.
+- **A listing is compared outside the write.** What a server says of a whole folder, its flags or
+  its UIDs, is compared with the index on the reader pool as it comes, held by nobody, and what
+  differs is written a few hundred rows at a time: there is one writer for everybody. What it signals
+  is looked at again no sooner than the last look took.
 - **A panic ends one connection, never the daemon.** Every goroutine that handles one mailbox
   recovers through `obs.Panicked`, which says the panic's type and stack and never its text.
 - **What a stopped mailbox has open ends** within ten seconds, a download under way included, unless

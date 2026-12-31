@@ -334,9 +334,14 @@ type Session interface {
 	// command is drained even when fn stops early, because abandoning a FETCH
 	// half-read leaves the connection out of step.
 	FetchSummaries(ctx context.Context, set imap.UIDSet, changedSince uint64, fn func(Summary) error) error
-	// FetchFlags reads flags for a range. Every UID that still exists comes
-	// back, so on a server without CONDSTORE one windowed call doubles as
-	// expunge detection.
+	// EachFlags reads flags for a range, and hands over each update as it comes:
+	// an answer about a whole folder is held by nobody. Every UID that still
+	// exists comes back, so on a server without CONDSTORE one windowed call
+	// doubles as expunge detection. Drained as FetchSummaries is when fn stops
+	// early, and fn must not use the session.
+	EachFlags(ctx context.Context, set imap.UIDSet, changedSince uint64, fn func(FlagUpdate) error) error
+	// FetchFlags is EachFlags for a few messages, answered at once. More than
+	// that many flags take is ErrTemporary.
 	FetchFlags(ctx context.Context, set imap.UIDSet, changedSince uint64) ([]FlagUpdate, error)
 	// FetchHeader reads BODY.PEEK[HEADER].
 	FetchHeader(ctx context.Context, uid imap.UID) ([]byte, error)

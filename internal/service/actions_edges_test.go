@@ -278,9 +278,15 @@ func TestAnArchiveWhoseAnswerNeverCameIsNeverAnnouncedAsADeletion(t *testing.T) 
 	inbox := b.folder(t, "INBOX")
 	st, _ := box.Folder("INBOX")
 	for range 2 {
+		found, err := m.db.CompareUIDs(t.Context(), store.UIDDiff{
+			FolderID: inbox, UIDValidity: st.UIDValidity, Floor: 1, ServerUIDs: st.UIDs,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := m.db.Write(t.Context(), func(tx *sql.Tx) error {
-			_, err := m.db.ApplyUIDDiff(t.Context(), tx, store.UIDDiff{
-				AccountID: id, FolderID: inbox, UIDValidity: st.UIDValidity, Floor: 1, ServerUIDs: st.UIDs,
+			_, err := m.db.ApplyUIDDiff(t.Context(), tx, store.UIDChange{
+				AccountID: id, FolderID: inbox, UIDValidity: st.UIDValidity, Absent: found.Absent, Back: found.Back, Compared: true,
 			})
 			return err
 		}); err != nil {
