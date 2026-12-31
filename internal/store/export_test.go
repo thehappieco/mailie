@@ -14,6 +14,14 @@ import (
 // that serves it.
 var SentRecipientsQuery = sentRecipientsQuery
 
+// FindsAMessage is what finds a message the index holds under another UID, by
+// the index each is to be read through.
+var FindsAMessage = map[string]string{
+	claimByIDSQL:    "messages_reclaim (folder_id=? AND message_id=? AND internal_date=? AND size=? AND rowid>?)",
+	claimByGroupSQL: "messages_group (account_id=? AND group_key=? AND rowid>?)",
+	reclaimSQL:      "messages_reclaim (folder_id=? AND message_id=? AND internal_date=? AND size=?)",
+}
+
 // WritePrepares counts what the store's writer prepares, from
 // WatchWritePrepares on, of the statements that write a table usage rule 1
 // counts (messages, parts, folders, drafts), transaction by transaction.

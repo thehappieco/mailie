@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -633,6 +634,79 @@ func many(first imap.UID, n int, key string) []provider.Summary {
 		out = append(out, sum)
 	}
 	return out
+}
+
+func TestWhatFindsAMessageUnderAnotherUIDReadsTheIndexMadeForIt(t *testing.T) {
+	// Each is asked for every message of a batch, with the one writer held. By
+	// any other index it reads every row its folder has, or every one a resync
+	// waits for, each time.
+	f := newIndex(t)
+	for query, want := range store.FindsAMessage {
+		var plan []string
+		for _, r := range tableRows(t, f.db, `EXPLAIN QUERY PLAN `+query, make([]any, strings.Count(query, "?"))...) {
+			plan = append(plan, r.text("detail"))
+		}
+		if len(plan) != 1 || !strings.HasSuffix(plan[0], "USING INDEX "+want) {
+			t.Errorf("%s\nis read by %v, want %s alone", query, plan, want)
+		}
+	}
+}
+
+func TestMessagesThatAreAlikeAreEachClaimedOnce(t *testing.T) {
+	// Copies in one folder with the same Message-ID, date and size, or with none
+	// and the same subject and sender, are told apart by nothing: a resync hands
+	// each of their rows to one of them, over batches, and a further one is new.
+	for _, tc := range []struct{ name, messageID string }{{"by their Message-ID", "same@mail.example.com"}, {"by their group", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIndex(t)
+			inbox := f.gmailFolders()["INBOX"]
+			alike := func(first imap.UID, n int) (out []provider.Summary) {
+				for i := range n {
+					sum := mail(first+imap.UID(i), "same")
+					sum.Envelope.MessageID = tc.messageID
+					out = append(out, sum)
+				}
+				return out
+			}
+			f.live(inbox, alike(1, 5)...)
+			f.write(func(ctx context.Context, tx *sql.Tx) error {
+				_, err := f.db.BeginResync(ctx, tx, f.account, inbox, provider.FolderStatus{UIDValidity: 8}, store.ResyncFromLive)
+				return err
+			})
+			for i, batch := range [][]provider.Summary{alike(11, 3), alike(14, 4)} {
+				res := f.apply(store.SummaryBatch{FolderID: inbox, UIDValidity: 8, Mode: store.ApplyResync, Summaries: batch})
+				if want := []int{3, 2}[i]; res.Claimed != want || res.Inserted != len(batch)-want {
+					t.Errorf("batch %d: %+v, want %d claimed and the others inserted", i, res, want)
+				}
+			}
+			if n := f.int(`SELECT count(*) FROM messages WHERE uidvalidity = 8 AND stale = 0 AND id <= 5`); n != 5 {
+				t.Errorf("%d of the 5 rows were claimed", n)
+			}
+			if stale, all := f.int(`SELECT count(*) FROM messages WHERE stale = 1`), f.int(`SELECT count(*) FROM messages`); stale != 0 || all != 7 {
+				t.Errorf("%d rows, %d of them stale, want the 7 messages there are", all, stale)
+			}
+		})
+	}
+}
+
+func TestOfTheRowsLikeOneMessageOnlySoManyAreCandidates(t *testing.T) {
+	// A server may have any number of messages with one Message-ID, date and
+	// size, and each new one like them is compared with all: they are held in
+	// memory for as many as a batch has.
+	f := newIndex(t)
+	inbox := f.gmailFolders()["INBOX"]
+	held := make([]provider.Summary, store.RowsAtOnce+10)
+	for i := range held {
+		held[i] = mail(imap.UID(i+1), "same")
+	}
+	f.live(inbox, held...)
+	cands, err := f.db.ReclaimCandidates(t.Context(), inbox, 7, []provider.Summary{mail(9001, "same")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != store.RowsAtOnce {
+		t.Errorf("%d candidates of %d rows alike, want %d", len(cands), len(held), store.RowsAtOnce)
+	}
 }
 
 func TestAFolderTakesItsNewUIDValidityWithTheLastOfItsRowsMarked(t *testing.T) {

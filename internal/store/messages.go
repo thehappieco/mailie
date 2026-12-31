@@ -429,6 +429,7 @@ func (s *Store) ApplySummaries(ctx context.Context, tx *sql.Tx, b SummaryBatch) 
 		res     ApplyResult
 		evs     []events.Event
 		claimed = map[int64]bool{}
+		after   = map[alike]int64{} // the last stale row claimed by one of these
 		settle  = map[string]bool{}
 		rows    = newRowWriter(tx)
 	)
@@ -523,19 +524,17 @@ func (s *Store) ApplySummaries(ctx context.Context, tx *sql.Tx, b SummaryBatch) 
 				stale row
 				found bool
 			)
+			same := alike{m.messageID, m.groupKey, m.internalDate, m.size}
 			if m.messageID != "" {
-				stale, found, err = loadRow(ctx, tx, `SELECT `+rowColumns+` FROM messages
-					WHERE folder_id = ? AND stale = 1 AND message_id = ? AND internal_date = ? AND size = ?
-					ORDER BY id LIMIT 1`, folder.ID, m.messageID, m.internalDate, m.size)
+				stale, found, err = rows.load(ctx, claimByIDSQL, folder.ID, m.messageID, m.internalDate, m.size, after[same])
 			} else {
-				stale, found, err = loadRow(ctx, tx, `SELECT `+rowColumns+` FROM messages
-					WHERE folder_id = ? AND stale = 1 AND group_key = ? AND internal_date = ? AND size = ?
-					ORDER BY id LIMIT 1`, folder.ID, m.groupKey, m.internalDate, m.size)
+				stale, found, err = rows.load(ctx, claimByGroupSQL, b.AccountID, folder.ID, m.groupKey, m.internalDate, m.size, after[same])
 			}
 			if err != nil {
 				return ApplyResult{}, err
 			}
-			if found {
+			if after[same] = math.MaxInt64; found {
+				after[same] = stale.id
 				changed, err := rows.refreshRow(ctx, stale, m, now, &rowMove{uidvalidity: b.UIDValidity, uid: m.uid})
 				if err != nil {
 					return ApplyResult{}, err
@@ -714,6 +713,32 @@ const (
 			vanished_at = 0, stale = 0, updated_at = ? WHERE id = ?`
 	rowOfUIDSQL = `SELECT ` + rowColumns + ` FROM messages WHERE folder_id = ? AND uidvalidity = ? AND uid = ?`
 )
+
+// What finds a message under a UID it no longer has, asked for each one of a
+// batch, two of them with the one writer held. SQLite has to be told which index
+// is made for each: it takes messages_reclaim only where the query says itself
+// that there is a Message-ID, and left to itself reads every row the folder has,
+// or every one a resync is waiting on. A column behind a + is compared and never
+// looked up by.
+const (
+	claimByIDSQL = `SELECT ` + rowColumns + ` FROM messages
+		WHERE folder_id = ? AND message_id = ? AND message_id <> '' AND internal_date = ? AND size = ? AND +stale = 1
+		  AND id > ? ORDER BY id LIMIT 1`
+	claimByGroupSQL = `SELECT ` + rowColumns + ` FROM messages
+		WHERE account_id = ? AND +folder_id = ? AND group_key = ? AND +internal_date = ? AND size = ? AND +stale = 1
+		  AND id > ? ORDER BY id LIMIT 1`
+	reclaimSQL = `SELECT ` + rowColumns + ` FROM messages
+		WHERE folder_id = ? AND +uidvalidity = ? AND message_id = ? AND message_id <> '' AND internal_date = ? AND size = ?
+		  AND uid <> ? AND +stale = 0 ORDER BY id LIMIT ?`
+)
+
+// alike is what a claim goes by. Any number of messages may be alike, and each
+// claim of a batch begins after the row the last one like it took: from the first
+// again, it would read past all of those that were claimed before.
+type alike struct {
+	messageID, groupKey string
+	internalDate, size  int64
+}
 
 // prepared is query prepared in the writer's transaction, the first time
 // only.
@@ -975,7 +1000,9 @@ type ReclaimCandidate struct {
 // confirms by fetching the old UID — an empty answer means it is gone and the
 // row can follow its message — and passes the confirmed ones to
 // ApplySummaries as Reclaim. Messages without a Message-ID are never
-// candidates.
+// candidates. Any number of rows may look like one message, and RowsAtOnce of
+// them are returned at most: a message found by none of those is indexed again,
+// under another id.
 func (s *Store) ReclaimCandidates(ctx context.Context, folderID int64, uidvalidity uint32, sums []provider.Summary) ([]ReclaimCandidate, error) {
 	var out []ReclaimCandidate
 	for _, sum := range sums {
@@ -995,10 +1022,8 @@ func (s *Store) ReclaimCandidates(ctx context.Context, folderID int64, uidvalidi
 		if !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("store: find reclaim candidates: %w", err)
 		}
-		rows, err := loadRows(ctx, s.r, `SELECT `+rowColumns+` FROM messages
-			WHERE folder_id = ? AND uidvalidity = ? AND message_id = ? AND internal_date = ? AND size = ?
-			  AND uid <> ? AND stale = 0 ORDER BY id`,
-			folderID, uidvalidity, m.messageID, m.internalDate, m.size, uint32(m.uid))
+		rows, err := loadRows(ctx, s.r, reclaimSQL,
+			folderID, uidvalidity, m.messageID, m.internalDate, m.size, uint32(m.uid), RowsAtOnce)
 		if err != nil {
 			return nil, err
 		}
