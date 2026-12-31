@@ -426,7 +426,7 @@ func TestWhatAStrangerWroteInAHeaderIsCutAndCostsNothingBesideIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for said, most := range map[string]int{
-		"Mon ": maxIDs, "palavra ": maxString, person: maxPeople * len(person), "<a@b> ": maxIDs + maxReferences, "((": maxIDs + 20,
+		"Mon ": maxIDs, "palavra ": maxSubject, person: maxPeople * len(person), "<a@b> ": maxIDs + maxReferences, "((": maxIDs + 20,
 	} {
 		if n := strings.Count(string(handed), said) * len(said); n == 0 || n > most {
 			t.Errorf("%d bytes of %q were handed on, and %d are the most", n, said, most)

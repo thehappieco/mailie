@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
-	"github.com/emersion/go-message/charset"
 
 	"github.com/thehappieco/mailie/internal/provider"
 	"github.com/thehappieco/mailie/internal/xoauth2"
@@ -97,11 +95,7 @@ func (m *Mailbox) open(ctx context.Context, role provider.Role, forceRefresh boo
 		log:      m.cfg.Log,
 	}
 
-	options := &imapclient.Options{
-		// Without this, a subject encoded in anything but UTF-8 arrives as
-		// mojibake and stays that way in the index.
-		WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader},
-	}
+	options := &imapclient.Options{WordDecoder: newWords()}
 	if role == provider.RoleIdle {
 		options.UnilateralDataHandler = sess.unilateralHandler()
 	}

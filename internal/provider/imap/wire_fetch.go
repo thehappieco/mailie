@@ -21,12 +21,15 @@ const (
 	// maxStructure is the longest description of the parts of a message.
 	// Dovecot's longest is 740 kilobytes.
 	maxStructure = 1 << 20
-	// maxString is how much is kept of a string: a subject, a name, a file's. A
-	// line of a header is a kilobyte at most, and a subject may have a few.
-	maxString = 16 << 10
+	// maxString is how much is kept of a string: a name, a file's, encoded for a
+	// header in the longest way there is, for as much as is kept of one decoded
+	// (provider.MaxNameChars).
+	maxString = 4 << 10
+	// maxSubject is the same for a subject (provider.MaxSubjectChars).
+	maxSubject = 32 << 10
 	// maxIDs is the same for the header that names the message answered, and
 	// for a message's own id, so that reading one costs little.
-	maxIDs = 4 << 10
+	maxIDs = 2 << 10
 	// maxReferences is the same for the References of a message: some nine
 	// hundred ids of the usual length.
 	maxReferences = 64 << 10
@@ -247,7 +250,7 @@ func (w *wire) envelope() {
 	w.emit("(")
 	w.nstring(maxIDs) // the date
 	w.space()
-	w.nstring(maxString)
+	w.nstring(maxSubject)
 	w.space()
 	for range 6 { // from, sender, reply-to, to, cc, bcc
 		w.people(start + maxEnvelope)
