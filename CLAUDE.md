@@ -261,10 +261,11 @@ the long form of this file.
   removed at or after the request's first second (recovered and removed again since), and
   `DismissNoticesFor` (a person's notices by journal id, at most `MaxNoticesDismissed`, an id they
   hold none of done); `PurgedIn` reads a deletion for good from a workspace's journal.
-  A search is a `Match` (`matching.go`), and counts the places it would gather before it gathers any
-  (`Store.words`, tables of one connection's own): a last word that begins too many is matched whole,
-  and one too large is refused; one search reads the text index at a time, and in the service each
-  caller's wait for their own (`turns`). A new way to search goes through it.
+  A search is a `Match` (`matching.go`), and counts the places it would read before it reads any
+  (`Store.words`, tables of one connection's own): a last word that begins too many words, or words
+  in too many places, is matched whole, and one whose words are in too many is refused before it
+  runs; one search reads the text index at a time, and in the service each caller's wait for their
+  own (`turns`). A new way to search goes through it.
   A row of `SearchMessages` has the first 100 of From and To and no Cc, Bcc, Reply-To, id,
   reference or group key: `Message` has them. What a mailbox holds (`usage.go`, `Usage`): usage rule 1 (`RuleVersion`), logical and
   deterministic, the same rows giving the same figure on every server and after every `VACUUM`:

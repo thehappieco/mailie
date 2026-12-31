@@ -1145,19 +1145,25 @@ func TestASearchLooksThroughABoundedTextOfOneMessagesPeople(t *testing.T) {
 	}
 }
 
-func TestLongNamesBeforeThemHideNobodyOfACrowd(t *testing.T) {
-	f := newIndex(t)
-	sum := mail(1, "crowd")
-	sum.Envelope.To, sum.Envelope.Cc = nil, nil
-	for i := range 130 {
-		sum.Envelope.To = append(sum.Envelope.To, imap.Address{Name: strings.Repeat("é", 250), Mailbox: fmt.Sprintf("p%03d", i), Host: "example.com"})
-	}
-	sum.Envelope.To = append(sum.Envelope.To, imap.Address{Mailbox: "ana.real", Host: "example.org"})
-	sum.Envelope.Cc = []imap.Address{{Name: "Rui", Mailbox: "copied", Host: "example.org"}}
-	f.live(f.gmailFolders()["INBOX"], sum)
-	for _, typed := range []string{"ana.real@example.org", "rui", "p129"} {
-		if got := f.match(typed); !slices.Equal(got, []string{"crowd"}) {
-			t.Errorf("searching %q found %v, want the message", typed, got)
+func TestLongNamesAndAddressesBeforeThemHideNobodyOfACrowd(t *testing.T) {
+	for what, long := range map[string]imap.Address{
+		"names":     {Name: strings.Repeat("é", 250), Host: "example.com"},
+		"addresses": {Host: strings.Repeat("long.", 48) + "example.com"},
+	} {
+		f := newIndex(t)
+		sum := mail(1, "crowd")
+		sum.Envelope.To, sum.Envelope.Cc = nil, nil
+		for i := range 130 {
+			long.Mailbox = fmt.Sprintf("p%03d", i)
+			sum.Envelope.To = append(sum.Envelope.To, long)
+		}
+		sum.Envelope.To = append(sum.Envelope.To, imap.Address{Mailbox: "ana.real", Host: "example.org"})
+		sum.Envelope.Cc = []imap.Address{{Name: "Rui", Mailbox: "copied", Host: "example.org"}}
+		f.live(f.gmailFolders()["INBOX"], sum)
+		for _, typed := range []string{"ana.real@example.org", "rui", "p129"} {
+			if got := f.match(typed); !slices.Equal(got, []string{"crowd"}) {
+				t.Errorf("after long %s, searching %q found %v, want the message", what, typed, got)
+			}
 		}
 	}
 }

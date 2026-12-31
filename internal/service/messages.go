@@ -338,8 +338,8 @@ func (s *Service) SearchMessages(ctx context.Context, p Principal, req SearchReq
 }
 
 func badMatch(err error) error {
-	return Ef(CodeBadRequest, err, "the search text is too long: at most %d characters and %d words",
-		store.MaxMatchRunes, store.MaxMatchTerms)
+	return Ef(CodeBadRequest, err, "the search text is too long: at most %d characters and %d words, or %d parts between marks",
+		store.MaxMatchRunes, store.MaxMatchTerms, store.MaxMatchTokens)
 }
 
 // searcher is whose searches wait for one another: a person's, their sessions'

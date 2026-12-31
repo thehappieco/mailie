@@ -190,6 +190,7 @@ func (w *worker) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		w.forgive()
 		if errors.Is(err, store.ErrNotEligible) {
 			// Consent withdrawn, the account disabled or removed while a pass
 			// was writing: nothing was stored, and the manager stops this
@@ -295,18 +296,23 @@ func (w *worker) wait(ctx context.Context, d time.Duration) {
 	}
 }
 
-// retryDelay is how long to wait after a failed connection, by what failed.
-func (w *worker) retryDelay(err error) time.Duration {
-	// What counts is how long the connection lasted, and not the time since the
-	// last failure, or the longest waits would end the count that made them so
-	// long. One that lasted forgives all of them once it lasted BackoffReset, and
-	// before that one for each paysBack, of the ones that still made a difference.
+// forgive lowers the count of failures for the connection that ended, whatever
+// ended it, by how long it lasted. Not by the time since the last failure, or
+// the longest waits would end the count that made them so long. One that lasted
+// BackoffReset forgives them all; before that, one that lasted paysBack forgives
+// one for each, of the ones that still made a difference, and the one that its
+// own end may add.
+func (w *worker) forgive() {
 	switch lasted := w.m.opts.Now().Sub(w.began); {
 	case lasted > w.m.opts.BackoffReset:
 		w.failures = 0
 	case lasted >= paysBack:
-		w.failures = max(0, min(w.failures, stubbornFailures)-int(lasted/paysBack))
+		w.failures = max(0, min(w.failures, stubbornFailures)-1-int(lasted/paysBack))
 	}
+}
+
+// retryDelay is how long to wait after a failed connection, by what failed.
+func (w *worker) retryDelay(err error) time.Duration {
 	delay := w.delayAfter(err, w.failures)
 	w.failures++
 	return delay

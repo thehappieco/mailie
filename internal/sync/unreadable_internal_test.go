@@ -233,6 +233,7 @@ func TestAMailboxFullOfMessagesThatCannotBeReadIsAskedForNowAndThen(t *testing.T
 		if free, _ := u.failed(at, left[:n]); free {
 			now = now.Add(w.m.opts.BackoffBase)
 		} else {
+			w.forgive()
 			now = now.Add(w.retryDelay(provider.ErrUnreadable))
 		}
 		left = u.readable(at, left)
@@ -251,6 +252,7 @@ func TestAServerThatEndsEveryConnectionIsTriedLessAndLess(t *testing.T) {
 	connection := func(lasted time.Duration) (wait time.Duration) {
 		w.began = now
 		now = now.Add(lasted)
+		w.forgive()
 		wait = w.retryDelay(provider.ErrConnClosed)
 		now = now.Add(wait)
 		return wait
@@ -271,14 +273,16 @@ func TestAServerThatEndsEveryConnectionIsTriedLessAndLess(t *testing.T) {
 
 	// Hours of refusals, and then a server that ends each connection after some
 	// minutes: within a few of them it is met again at once.
-	for range 40 {
-		connection(0)
-	}
-	waits = nil
-	for range 40 {
-		waits = append(waits, connection(5*time.Minute))
-	}
-	if slices.Max(waits[25:]) > soon {
-		t.Errorf("a server that serves for five minutes is met again after %v", waits)
+	for _, lasts := range []time.Duration{paysBack, 5 * time.Minute} {
+		for range 40 {
+			connection(0)
+		}
+		waits = nil
+		for range 40 {
+			waits = append(waits, connection(lasts))
+		}
+		if slices.Max(waits[25:]) > soon {
+			t.Errorf("a server that serves for %s is met again after %v", lasts, waits)
+		}
 	}
 }

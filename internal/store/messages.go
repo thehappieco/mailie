@@ -248,7 +248,8 @@ func addresses(in []imap.Address) []provider.Address {
 // and addresses both, so a search finds a person by either. The first ones,
 // as many as provider.MaxSearchedBytes has room for; the message itself keeps
 // the others. Where there is no room for all, a name is its first
-// longListName characters, so that long ones leave room for the people after.
+// longListName characters and an address its first longListAddress, so that
+// long ones leave room for the people after.
 func addressText(list []provider.Address) string {
 	one := func(a provider.Address) string { return strings.TrimSpace(a.Name + " " + a.Email) }
 	size := 0
@@ -257,8 +258,8 @@ func addressText(list []provider.Address) string {
 	}
 	var text strings.Builder
 	for i, a := range list {
-		if name := []rune(a.Name); size > provider.MaxSearchedBytes && len(name) > longListName {
-			a.Name = string(name[:longListName])
+		if size > provider.MaxSearchedBytes {
+			a.Name, a.Email = firstRunes(a.Name, longListName), firstRunes(a.Email, longListAddress)
 		}
 		next := one(a)
 		if i > 0 {
@@ -272,9 +273,20 @@ func addressText(list []provider.Address) string {
 	return text.String()
 }
 
-// longListName is what a search finds of a name in a list of more people than
-// it looks through.
-const longListName = 64
+// What a search finds of a name and of an address in a list of more people
+// than it looks through.
+const (
+	longListName    = 64
+	longListAddress = 128
+)
+
+// firstRunes is the first n characters of s.
+func firstRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
 
 // recentFlag is \Recent, which is not a property of the message but of the
 // session that happened to see it first: the server hands it to one

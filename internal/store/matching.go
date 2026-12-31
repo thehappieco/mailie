@@ -32,20 +32,28 @@ var (
 const (
 	MaxMatchRunes = 256
 	MaxMatchTerms = 16
-	// maxMatchTokens is the most words the index makes of the ones typed, which
-	// it also parts at every mark: an address is three or more.
-	maxMatchTokens = 32
+	// MaxMatchTokens is the most words the index makes of the ones typed, which
+	// it also parts at every mark: an address is three or more, and a subject in
+	// Hindi some two for each word.
+	MaxMatchTokens = 64
 )
 
 // Bounds of one search, which only the tests change.
 var (
 	// maxMatching is how long one search reads the full-text index, and so how
-	// long it keeps the next one waiting. An ordinary one takes milliseconds.
-	maxMatching = 3 * time.Second
+	// long it keeps the next one waiting. An ordinary one takes milliseconds,
+	// and what makes one slow is counted before it runs: this is for the rest.
+	maxMatching = 10 * time.Second
 	// maxPlaces is the most places gathered for the beginning of a word, at
 	// some three bytes each: 50 MB. Two million ordinary messages have as many
 	// for one letter.
 	maxPlaces = 16 << 20
+	// maxBegun is the most different words counted for the beginning of one. A
+	// message may have thousands that no other has, each in one place.
+	maxBegun = 1 << 18
+	// maxRead is the most places read for the words typed, each as often as it
+	// was typed: under a second, where they are looked for beside one another.
+	maxRead = 32 << 20
 )
 
 // Match is the words of a search for text: the zero one is none.
@@ -84,8 +92,8 @@ func MatchQuery(input string) (Match, error) {
 // expression is what FTS5 is asked for m, over the three indexed columns,
 // meaning only "these words": every word is quoted, so nothing typed can be an
 // operator (AND, OR, NOT, NEAR, a column filter, ^, *, parentheses). The last
-// one is a beginning, but for one that begins words in more than maxPlaces
-// places: that one is matched whole.
+// one is a beginning, but for one that begins more words than maxBegun, or
+// words in more than maxPlaces places: that one is matched whole.
 func (s *Store) expression(ctx context.Context, m Match) (string, error) {
 	few, err := s.beginsFew(ctx, m)
 	if err != nil {
@@ -112,8 +120,9 @@ var typedTables = []string{
 	`DELETE FROM temp.typed`,
 }
 
-// beginsFew reports whether the words that begin as m's last one does are in
-// few enough places to gather them.
+// beginsFew reports whether the words that begin as m's last one does are few,
+// and in few enough places, to gather them. Words typed that are in too many
+// places to read are ErrMatchTooLong, before any of them is read.
 func (s *Store) beginsFew(ctx context.Context, m Match) (few bool, err error) {
 	conn, err := s.words.Conn(ctx)
 	if err != nil {
@@ -134,24 +143,33 @@ func (s *Store) beginsFew(ctx context.Context, m Match) (few bool, err error) {
 		ORDER BY offset DESC LIMIT 1), '') FROM temp.typed_words`).Scan(&tokens, &last); err != nil {
 		return false, fmt.Errorf("store: count a search's words: %w", err)
 	}
-	if tokens > maxMatchTokens {
-		return false, fmt.Errorf("%w: %d words between marks, at most %d", ErrBadMatch, tokens, maxMatchTokens)
+	if tokens > MaxMatchTokens {
+		return false, fmt.Errorf("%w: %d words between marks, at most %d", ErrBadMatch, tokens, MaxMatchTokens)
 	}
 	if last == "" {
 		return true, nil // nothing the index would look for
+	}
+	var read int
+	if err := conn.QueryRowContext(ctx, `SELECT coalesce(sum(n * (SELECT cnt FROM temp.index_words WHERE term = t.term)), 0)
+		FROM (SELECT term, count(*) AS n FROM temp.typed_words GROUP BY term) AS t`).Scan(&read); err != nil {
+		return false, fmt.Errorf("store: count a search's words: %w", err)
+	}
+	if read > maxRead {
+		return false, ErrMatchTooLong
 	}
 	rows, err := conn.QueryContext(ctx, `SELECT cnt FROM temp.index_words WHERE term >= ?1 AND term < ?1 || char(0x10ffff)`, last)
 	if err != nil {
 		return false, fmt.Errorf("store: count a search's words: %w", err)
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
-	places := 0
+	words, places := 0, 0
 	for rows.Next() {
 		var n int
 		if err := rows.Scan(&n); err != nil {
 			return false, fmt.Errorf("store: count a search's words: %w", err)
 		}
-		if places += n; places > maxPlaces {
+		words++
+		if places += n; places > maxPlaces || words > maxBegun {
 			return false, nil
 		}
 	}

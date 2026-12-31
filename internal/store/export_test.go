@@ -18,15 +18,20 @@ var SentRecipientsQuery = sentRecipientsQuery
 // MostCopies is how many rows are kept as copies of one message.
 const MostCopies = mostCopies
 
-// MaxMatchTokens is the most words between marks one search may have.
-const MaxMatchTokens = maxMatchTokens
-
 // BoundSearches has a search gather at most places, and take at most long,
 // until the test ends.
 func BoundSearches(t testing.TB, places int, long time.Duration) {
 	p, l := maxPlaces, maxMatching
 	maxPlaces, maxMatching = places, long
 	t.Cleanup(func() { maxPlaces, maxMatching = p, l })
+}
+
+// BoundWords has a search count at most begun words for the beginning of one,
+// and read at most read places for the ones typed, until the test ends.
+func BoundWords(t testing.TB, begun, read int) {
+	b, r := maxBegun, maxRead
+	maxBegun, maxRead = begun, read
+	t.Cleanup(func() { maxBegun, maxRead = b, r })
 }
 
 // Expression is what a search for m asks FTS5 for, now.

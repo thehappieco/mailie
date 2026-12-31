@@ -1866,13 +1866,15 @@ more than is read, or not to be read at all. The message itself is whole at its 
   two pages neither repeats nor skips anything.
 - `q` matches subject, sender and recipients, **never the body**, which the index does not have.
   Each word is quoted, so nothing typed becomes a full-text operator; the last word matches as a
-  prefix, and accents are folded. One that begins words in more than some sixteen million places,
-  in all the mailboxes of the server together, is matched whole: "b" then finds "Plan B" and not
-  "Budget". A message to a crowd is found by the first of its recipients, `To` before `Cc` before
-  `Bcc`: 32 KB of names and addresses, some five hundred people, each name's first 64 characters.
-  More than 256 characters or 16 words, or 32 where marks part them (an address is three or more),
-  is `400`. One search reads the text index at a time, and each caller's wait for their own; one
-  that takes more than 3 seconds there ends as `internal`.
+  prefix, and accents are folded. One that begins more than some 260 000 different words, or words
+  in more than some sixteen million places, in all the mailboxes of the server together, is matched
+  whole: "b" then finds "Plan B" and not "Budget". A message to a crowd is found by the first of its
+  recipients, `To` before `Cc` before `Bcc`: 32 KB of names and addresses, some five hundred people,
+  each name's first 64 characters and each address's first 128. More than 256 characters or 16 words,
+  or 64 where marks part them (an address is three or more), is `400`. One search reads the text
+  index at a time, and each caller's wait for their own; one whose words are in more than some thirty
+  million places, each counted as often as it was typed, or that takes more than 10 seconds there,
+  ends as `internal`.
 - `since` and `until` take a date (`YYYY-MM-DD`, UTC, a whole day for `until`), an RFC 3339 time or
   unix seconds.
 - A search reads only the database.

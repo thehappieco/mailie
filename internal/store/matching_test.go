@@ -166,10 +166,10 @@ func TestTheBeginningOfTooManyWordsIsMatchedAsAWordAndNotGathered(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		for few, places := range map[bool]int{true: c.places, false: c.places - 1} {
+		for _, places := range []int{c.places, c.places - 1} {
 			store.BoundSearches(t, places, time.Minute)
 			expr, err := f.db.Expression(t.Context(), m)
-			if err != nil || strings.HasSuffix(expr, `*)`) != few {
+			if err != nil || strings.HasSuffix(expr, `*)`) != (places == c.places) {
 				t.Errorf("a search for %q that may gather %d places asks for %s: %v", c.typed, places, expr, err)
 			}
 		}
@@ -180,6 +180,46 @@ func TestTheBeginningOfTooManyWordsIsMatchedAsAWordAndNotGathered(t *testing.T) 
 	// What was typed is read as the index reads it only by the same tokenizer.
 	if ddl := f.str(`SELECT sql FROM sqlite_schema WHERE name = 'messages_fts'`); !strings.Contains(ddl, `tokenize='unicode61 remove_diacritics 2'`) {
 		t.Errorf("the index has another tokenizer than the search counts with: %s", ddl)
+	}
+}
+
+func TestTheBeginningOfTooManyDifferentWordsIsMatchedAsAWord(t *testing.T) {
+	// One message may have thousands of words that no other has, and to count
+	// them all would take the time the search has.
+	f := newIndex(t)
+	f.live(f.gmailFolders()["INBOX"], mail(1, "zeb"), mail(2, "zeb1 zeb2 zeb3"), mail(3, "zebra"))
+	m, err := store.MatchQuery("zeb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, words := range []int{5, 4} {
+		store.BoundWords(t, words, 1<<20)
+		expr, err := f.db.Expression(t.Context(), m)
+		if err != nil || strings.HasSuffix(expr, `*)`) != (words == 5) {
+			t.Errorf("a search that may count %d of 5 words asks for %s: %v", words, expr, err)
+		}
+	}
+	if got := f.match("zeb"); !slices.Equal(got, []string{"zeb"}) {
+		t.Errorf("a word that begins too many others found %v", got)
+	}
+}
+
+func TestASearchThatWouldReadTooManyPlacesIsRefusedBeforeItReadsThem(t *testing.T) {
+	// A word typed thirty times is read thirty times, wherever it is.
+	f := newIndex(t)
+	f.live(f.gmailFolders()["INBOX"], mail(1, "a a a a"), mail(2, "Invoice"))
+	store.BoundWords(t, 1<<18, 3*3*4) // in its subject, its sender's name and their address
+	matched := false
+	store.WatchMatches(t, f.db, func() { matched = true })
+	if rows, err := f.textSearch(t.Context(), "a a a"); err != nil || len(rows) != 1 || !matched {
+		t.Errorf("a search that reads as many places as one may found %d rows: %v", len(rows), err)
+	}
+	matched = false
+	if _, err := f.textSearch(t.Context(), "a.a a a"); !errors.Is(err, store.ErrMatchTooLong) || matched {
+		t.Errorf("a search that would read more = %v, and it ran: %t; want ErrMatchTooLong, before it runs", err, matched)
+	}
+	if rows, err := f.textSearch(t.Context(), "invoice"); err != nil || len(rows) != 1 {
+		t.Errorf("the search after it found %d rows: %v", len(rows), err)
 	}
 }
 
